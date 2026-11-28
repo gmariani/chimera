@@ -8,6 +8,7 @@ import { openEntry, typeEntries, type OpenFile, type TypedEntry } from '../lib/i
 import { useRemembered, type ViewMemory } from '../lib/view-memory';
 import { zip } from '../lib/zip';
 import { engine } from '../engine';
+import { EntryThumbnail, hasThumbnail } from './Thumbnail';
 
 const PAGE = 500;
 
@@ -42,6 +43,7 @@ export function ContentsTab({
     const [message, setMessage] = useState<string | null>(null);
     const nameInput = useRef<HTMLInputElement>(null);
     const metaColumns = useMemo(() => [...new Set(entries.flatMap((e) => Object.keys(e.meta ?? {})))], [entries]);
+    const thumbnails = useMemo(() => typed.some(hasThumbnail), [typed]);
     const types = useMemo(() => [...new Map(typed.map((t) => [t.format.id, t.format.name])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [typed]);
 
     const rows = useMemo(() => {
@@ -142,6 +144,11 @@ export function ContentsTab({
                     <thead>
                         <tr>
                             {header('index', '#', 'text-end')}
+                            {thumbnails && (
+                                <th>
+                                    <span className='visually-hidden'>Picture</span>
+                                </th>
+                            )}
                             {header('name', 'Name')}
                             {header('type', 'Type')}
                             {header('size', 'Size', 'text-end')}
@@ -158,6 +165,15 @@ export function ContentsTab({
                         {rows.slice(0, shown).map((t) => (
                             <tr key={t.index} className='contents-row' onDoubleClick={() => onOpen(openEntry(t))}>
                                 <td className='text-end text-body-secondary'>{t.index + 1}</td>
+                                {thumbnails && (
+                                    <td className='entry-thumbnail-cell'>
+                                        {hasThumbnail(t) && (
+                                            <button type='button' className='btn btn-link p-0' onClick={() => onOpen(openEntry(t))} aria-label={`Open ${t.fileName}`} tabIndex={-1}>
+                                                <EntryThumbnail entry={t} />
+                                            </button>
+                                        )}
+                                    </td>
+                                )}
                                 <td>
                                     <button type='button' className='btn btn-link p-0 text-reset text-decoration-none entry-name' onClick={() => onOpen(openEntry(t))}>
                                         {t.entry.name ?? (

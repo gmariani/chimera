@@ -722,6 +722,31 @@ html {
     margin: 0 -1.5rem 1rem;
 }
 
+/* Syntax colors, from the drawing's own inks: names in the info blue, values in the accent, the rest quieter. */
+.syntax-tag {
+    color: var(--bp-info);
+}
+.syntax-attribute {
+    color: var(--bp-warning);
+}
+.syntax-value {
+    color: var(--bp-accent);
+}
+.syntax-punctuation {
+    color: var(--bs-secondary-color);
+}
+.syntax-comment {
+    color: var(--bs-tertiary-color);
+    font-style: italic;
+}
+.syntax-declaration,
+.syntax-cdata {
+    color: #c9a6ee;
+}
+.syntax-entity {
+    color: var(--bp-danger);
+}
+
 @media (min-width: 768px) {
     .bd-code-snippet {
         margin-right: 0;
@@ -1893,4 +1918,22 @@ html {
 
 .scorecard-key dd {
     margin: 0;
+}
+
+/* A picture's thumbnail in a contents list: a fixed square, so rows don't jump as they come in, on a faint checkerboard for what's see-through. */
+.entry-thumbnail-cell {
+    width: calc(40px + 0.5rem);
+}
+.entry-thumbnail {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    background: repeating-conic-gradient(rgba(var(--bp-line-rgb), 0.08) 0% 25%, transparent 0% 50%) 50% / 10px 10px;
+}
+.entry-thumbnail canvas {
+    max-width: 40px;
+    max-height: 40px;
+    image-rendering: auto;
 }

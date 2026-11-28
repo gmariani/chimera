@@ -1,0 +1,437 @@
+import { describe, expect, it } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Parsed } from '../../core/types';
+import { gameDir } from '../../testing/game-data';
+import { inspect } from '../inspect';
+import { decodeStream } from './filters';
+import { buildPdf, deflate, plainDocument, text, updatePdf, type PdfObject, type PdfOptions } from './pdf.test-util';
+
+const latin1 = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
+const asText = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
+const TRAILER = '/Root 1 0 R /Info 8 0 R';
+
+async function read(data: Uint8Array, name = 'test.pdf') {
+    const r = await inspect(data, { name, names: [] });
+    return { ...r, parsed: r.parsed, alerts: r.checks.filter((c) => c.level === 'danger').map((c) => c.text) };
+}
+const summary = (p: Parsed, key: string) => p.summary.find(([k]) => k === key)?.[1];
+function preview(p: Parsed, title: string) {
+    const items = p.preview?.kind === 'stack' ? p.preview.items : [];
+    return items.find((i) => i.title.startsWith(title))?.preview;
+}
+const pageText = (p: Parsed) => {
+    const t = preview(p, 'Text');
+    return t?.kind === 'text' ? t.text : '';
+};
+
+/** The plain document, with more in its catalog and more objects (numbered from 20). */
+function document(catalog: string, extra: PdfObject[] = [], options: Partial<PdfOptions> = {}): Uint8Array {
+    const objects = plainDocument().map((o) => (o.num === 1 ? { ...o, value: `<< /Type /Catalog /Pages 2 0 R ${catalog} >>` } : o));
+    return buildPdf([...objects, ...extra], { trailer: TRAILER, ...options });
+}
+/** Replaces the first match in a file's bytes, which must keep its length (so the offsets hold). */
+function patch(data: Uint8Array, from: RegExp | string, to: string): Uint8Array {
+    const s = asText(data);
+    const m = typeof from === 'string' ? s.indexOf(from) : s.search(from);
+    const found = typeof from === 'string' ? from : s.match(from)![0];
+    expect(m, `“${from}” is in the file`).toBeGreaterThanOrEqual(0);
+    expect(to.length).toBe(found.length);
+    return latin1(s.slice(0, m) + to + s.slice(m + found.length));
+}
+
+describe('PDF: reading', () => {
+    it('reads a plain document: its pages, their text, its information, every byte in a field', async () => {
+        const r = await read(document(''));
+        expect(r.format.id).toBe('pdf');
+        expect(r.parsed.warnings).toEqual([]);
+        expect(r.checks.filter((c) => c.level !== 'info')).toEqual([]);
+        expect(summary(r.parsed, 'Pages')).toBe('2');
+        expect(summary(r.parsed, 'Title')).toBe('Chimera sample');
+        expect(summary(r.parsed, 'Made by')).toBe('Chimera’s sample generator');
+        expect(summary(r.parsed, 'Created')).toBe('2026-11-28 12:00:00 UTC');
+        expect(pageText(r.parsed)).toBe('Page 1\n\nHello from Chimera.\n\n\nPage 2\n\nThe second page.');
+        const fields = r.parsed.fields;
+        expect(fields[0]).toMatchObject({ name: 'Header', offset: 0, value: '%PDF-1.7' });
+        // Nothing is left over: the fields run to the file's end.
+        const last = fields.at(-1)!;
+        expect(last.offset + last.length).toBe(document('').length);
+    });
+
+    it('reads objects packed in an object stream, found through an XRef stream with a PNG predictor', async () => {
+        const r = await read(document('', [], { version: '1.5', xrefStream: 10, objectStream: { num: 9, objects: [1, 2, 3, 5, 7, 8] } }));
+        expect(r.parsed.warnings).toEqual([]);
+        expect(summary(r.parsed, 'Objects')).toBe('4, and 6 in object streams');
+        expect(summary(r.parsed, 'Layout')).toBe('cross-reference streams');
+        expect(summary(r.parsed, 'Title')).toBe('Chimera sample');
+        expect(pageText(r.parsed)).toContain('Hello from Chimera.');
+    });
+
+    it('says what each update changed, and reads the document as updated', async () => {
+        const updated = updatePdf(document(''), [{ num: 4, value: '<< /Filter /FlateDecode >>', stream: deflate(latin1('BT /F1 24 Tf 72 700 Td (Changed later.) Tj ET')) }], TRAILER);
+        const r = await read(updated);
+        expect(r.parsed.warnings).toEqual([]);
+        expect(summary(r.parsed, 'Updates')).toBe('1 after the original: 1 object changed, 0 added');
+        expect(pageText(r.parsed)).toContain('Changed later.');
+        expect(r.parsed.fields.map((f) => f.name)).toEqual(['Header', 'Binary marker', 'Original', 'Update 1']);
+    });
+
+    it('shows the XMP metadata as XML', async () => {
+        const xmp = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="w"?>';
+        const r = await read(document('/Metadata 20 0 R', [{ num: 20, value: '<< /Type /Metadata /Subtype /XML >>', stream: xmp }]));
+        expect(preview(r.parsed, 'XMP metadata')).toEqual({ kind: 'text', text: xmp, language: 'xml', maxLines: 30 });
+        const entry = r.parsed.entries!.find((e) => e.label === 'metadata.xml')!;
+        expect((await inspect(entry.data, { name: 'metadata.xml', names: [] })).parsed.preview).toMatchObject({ kind: 'text', language: 'xml' });
+    });
+
+    it('takes /ActualText in place of the glyphs it stands for, as InDesign writes small capitals', async () => {
+        const content = 'BT /F1 12 Tf 72 700 Td /Span << /ActualText (Komplette) >> BDC (KOMPLETTE) Tj EMC ( Steuerung) Tj ET';
+        const objects = plainDocument(['x']).map((o) => (o.num === 4 ? { ...o, stream: deflate(latin1(content)) } : o));
+        const r = await read(buildPdf(objects, { trailer: '/Root 1 0 R /Info 6 0 R' }));
+        expect(pageText(r.parsed)).toBe('Page 1\n\nKomplette Steuerung');
+    });
+
+    it('reads a page whose content is in several streams as one, its font carrying from one to the next', async () => {
+        const objects = plainDocument(['x']).map((o) => (o.num === 3 ? { ...o, value: o.value.replace('/Contents 4 0 R', '/Contents [4 0 R 9 0 R]') } : o));
+        Object.assign(
+            objects.find((o) => o.num === 4)!,
+            { value: '<< >>', stream: latin1('BT /F1 12 Tf 72 700 Td (First) Tj') }
+        );
+        objects.push({ num: 9, value: '<< >>', stream: latin1(' 0 -14 Td (second) Tj ET') });
+        const r = await read(buildPdf(objects, { trailer: '/Root 1 0 R /Info 6 0 R' }));
+        expect(pageText(r.parsed)).toBe('Page 1\n\nFirst\nsecond');
+    });
+
+    it('takes pictures out: samples as a PNG, a JPEG as it is', async () => {
+        const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+        const page = '<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 20 0 R /Im2 21 0 R >> >> /Contents 4 0 R >>';
+        const objects = plainDocument(['x']).map((o) => (o.num === 3 ? { ...o, value: page } : o));
+        objects.push(
+            {
+                num: 20,
+                value: '<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode >>',
+                stream: deflate(Uint8Array.from([255, 0, 0, 0, 0, 255])),
+            },
+            { num: 21, value: '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] >>', stream: 'FFD8FFD9>' }
+        );
+        const r = await read(buildPdf(objects, { trailer: '/Root 1 0 R /Info 6 0 R' }));
+        const png = r.parsed.entries!.find((e) => e.label === 'picture 20.png')!;
+        const picture = await inspect(png.data, { name: 'p.png', names: [] });
+        expect(picture.format.id).toBe('png');
+        expect(picture.parsed.preview).toMatchObject({ kind: 'picture', width: 2, height: 1, rgba: Uint8Array.from([255, 0, 0, 255, 0, 0, 255, 255]) });
+        expect(r.parsed.entries!.find((e) => e.label === 'picture 21.jpg')!.data).toEqual(jpeg);
+    });
+});
+
+describe('PDF: encryption', () => {
+    it.each(['rc4', 'aes256'] as const)('decrypts %s with the empty user password', async (kind) => {
+        const r = await read(document('', [], { encrypt: kind }));
+        expect(r.parsed.warnings).toEqual([]);
+        expect(summary(r.parsed, 'Title')).toBe('Chimera sample');
+        expect(summary(r.parsed, 'Encrypted')).toMatch(
+            kind === 'rc4' ? /^RC4, 128-bit \(revision 3\), opened with the empty user password/ : /^AES-256 \(revision 6\), opened with the empty user password/
+        );
+        expect(pageText(r.parsed)).toContain('Hello from Chimera.');
+    });
+
+    // Ghostscript 10.02's pdfwrite: -sOwnerPassword=boss -dEncryptionR=3 -dKeyLength=128 -dPermissions=-3904, of the plain document.
+    const GHOSTSCRIPT =
+        'JVBERi0xLjcKJcfsj6IKJSVJbnZvY2F0aW9uOiBncyAtcSA/ID8gLXNERVZJQ0U9cGRmd3JpdGUgLXNPd25lclBhc3N3b3JkPT8gLWRFbmNyeXB0aW9uUj0zIC1kS2V5TGVuZ3RoPTEyOCAtZFBlcm1pc3Npb25zPS0zOTA0IC1kQ29tcHJlc3NGb250cz10cnVlIC1kTk9JTlRFUlBPTEFURSA/ID8KNSAwIG9iago8PC9MZW5ndGggNiAwIFIvRmlsdGVyIC9GbGF0ZURlY29kZT4+CnN0cmVhbQqYoVPlJdIwtbypDiB9WddOFi5DI40nqJvgJ+/u8LoVjN5p7hlIWFP1QQMQ9DPQuGzfs93qNLU9HexfpkA9tcR6QUxMYCFgSN3f/lAR0Qi5docI8I37YL8KZm89jWVuZHN0cmVhbQplbmRvYmoKNiAwIG9iago5MgplbmRvYmoKMTAgMCBvYmoKPDwvTGVuZ3RoIDExIDAgUi9GaWx0ZXIgL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtChaz1yHHJRj+4AutYwEJiRjOZ+JB5z7dXeVYkM+qv39g1vWjgKRUoOUmvB3MEo7L4mr2oUh/d+q9pnogZILQKFn4pXUrzBjssRLPCGqKzJo9K8W7TLwKO6awZW5kc3RyZWFtCmVuZG9iagoxMSAwIG9iago4OQplbmRvYmoKNCAwIG9iago8PC9UeXBlL1BhZ2UvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXQovUm90YXRlIDAvUGFyZW50IDMgMCBSCi9SZXNvdXJjZXM8PC9Qcm9jU2V0Wy9QREYgL1RleHRdCi9Gb250IDggMCBSCj4+Ci9Db250ZW50cyA1IDAgUgo+PgplbmRvYmoKOSAwIG9iago8PC9UeXBlL1BhZ2UvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXQovUm90YXRlIDAvUGFyZW50IDMgMCBSCi9SZXNvdXJjZXM8PC9Qcm9jU2V0Wy9QREYgL1RleHRdCi9Gb250IDEyIDAgUgo+PgovQ29udGVudHMgMTAgMCBSCj4+CmVuZG9iagozIDAgb2JqCjw8IC9UeXBlIC9QYWdlcyAvS2lkcyBbCjQgMCBSCjkgMCBSCl0gL0NvdW50IDIKPj4KZW5kb2JqCjEgMCBvYmoKPDwvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMyAwIFIKL01ldGFkYXRhIDEzIDAgUgo+PgplbmRvYmoKOCAwIG9iago8PC9SNwo3IDAgUj4+CmVuZG9iagoxMiAwIG9iago8PC9SNwo3IDAgUj4+CmVuZG9iago3IDAgb2JqCjw8L0Jhc2VGb250L0hlbHZldGljYS9UeXBlL0ZvbnQKL0VuY29kaW5nL1dpbkFuc2lFbmNvZGluZy9TdWJ0eXBlL1R5cGUxPj4KZW5kb2JqCjEzIDAgb2JqCjw8L1R5cGUvTWV0YWRhdGEKL1N1YnR5cGUvWE1ML0xlbmd0aCAxMTg5Pj5zdHJlYW0KPD94cGFja2V0IGJlZ2luPSfvu78nIGlkPSdXNU0wTXBDZWhpSHpyZVN6TlRjemtjOWQnPz4KPD9hZG9iZS14YXAtZmlsdGVycyBlc2M9IkNSTEYiPz4KPHg6eG1wbWV0YSB4bWxuczp4PSdhZG9iZTpuczptZXRhLycgeDp4bXB0az0nWE1QIHRvb2xraXQgMi45LjEtMTMsIGZyYW1ld29yayAxLjYnPgo8cmRmOlJERiB4bWxuczpyZGY9J2h0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMnIHhtbG5zOmlYPSdodHRwOi8vbnMuYWRvYmUuY29tL2lYLzEuMC8nPgo8cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0iIiB4bWxuczpwZGY9J2h0dHA6Ly9ucy5hZG9iZS5jb20vcGRmLzEuMy8nIHBkZjpQcm9kdWNlcj0nR1BMIEdob3N0c2NyaXB0IDEwLjAyLjEnLz4KPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eG1wPSdodHRwOi8vbnMuYWRvYmUuY29tL3hhcC8xLjAvJz48eG1wOk1vZGlmeURhdGU+MjAyNi0xMS0yOFQxMzoyMjo0NS0wNTowMDwveG1wOk1vZGlmeURhdGU+Cjx4bXA6Q3JlYXRlRGF0ZT4yMDI2LTExLTI4VDEzOjIyOjQ1LTA1OjAwPC94bXA6Q3JlYXRlRGF0ZT4KPHhtcDpDcmVhdG9yVG9vbD5Vbmtub3duQXBwbGljYXRpb248L3htcDpDcmVhdG9yVG9vbD48L3JkZjpEZXNjcmlwdGlvbj4KPHJkZjpEZXNjcmlwdGlvbiByZGY6YWJvdXQ9IiIgeG1sbnM6eGFwTU09J2h0dHA6Ly9ucy5hZG9iZS5jb20veGFwLzEuMC9tbS8nIHhhcE1NOkRvY3VtZW50SUQ9J3V1aWQ6NDFjZjEwNzUtMjM3NS0xMWZkLTAwMDAtMmViMDk4ZGI2NmRkJy8+CjxyZGY6RGVzY3JpcHRpb24gcmRmOmFib3V0PSIiIHhtbG5zOmRjPSdodHRwOi8vcHVybC5vcmcvZGMvZWxlbWVudHMvMS4xLycgZGM6Zm9ybWF0PSdhcHBsaWNhdGlvbi9wZGYnPjxkYzp0aXRsZT48cmRmOkFsdD48cmRmOmxpIHhtbDpsYW5nPSd4LWRlZmF1bHQnPkNoaW1lcmEgc2FtcGxlPC9yZGY6bGk+PC9yZGY6QWx0PjwvZGM6dGl0bGU+PC9yZGY6RGVzY3JpcHRpb24+CjwvcmRmOlJERj4KPC94OnhtcG1ldGE+CiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIAogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAKPD94cGFja2V0IGVuZD0ndyc/PgplbmRzdHJlYW0KZW5kb2JqCjIgMCBvYmoKPDwvUHJvZHVjZXIoXDAwN1wzNjNcMjMxTVwyNDdcMjM3XDI0M1wzMjFcMjUxWSpcMzYxXCgiXDIzMVVaXDI3MlwzNDNcMzczXDI2M3MsKQovQ3JlYXRpb25EYXRlKFwwMDRcMjMxXDM0N11cMzIyXDMwMVwzNzVcMjIzXDM1N1wwMjJ4XDI2MHNgXDMzMUBGXDI3MlwzNzBcMzU0XDI2MW06KQovTW9kRGF0ZShcMDA0XDIzMVwzNDddXDMyMlwzMDFcMzc1XDIyM1wzNTdcMDIyeFwyNjBzYFwzMzFARlwyNzJcMzcwXDM1NFwyNjFtOikKL1RpdGxlKFwwMDNcMzEzXDI3NFwwMDBcMjA1XDIwNVwyNTVcMjAyXDI1NkskXDM2My03KT4+ZW5kb2JqCjE0IDAgb2JqCjw8L0ZpbHRlciAvU3RhbmRhcmQgL1YgMiAvTGVuZ3RoIDEyOCAvUiAzIC9QIC0zOTA0IC9PICi0NtGOLGBEGm2PbUaXnBZB8wX5HAMPqu3jEA5mttrzuykKL1UgKLH/pA6oBCC8HSxmh8jLnx5cKL9OXk51ikFkAE5W//oBCCk+PgplbmRvYmoKeHJlZgowIDE1CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDg3NyAwMDAwMCBuIAowMDAwMDAyMzU2IDAwMDAwIG4gCjAwMDAwMDA4MTIgMDAwMDAgbiAKMDAwMDAwMDUyOCAwMDAwMCBuIAowMDAwMDAwMTY4IDAwMDAwIG4gCjAwMDAwMDAzMzAgMDAwMDAgbiAKMDAwMDAwMTAwMSAwMDAwMCBuIAowMDAwMDAwOTQyIDAwMDAwIG4gCjAwMDAwMDA2NjkgMDAwMDAgbiAKMDAwMDAwMDM0OCAwMDAwMCBuIAowMDAwMDAwNTA5IDAwMDAwIG4gCjAwMDAwMDA5NzEgMDAwMDAgbiAKMDAwMDAwMTA5MCAwMDAwMCBuIAowMDAwMDAyNjY4IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgMTUgL1Jvb3QgMSAwIFIgL0luZm8gMiAwIFIKL0lEIFs8NDM2RDkyMzE3REUxRUQzNzJBODg2QzYxMTdGOUY0OUE+PDQzNkQ5MjMxN0RFMUVEMzcyQTg4NkM2MTE3RjlGNDlBPl0KL0VuY3J5cHQgMTQgMCBSID4+CnN0YXJ0eHJlZgoyODE0CiUlRU9GCg==';
+    it('decrypts what Ghostscript encrypted, and says what it lets the user do', async () => {
+        const r = await read(
+            Uint8Array.from(atob(GHOSTSCRIPT), (c) => c.charCodeAt(0)),
+            'ghostscript.pdf'
+        );
+        expect(r.parsed.warnings).toEqual([]);
+        expect(summary(r.parsed, 'Title')).toBe('Chimera sample');
+        expect(summary(r.parsed, 'Made by')).toBe('GPL Ghostscript 10.02.1');
+        expect(summary(r.parsed, 'Encrypted')).toBe('RC4, 128-bit (revision 3), opened with the empty user password; the user may do nothing but read it');
+        expect(pageText(r.parsed)).toContain('Hello from Chimera.');
+    });
+
+    it('says when it needs a password', async () => {
+        const locked = patch(document('', [], { encrypt: 'rc4' }), /\/U <[0-9a-f]{4}/, '/U <0000');
+        const r = await read(locked);
+        expect(r.parsed.warnings).toContain('It needs a password to open: neither the user’s nor the owner’s is empty, so its strings and streams can’t be read here.');
+        expect(summary(r.parsed, 'Encrypted')).toMatch(/^RC4, 128-bit \(revision 3\), not opened;/);
+    });
+
+    it('says when /P was changed after it was encrypted (AES-256’s /Perms)', async () => {
+        const r = await read(patch(document('', [], { encrypt: 'aes256' }), '/P -12', '/P -44'));
+        expect(r.parsed.warnings).toContain('Its /P (what the user may do) isn’t what its encrypted copy in /Perms says: the permissions were changed after it was encrypted.');
+    });
+});
+
+describe('PDF: filters', () => {
+    const one = (name: string, data: Uint8Array) => decodeStream(data, [{ name, parms: null }], 1 << 20);
+    it('undoes LZW as ISO 32000-1’s example has it', () => {
+        // Section 7.4.4.2, example 2: 45 45 45 45 45 65 45 45 45 66.
+        expect([...one('LZWDecode', Uint8Array.from([0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01])).data]).toEqual([45, 45, 45, 45, 45, 65, 45, 45, 45, 66]);
+    });
+    it('undoes ASCII85 as Python’s base64.a85encode makes it', () => {
+        const encoded = latin1('9jqo^BlbD-BleB1DJ+*+F(f,q/0JhKF<GL>Cj@.4Gp$d7F!,L7@<6@)/c~>');
+        expect(asText(one('ASCII85Decode', encoded).data)).toBe('Man is distinguished, not only by his reason.');
+        expect([...one('ASCII85Decode', latin1('z~>')).data]).toEqual([0, 0, 0, 0]);
+    });
+    it('undoes ASCIIHex and run lengths, and says when an end mark is missing', () => {
+        expect([...one('ASCIIHexDecode', latin1('48 65 6c 6C 7>')).data]).toEqual([0x48, 0x65, 0x6c, 0x6c, 0x70]);
+        expect([...one('RunLengthDecode', Uint8Array.from([2, 1, 2, 3, 254, 9, 128])).data]).toEqual([1, 2, 3, 9, 9, 9]);
+        expect(one('ASCIIHexDecode', latin1('4142')).problem).toBe('ASCIIHexDecode: it has no “>” to end it.');
+    });
+    it('keeps what a damaged Flate stream gives before the damage', () => {
+        const whole = deflate(latin1('Some text that gets cut short.'));
+        const r = one('FlateDecode', whole.subarray(0, 12));
+        expect(asText(r.data)).toBe('Some text');
+        expect(r.problem).toMatch(/^FlateDecode: The compressed data ends early\./);
+    });
+    it('refuses a predictor with a huge /Colors, as CVE-2009-3459 used', async () => {
+        const parms = (await import('./syntax')).Dict;
+        const d = new parms();
+        d.map.set('Predictor', 12);
+        d.map.set('Colors', 1 << 24);
+        const r = decodeStream(deflate(new Uint8Array(4)), [{ name: 'FlateDecode', parms: d }], 1 << 20);
+        expect(r.problem).toMatch(/CVE-2009-3459/);
+    });
+});
+
+describe('PDF: what doesn’t fit', () => {
+    it('refuses a file with no header, or a version that isn’t one', async () => {
+        const parser = (await import('./index')).default;
+        expect(() => parser.parse(latin1('%PS-Adobe-3.0\n'), { name: 'x.pdf', names: [] })).toThrow('This isn’t a PDF: it has no “%PDF-” header in its first 1,024 bytes.');
+        expect(() => parser.parse(latin1('%PDF-x\n1 0 obj\n<< >>\nendobj\n'), { name: 'x.pdf', names: [] })).toThrow('This isn’t a PDF: its header gives the version as “x”.');
+    });
+
+    it('says what’s in front of the header, and offers it', async () => {
+        const r = await read(document('', [], { prefix: latin1('GIF89a, then a PDF\n') }));
+        expect(r.parsed.warnings).toContain(
+            'There are 19 bytes before its “%PDF-” header. Acrobat looks past them, so the file can be read as something else as well (a polyglot): what they are is under Contents.'
+        );
+        expect(r.parsed.entries![0].label).toBe('before the header.gif');
+    });
+
+    it('rebuilds the table when startxref points at nothing', async () => {
+        const broken = patch(document(''), /startxref\n\d+/, `startxref\n${'9'.repeat(/startxref\n(\d+)/.exec(asText(document('')))![1].length)}`);
+        const r = await read(broken);
+        expect(r.parsed.warnings[0]).toMatch(/^Its last “startxref” says the cross-reference table is at 9+, but it isn’t there: its objects are found by scanning the file/);
+        expect(pageText(r.parsed)).toContain('Hello from Chimera.');
+    });
+
+    it('says when the table puts an object where it isn’t', async () => {
+        const data = document('');
+        const entry = /(\d{10}) 00000 n\r\n/g;
+        const s = asText(data);
+        entry.exec(s);
+        const second = entry.exec(s)!;
+        const r = await read(patch(data, second[0], `0000000017 00000 n\r\n`));
+        expect(r.parsed.warnings[0]).toMatch(/^Its cross-reference table puts 1 object where it isn’t: 2 \(at 17\)\./);
+    });
+
+    it('says when an object isn’t in any cross-reference section, and a script nothing runs', async () => {
+        const hidden = new Uint8Array([...document(''), ...latin1('99 0 obj\n<< /S /JavaScript /JS (app.alert(1)) >>\nendobj\n')]);
+        const r = await read(hidden);
+        expect(r.parsed.warnings).toContain('1 object in the file isn’t in any cross-reference section (99): readers going by the table never see it, and those that rebuild it do.');
+        expect(r.parsed.warnings).toContain('It holds 1 script nothing in the document runs: left over, or there for a reader that runs whatever it finds.');
+    });
+
+    it('says when a stream’s /Length is wrong, and when its data has “endstream” in it', async () => {
+        const data = document('');
+        const length = /\/Length (\d+)/.exec(asText(data))![1];
+        const short = String(Number(length) - 10).padStart(length.length, '0');
+        let r = await read(patch(data, `/Length ${length}`, `/Length ${short}`));
+        expect(r.parsed.warnings[0]).toMatch(new RegExp(`^A stream doesn’t end where its /Length says: object 4: its /Length says ${Number(short)} bytes, but “endstream” comes after ${length}`));
+        expect(pageText(r.parsed)).toContain('Hello from Chimera.');
+        const objects = plainDocument(['x']).map((o) => (o.num === 4 ? { ...o, value: '<< >>', stream: 'BT /F1 9 Tf (a) Tj ET % endstream inside\n' } : o));
+        r = await read(buildPdf(objects, { trailer: '/Root 1 0 R /Info 6 0 R' }));
+        expect(r.parsed.warnings[0]).toBe('A stream has “endstream” in its data: object 4, 24 bytes in. Readers that look for that, rather than going by /Length, see only the start of it.');
+    });
+
+    it('says when an object is defined twice in one revision', async () => {
+        const objects = [...plainDocument(), { num: 5, value: '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>' }];
+        const r = await read(buildPdf(objects, { trailer: TRAILER }));
+        expect(r.parsed.warnings.find((w) => w.startsWith('1 object number is defined more than once in the same revision (5, at '))).toBeTruthy();
+    });
+
+    it('says when the /Prev links go round in a loop', async () => {
+        const updated = updatePdf(document(''), [{ num: 8, value: `<< /Title ${text('Again')} >>` }], TRAILER);
+        const s = asText(updated);
+        const last = /startxref\n(\d+)\n%%EOF\n$/.exec(s)![1];
+        const prev = /\/Prev (\d+)/.exec(s)![1];
+        // The last trailer's /Prev pointed back to its own section; only startxref follows, so nothing moves.
+        const r = await read(latin1(s.replace(`/Prev ${prev}`, `/Prev ${last}`)));
+        expect(r.parsed.warnings[0]).toBe(
+            `Its cross-reference sections’ /Prev links go round in a loop (back to ${Number(last).toLocaleString('en-US')}): a reader following them would never stop, unless it checks.`
+        );
+    });
+
+    it('says when the page tree’s count is wrong', async () => {
+        const objects = plainDocument().map((o) => (o.num === 2 ? { ...o, value: o.value.replace('/Count 2', '/Count 9') } : o));
+        const r = await read(buildPdf(objects, { trailer: TRAILER }));
+        expect(r.parsed.warnings).toContain('Its page tree says it has 9 pages, but 2 are in it.');
+    });
+
+    it('stops at arrays nested deeper than any real file needs', async () => {
+        const r = await read(document('', [{ num: 20, value: `${'['.repeat(70)}${']'.repeat(70)}` }]));
+        expect(r.parsed.warnings[0]).toMatch(/^Object 20 \(at [\d,]+\) can’t be read: Arrays and dictionaries nested more than 64 deep/);
+    });
+
+    it('says when a dictionary gives a key twice', async () => {
+        const r = await read(document('', [{ num: 20, value: '<< /Type /Font /Type /XObject >>' }]));
+        expect(r.parsed.warnings).toContain('1 dictionary gives a key twice (/Type): readers differ on which value counts.');
+    });
+
+    it('stops a stream that decodes to more than one may (a decompression bomb), and calls the file suspicious', async () => {
+        const { deflateSync } = await import('node:zlib');
+        const bomb = deflateSync(new Uint8Array(160 << 20), { level: 9 });
+        const objects = plainDocument(['x']).map((o) => (o.num === 4 ? { ...o, stream: bomb } : o));
+        const r = await read(buildPdf(objects, { trailer: '/Root 1 0 R /Info 6 0 R' }));
+        expect(r.alerts).toContain(
+            'A stream in it decodes to more than the app allows for one: it isn’t read past that. Real documents’ streams don’t, but files made to exhaust a reader’s memory (decompression bombs) do.'
+        );
+    });
+
+    it('says when an object stream claims more objects than it can hold', async () => {
+        const r = await read(document('', [{ num: 20, value: '<< /Type /ObjStm /N 999999999 /First 99999999 >>', stream: 'abcd' }]));
+        expect(r.parsed.warnings).toContain('Object stream 20 says it holds 999,999,999 objects before byte 99,999,999, which its 4 bytes can’t.');
+    });
+
+    it('says when the page tree goes round in a loop, and still stops', async () => {
+        const objects = plainDocument().map((o) => (o.num === 2 ? { ...o, value: '<< /Type /Pages /Kids [2 0 R 3 0 R 5 0 R] /Count 2 >>' } : o));
+        const r = await read(buildPdf(objects, { trailer: TRAILER }));
+        expect(r.parsed.warnings).toContain('Its page tree goes round in a loop: a page tree node is its own ancestor, or a page is in it twice. A reader that doesn’t check never stops.');
+        expect(summary(r.parsed, 'Pages')).toBe('2');
+    });
+
+    it('says what’s after its end', async () => {
+        const r = await read(new Uint8Array([...document(''), ...latin1('PK\x03\x04 and more')]));
+        expect(r.alerts[0]).toMatch(/^There are 13 bytes after the end of the pdf document \(at offset [\d]+\): ZIP archive/);
+    });
+});
+
+describe('PDF: what it does', () => {
+    it('finds JavaScript run when it opens, shows it, and calls the file suspicious', async () => {
+        const r = await read(document('/OpenAction 20 0 R', [{ num: 20, value: "<< /S /JavaScript /JS (app.alert\\('hi'\\);) >>" }]));
+        expect(r.alerts).toContain(
+            'It has JavaScript a reader would run: 1 script, which runs as soon as it opens. Acrobat and other readers run a PDF’s JavaScript; it’s how most malicious PDFs attack. The code is under Preview, and Contents.'
+        );
+        const script = r.parsed.entries!.find((e) => e.label === 'script 1.js')!;
+        expect(asText(script.data)).toBe("app.alert('hi');");
+        const table = preview(r.parsed, 'Active content');
+        expect(table?.kind === 'table' && table.rows[0].cells).toMatchObject({ what: 'JavaScript', trigger: 'when it opens', object: '20' });
+    });
+
+    it('finds document-level scripts in the names tree', async () => {
+        const r = await read(document('/Names << /JavaScript 20 0 R >>', [{ num: 20, value: '<< /Names [(init) << /S /JavaScript /JS (this.print\\(\\);) >>] >>' }]));
+        const table = preview(r.parsed, 'Active content');
+        expect(table?.kind === 'table' && table.rows[0].cells.trigger).toBe('when it opens (the document-level script “init”)');
+    });
+
+    it('finds JavaScript hidden in an object stream, and says a scanner wouldn’t see it', async () => {
+        const r = await read(
+            document('/OpenAction 20 0 R', [{ num: 20, value: '<< /S /JavaScript /JS (app.alert\\(1\\)) >>' }], { version: '1.5', xrefStream: 22, objectStream: { num: 21, objects: [1, 20] } })
+        );
+        expect(r.alerts[0]).toMatch(/^It has JavaScript a reader would run: 1 script/);
+        expect(r.parsed.warnings).toContain(
+            'None of its JavaScript can be seen in its bytes as they’re stored: it’s compressed in object streams, so a scanner that doesn’t read the objects misses it.'
+        );
+        const names = preview(r.parsed, 'Names');
+        expect(names?.kind === 'table' && names.rows.find((x) => x.cells.name === '/JS')?.cells).toMatchObject({ stored: '0', read: '1' });
+    });
+
+    it('calls out a name spelled with escapes to hide it', async () => {
+        const r = await read(document('/OpenAction 20 0 R', [{ num: 20, value: '<< /S /J#61vaScript /JS (1) >>' }]));
+        expect(r.alerts).toContain(
+            'It spells a name with #xx escapes: /J#61vaScript is /JavaScript. Nothing needs a letter escaped; it’s how malicious PDFs get past scanners that look for the words.'
+        );
+    });
+
+    it('calls out a program it starts, and only warns of another PDF it opens', async () => {
+        const page = (aa: string) => `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R /AA << /O ${aa} >> >>`;
+        let objects = plainDocument().map((o) => (o.num === 3 ? { ...o, value: page('20 0 R') } : o));
+        objects.push({ num: 20, value: '<< /S /Launch /Win << /F (cmd.exe) /P (/c calc) >> >>' });
+        let r = await read(buildPdf(objects, { trailer: TRAILER }));
+        expect(r.alerts).toContain('It starts a program or opens a file outside it (a Launch action): “cmd.exe” with “/c calc”, when page 1 opens.');
+        objects = plainDocument().map((o) => (o.num === 3 ? { ...o, value: page('20 0 R') } : o));
+        objects.push({ num: 20, value: '<< /S /Launch /F (MAIN.PDF) >>' });
+        r = await read(buildPdf(objects, { trailer: TRAILER }));
+        expect(r.alerts).toEqual([]);
+        expect(r.parsed.warnings).toContain(
+            'It opens other PDFs outside it with Launch actions: “MAIN.PDF”, when page 1 opens. Readers ask before following one, since a Launch action can as well start a program.'
+        );
+    });
+
+    it('calls out reaching outside the file when it opens, and a network path', async () => {
+        let r = await read(document('/OpenAction << /S /URI /URI (https://example.com/opened) >>'));
+        expect(r.alerts).toContain(
+            'Opens “https://example.com/opened” when it opens: it reaches outside the file without anyone clicking anything (to tell someone it’s been opened, or to fetch more).'
+        );
+        r = await read(document('/AA << /WP << /S /GoToR /F (\\\\\\\\server\\\\share\\\\x.pdf) /D [0 /Fit] >> >>'));
+        expect(r.alerts[0]).toMatch(/^Opens another file: “\\\\server\\share\\x\.pdf”, before it’s printed: that’s a network path, and Windows sends the user’s sign-in hash/);
+    });
+
+    it('takes out attachments, checks them against their checksum, and calls out a program', async () => {
+        const file = latin1('MZ pretend program');
+        const r = await read(
+            document('/Names << /EmbeddedFiles 20 0 R >>', [
+                { num: 20, value: '<< /Names [(invoice) 21 0 R] >>' },
+                { num: 21, value: `<< /Type /Filespec /F (invoice.exe) /UF ${text('invoice.exe')} /EF << /F 22 0 R >> >>` },
+                { num: 22, value: `<< /Type /EmbeddedFile /Params << /Size ${file.length} /CheckSum <00112233445566778899aabbccddeeff> >> >>`, stream: file },
+            ])
+        );
+        expect(r.alerts).toContain('Its attachment is named “invoice.exe”: a kind of file that runs when it’s opened.');
+        expect(r.parsed.warnings).toContain('The attachment “invoice.exe”: its MD5 isn’t the checksum its /Params give: it was changed after it was attached, or is damaged.');
+        expect(r.parsed.entries!.find((e) => e.name === 'invoice.exe')!.data).toEqual(file);
+    });
+
+    it('calls out an XFA form’s scripts', async () => {
+        const r = await read(document('/AcroForm << /Fields [] /XFA 20 0 R >>', [{ num: 20, value: '<< >>', stream: '<xdp:xdp><template><script>app.alert(1)</script></template></xdp:xdp>' }]));
+        expect(r.alerts).toContain('Its XFA form has 1 script in it, which Acrobat runs as the form is shown.');
+        expect(r.parsed.entries!.some((e) => e.label === 'xfa.xml')).toBe(true);
+    });
+
+    it('takes out a signature, and says what was added after it was signed', async () => {
+        const placeholder = '[0 0000000000 0000000000 0000000000]';
+        const signed = document('/AcroForm << /Fields [20 0 R] /SigFlags 3 >>', [
+            { num: 20, value: '<< /FT /Sig /T (Approval) /V 21 0 R >>' },
+            {
+                num: 21,
+                value: `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange ${placeholder} /Contents <300302010000000000> /M (D:20261128120000Z) /Name (Someone) >>`,
+            },
+        ]);
+        const s = asText(signed);
+        const a = s.indexOf('/Contents <3003') + '/Contents '.length;
+        const b = s.indexOf('>', a) + 1;
+        const ranged = patch(signed, placeholder, `[0 ${String(a).padStart(10, '0')} ${String(b).padStart(10, '0')} ${String(signed.length - b).padStart(10, '0')}]`);
+        let r = await read(ranged);
+        expect(r.parsed.warnings).toEqual([]);
+        expect(r.parsed.entries!.find((e) => e.label === 'signature 1.p7s')!.data).toEqual(Uint8Array.from([0x30, 0x03, 0x02, 0x01, 0x00]));
+        expect(summary(r.parsed, 'Signed')).toBe('Someone, 2026-11-28 12:00:00 UTC');
+        r = await read(updatePdf(ranged, [{ num: 4, value: '<< >>', stream: 'BT /F1 24 Tf 72 700 Td (Pay to someone else.) Tj ET' }], TRAILER));
+        expect(r.parsed.warnings).toContain(
+            '1 object was added after it was signed in “Approval” (Stream): what it shows now may not be what was signed. Changing a signed file this way is how “shadow attacks” fool readers.'
+        );
+    });
+});
+
+// The game's own manuals, where they're installed: they read with nothing to warn about.
+const manuals = [gameDir('generals'), gameDir('redAlert3')].filter((d): d is string => d !== null).map((d) => join(d, 'Manuals'));
+describe.skipIf(!manuals.length)('PDF: the C&C manuals', () => {
+    const files = manuals.flatMap((d) =>
+        readdirSync(d)
+            .filter((n) => n.toLowerCase().endsWith('.pdf'))
+            .map((n) => join(d, n))
+    );
+    it.each(files)('%s reads with every page’s text, and nothing to warn about', async (path) => {
+        const r = await read(new Uint8Array(readFileSync(path)), path.replace(/^.*\//, ''));
+        expect(r.format.id).toBe('pdf');
+        expect(r.parsed.warnings).toEqual([]);
+        expect(r.checks.filter((c) => c.level !== 'info')).toEqual([]);
+        expect(Number(summary(r.parsed, 'Pages'))).toBeGreaterThan(1);
+        expect(pageText(r.parsed).length).toBeGreaterThan(1000);
+        // Its embedded fonts read as fonts, with nothing to warn about.
+        for (const e of r.parsed.entries!.filter((x) => x.label.endsWith('.cff'))) {
+            const f = await inspect(e.data, { name: e.label, names: [] }, { hint: e.format });
+            expect(f.format.id, e.label).toBe('cff');
+            expect([...f.parsed.warnings, ...f.checks.filter((c) => c.level !== 'info').map((c) => c.text)], e.label).toEqual([]);
+        }
+    });
+});

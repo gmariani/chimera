@@ -2,6 +2,7 @@ import type { Entry, Field, IndexedImage, Link, Overlay, Preview, VideoFrame } f
 import type { Check } from '../formats/inspect';
 import type { NamedPalette } from '../lib/palettes';
 import type { SessionFile } from './library';
+import type { Thumbnail } from './thumbnail';
 
 /**
  * What the page and the parsing worker say to each other. Every file's bytes
@@ -34,6 +35,8 @@ export type Request =
     | { op: 'find'; names: string[]; near?: string }
     /** A list of file names: XCC's database, a text file, a game's executable. */
     | { op: 'readNames'; data: DataRef }
+    /** A small picture of a file, read as `format`, at most `size` pixels across. */
+    | { op: 'thumbnail'; data: DataRef; name: string | null; format: string; size: number }
     /** Buffers and handles the page no longer holds. */
     | { op: 'release'; keys: number[]; handles: number[] };
 
@@ -77,5 +80,6 @@ export interface Results {
     palettes: NamedPalette[];
     find: { name: string; data: { key: number; bytes: Uint8Array } } | null;
     readNames: string[];
+    thumbnail: Thumbnail | null;
     release: void;
 }

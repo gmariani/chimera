@@ -192,6 +192,8 @@ export type Preview =
           text: string;
           /** Show this many lines, the rest scrolling inside: for a long outline with more previews below it. */
           maxLines?: number;
+          /** What it's written in, for coloring its syntax. */
+          language?: 'xml';
       }
     /** Rows of values in groups, to filter and sort; a cell can name files to open. */
     | { kind: 'table'; columns: TableColumn[]; groups: string[]; rows: TableRow[] }
@@ -361,6 +363,11 @@ export interface Parsed {
      */
     alsoNamed?: string[];
     warnings: string[];
+    /**
+     * What a person should know before trusting the file: what it would run or reach for when opened (a document's
+     * JavaScript, a program it starts), or what it hides. Shown with the other alerts, and the file is called suspicious.
+     */
+    alerts?: string[];
 }
 
 export interface ParseContext {
@@ -402,5 +409,7 @@ export interface FormatDescriptor {
     alsoNamed?: string[];
     /** The parser uses `find`, so its result can change when the user opens more files. */
     companions?: boolean;
+    /** Its preview is a picture with colors of its own, worth a thumbnail in a list of files. */
+    thumbnail?: boolean;
     load(): Promise<FormatParser>;
 }

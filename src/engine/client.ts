@@ -3,6 +3,7 @@ import { FORMATS, RAW } from '../formats';
 import type { Check } from '../formats/inspect';
 import type { NamedPalette } from '../lib/palettes';
 import type { SessionFile } from './library';
+import type { Thumbnail } from './thumbnail';
 import type { DataRef, FromPage, FromWorker, Request, Results, WireEntry, WireInspection, WirePreview } from './protocol';
 
 /**
@@ -293,6 +294,11 @@ export class Engine {
     async find(names: string[], near?: string): Promise<{ name: string; data: Uint8Array } | null> {
         const hit = await this.request<'find'>(`Finding ${names[0]}`, () => ({ op: 'find', names, near }));
         return hit && { name: hit.name, data: this.adopt(hit.data.bytes, hit.data.key) };
+    }
+
+    /** A small picture of a file inside another, when its format shows one; null when it doesn't. */
+    async thumbnail(data: Uint8Array, name: string | null, format: string, size: number): Promise<Thumbnail | null> {
+        return this.request<'thumbnail'>(`Making a thumbnail of ${name ?? 'a file'}`, () => ({ op: 'thumbnail', data: this.ref(data), name, format, size }), `thumbnail:${this.poisonKey(data)}`);
     }
 
     async readNames(name: string, data: Uint8Array): Promise<string[]> {

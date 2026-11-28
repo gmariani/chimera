@@ -90,7 +90,7 @@ export function PreviewTab({
             return <VoxelViewer parts={preview.parts} frameCount={preview.frameCount} ownPalette={preview.palette} remap={preview.remap} fileName={fileName} />;
         case 'text':
             return (
-                <CodeBlock copy maxLines={preview.maxLines}>
+                <CodeBlock copy maxLines={preview.maxLines} language={preview.language}>
                     {preview.text.length > 500_000 ? `${preview.text.slice(0, 500_000)}\n… (${preview.text.length - 500_000} more characters)` : preview.text}
                 </CodeBlock>
             );

@@ -1,5 +1,6 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
 import { OverlayTrigger, Tooltip } from 'react-bootstrap';
+import { MOST_PIECES, xmlPieces } from '../lib/highlight';
 
 export function Tip({ label, children }: { label: ReactNode; children: ReactElement }) {
     if (label === null || label === undefined || label === '') return children;
@@ -56,7 +57,9 @@ export function SectionTitle({ children, className = '' }: { children: ReactNode
 }
 
 /** Preformatted text; with `maxLines`, that many lines show and the rest scroll inside. */
-export function CodeBlock({ children, copy, maxLines }: { children: string; copy?: boolean; maxLines?: number }) {
+export function CodeBlock({ children, copy, maxLines, language }: { children: string; copy?: boolean; maxLines?: number; language?: 'xml' }) {
+    const pieces = language === 'xml' ? xmlPieces(children) : null;
+    const plainFrom = pieces && pieces.length > MOST_PIECES ? pieces.slice(0, MOST_PIECES).reduce((n, [, s]) => n + s.length, 0) : children.length;
     return (
         <div className='bd-code-snippet'>
             <div className='highlight'>
@@ -66,7 +69,16 @@ export function CodeBlock({ children, copy, maxLines }: { children: string; copy
                     </div>
                 )}
                 <pre className={maxLines ? 'code-short' : undefined} style={maxLines ? { maxHeight: `${maxLines}lh` } : undefined}>
-                    {children}
+                    {pieces
+                        ? [
+                              ...pieces.slice(0, MOST_PIECES).map(([kind, text], i) => (
+                                  <span key={i} className={`syntax-${kind}`}>
+                                      {text}
+                                  </span>
+                              )),
+                              children.slice(plainFrom),
+                          ]
+                        : children}
                 </pre>
             </div>
         </div>

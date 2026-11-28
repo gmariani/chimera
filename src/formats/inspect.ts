@@ -134,6 +134,8 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
     }
 
     const checks: Check[] = [];
+    // What the parser found the file would do, or hides.
+    for (const text of parsed?.alerts ?? []) checks.push({ level: 'danger', text });
     let title: string | null = null;
     // A size no real file has: the mark of one made to crash or exhaust a parser.
     for (const [f, why] of stopped)

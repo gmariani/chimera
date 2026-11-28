@@ -108,6 +108,12 @@ export function readDict(data: Uint8Array, start: number, end: number): DictEntr
 
 export interface Cff {
     fields: Field[];
+    /** The Top DICT, for what a reader of the CFF alone needs (FontBBox, FontMatrix, ROS). */
+    top: DictEntry[];
+    /** What doesn't fit, in words. */
+    problems: string[];
+    /** A string by its ID (SID): the font's own, or "(standard string n)". */
+    string(sid: number): string;
     name: string;
     strings: Map<string, string>;
     glyphCount: number;
@@ -206,8 +212,49 @@ export function readCff(data: Uint8Array, base: number): Cff {
         privates.push(readPrivate(get(top, 'Private'), 'Private DICT'));
     }
 
+    // The charset (each glyph's name, or a CID font's CIDs), the encoding (codes to glyphs) and a CID font's FDSelect:
+    // their sizes follow from their formats and the glyph count (Technical Note 5176, sections 13, 12 and 19).
+    const problems: string[] = [];
+    const glyphs = charStrings.items.length;
+    const charsetAt = get(top, 'charset')?.[0] ?? 0;
+    if (charsetAt > 2 && glyphs > 1) {
+        const at = base + charsetAt;
+        const format = data[at];
+        let p = at + 1;
+        if (format === 0) p += 2 * (glyphs - 1);
+        else if (format === 1 || format === 2) {
+            // Ranges: a first SID and how many follow it, until every glyph but .notdef has one.
+            for (let covered = 1; covered < glyphs && p < data.length; p += format === 1 ? 3 : 4) covered += 1 + (format === 1 ? data[p + 2] : (data[p + 2] << 8) | data[p + 3]);
+        } else problems.push(`Its charset is format ${format}, which CFF doesn’t have (0 to 2).`);
+        fields.push(
+            field('Charset', at, Math.min(p, data.length) - at, `format ${format}`, cidFont(top) ? 'The CID of each glyph, by its place.' : 'The name of each glyph, by its place, as string IDs.')
+        );
+    }
+    const encodingAt = get(top, 'Encoding')?.[0] ?? 0;
+    if (encodingAt > 1) {
+        const at = base + encodingAt;
+        const format = data[at] & 0x7f;
+        let p = at + 1;
+        if (format === 0) p += 1 + data[p];
+        else if (format === 1) p += 1 + 2 * data[p];
+        else problems.push(`Its encoding is format ${format}, which CFF doesn’t have (0 or 1).`);
+        // Codes for glyphs beyond the format's own: a count, then a code and a SID each.
+        if (data[at] & 0x80) p += 1 + 3 * data[p];
+        fields.push(field('Encoding', at, Math.min(p, data.length) - at, `format ${format}${data[at] & 0x80 ? ', with supplements' : ''}`, 'Which glyph each character code shows.'));
+    }
+    if (fdArrayAt !== undefined) {
+        const at = base + (get(top, 'FDSelect')?.[0] ?? 0);
+        const format = data[at];
+        const length = format === 0 ? 1 + glyphs : format === 3 ? 3 + 3 * ((data[at + 1] << 8) | data[at + 2]) + 2 : 1;
+        if (format !== 0 && format !== 3) problems.push(`Its FDSelect is format ${format}, which CFF doesn’t have (0 or 3).`);
+        fields.push(field('FDSelect', at, Math.min(length, data.length - at), `format ${format}`, 'Which of the FDArray’s DICTs each glyph uses.'));
+    }
+
     return {
         fields,
+        top,
+        problems,
+        string,
         name: names.items[0] ? text(...names.items[0]) : '',
         strings,
         glyphCount: charStrings.items.length,
@@ -219,6 +266,9 @@ export function readCff(data: Uint8Array, base: number): Cff {
         },
     };
 }
+
+/** A CID-keyed font: its Top DICT starts with ROS (registry, ordering, supplement). */
+const cidFont = (top: DictEntry[]) => top.some((e) => e.op === 'ROS');
 
 const bias = (index: Index) => (index.items.length < 1240 ? 107 : index.items.length < 33900 ? 1131 : 32768);
 

@@ -13,6 +13,7 @@ import { sniffCab } from './cab-sniff';
 import { sniffCfb } from './cfb/sniff';
 import { sniffRtPatch } from './rtpatch/sniff';
 import { sniffZip } from './zip-sniff';
+import { sniffPdf } from './pdf/sniff';
 import { sniffShg, sniffWinHelp } from './winhelp/sniff';
 import { sniffInstallShieldEngine, sniffInstallShieldPkg, sniffInstallShieldScript, sniffInstallShieldZ } from './installshield/sniff';
 import { sniffNe } from './ne-sniff';
@@ -33,7 +34,7 @@ import { sniffDuneCredits } from './westwood/dune2-credits-layout';
 import { sniffVoc } from './voc-sniff';
 import { sniffTiff } from './tiff/sniff';
 import { sniffPng } from './png/sniff';
-import { sniffFont as sniffSfnt } from './font/sniff';
+import { sniffCff, sniffFont as sniffSfnt } from './font/sniff';
 import { sniffMp3, sniffPbj, sniffSwf } from './swf/sniff';
 import {
     sniffAud,
@@ -155,13 +156,15 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'adl', name: 'AdLib music (Westwood ADL)', extensions: ['adl'], sniff: sniffAdl, byNameAlone: false, load: parserOf(() => import('./westwood/adl')) },
     { id: 'wsa', name: 'Animation (WSA)', extensions: ['wsa'], sniff: sniffWsa, load: parserOf(() => import('./westwood/wsa')) },
     { id: 'fnt', name: 'Font', extensions: ['fnt'], sniff: sniffFont, load: parserOf(() => import('./westwood/font')) },
-    { id: 'jpeg', name: 'Picture (JPEG)', extensions: ['jpg', 'jpeg', 'jpe', 'jfif'], sniff: sniffJpeg, load: parserOf(() => import('./jpeg')) },
-    { id: 'tiff', name: 'Picture (TIFF)', extensions: ['tif', 'tiff', 'dng', 'nef', 'cr2', 'arw', 'orf', 'pef', 'rw2'], sniff: sniffTiff, load: parserOf(() => import('./tiff')) },
-    { id: 'gif', name: 'Picture (GIF)', extensions: ['gif'], sniff: sniffGif, load: parserOf(() => import('./gif')) },
-    { id: 'bmp', name: 'Picture (BMP)', extensions: ['bmp', 'dib'], sniff: sniffBmp, load: parserOf(() => import('./bmp')) },
-    { id: 'png', name: 'Picture (PNG)', extensions: ['png', 'apng'], sniff: sniffPng, load: parserOf(() => import('./png')) },
+    { id: 'jpeg', name: 'Picture (JPEG)', extensions: ['jpg', 'jpeg', 'jpe', 'jfif'], sniff: sniffJpeg, thumbnail: true, load: parserOf(() => import('./jpeg')) },
+    { id: 'tiff', name: 'Picture (TIFF)', extensions: ['tif', 'tiff', 'dng', 'nef', 'cr2', 'arw', 'orf', 'pef', 'rw2'], sniff: sniffTiff, thumbnail: true, load: parserOf(() => import('./tiff')) },
+    { id: 'gif', name: 'Picture (GIF)', extensions: ['gif'], sniff: sniffGif, thumbnail: true, load: parserOf(() => import('./gif')) },
+    { id: 'bmp', name: 'Picture (BMP)', extensions: ['bmp', 'dib'], sniff: sniffBmp, thumbnail: true, load: parserOf(() => import('./bmp')) },
+    { id: 'png', name: 'Picture (PNG)', extensions: ['png', 'apng'], sniff: sniffPng, thumbnail: true, load: parserOf(() => import('./png')) },
     { id: 'swf', name: 'Flash movie (SWF)', extensions: ['swf'], sniff: sniffSwf, load: parserOf(() => import('./swf')) },
     { id: 'sfnt', name: 'Font (TrueType, OpenType)', extensions: ['ttf', 'otf', 'ttc', 'otc'], sniff: sniffSfnt, load: parserOf(() => import('./font')) },
+    // A PDF's embedded Type1C and CIDFontType0C fonts, and .cff files: CFF with no OpenType around it.
+    { id: 'cff', name: 'Font (CFF)', extensions: ['cff'], sniff: sniffCff, load: parserOf(() => import('./font/cff-file')) },
     { id: 'pbj', name: 'Pixel Bender kernel (PBJ)', extensions: ['pbj'], sniff: sniffPbj, load: parserOf(() => import('./pbj')) },
     { id: 'mp3', name: 'Sound (MP3)', extensions: ['mp3', 'mp2'], sniff: sniffMp3, load: parserOf(() => import('./mp3')) },
     // Windows 3's drivers are .drv too, so the name alone says nothing.
@@ -169,7 +172,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'ail', name: 'Sound driver (Miles AIL 2)', extensions: ['adv'], sniff: sniffAil, load: parserOf(() => import('./ail')) },
     { id: 'sos', name: 'Sound drivers (HMI SOS)', extensions: ['386'], sniff: sniffSos, byNameAlone: false, load: parserOf(() => import('./sos')) },
     { id: 'pif', name: 'Program information file (PIF)', extensions: ['pif'], sniff: sniffPif, load: parserOf(() => import('./pif')) },
-    { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, load: parserOf(() => import('./ico')) },
+    { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },
     { id: 'cab', name: 'Microsoft cabinet (CAB)', extensions: ['cab'], sniff: sniffCab, load: parserOf(() => import('./cab')) },
@@ -195,6 +198,8 @@ export const FORMATS: FormatDescriptor[] = [
         sniff: sniffZip,
         load: parserOf(() => import('./zip')),
     },
+    // After ZIP, cabinets and the rest: a file that starts as one of those with a PDF a little way in is that first (a polyglot), with the PDF found after.
+    { id: 'pdf', name: 'PDF document', extensions: ['pdf'], alsoNamed: ['ai'], sniff: sniffPdf, load: parserOf(() => import('./pdf')) },
     // Saved from a program's resources: it has no name of its own.
     { id: 'pkcs7', name: 'Signature (PKCS #7, Authenticode)', extensions: ['p7s', 'p7b', 'p7c', 'p7m', 'spc'], sniff: sniffPkcs7, load: parserOf(() => import('./pkcs7')) },
     { id: 'x509', name: 'Certificate (X.509)', extensions: ['cer', 'crt', 'der'], sniff: sniffCertificate, load: parserOf(() => import('./pkcs7')) },
@@ -246,7 +251,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'mz', name: 'DOS program (MZ)', extensions: ['exe', 'com', 'ovl'], sniff: sniffMz, byNameAlone: false, load: parserOf(() => import('./mz')) },
     { id: 'voc', name: 'Sound (VOC)', extensions: ['voc'], sniff: sniffVoc, load: parserOf(() => import('./voc')) },
     { id: 'ogg', name: 'Sound or video (Ogg)', extensions: ['ogg', 'oga', 'ogv', 'ogx', 'opus', 'spx'], sniff: sniffOgg, load: parserOf(() => import('./ogg')) },
-    { id: 'pcx', name: 'Picture (PCX)', extensions: ['pcx'], sniff: sniffPcx, load: parserOf(() => import('./pcx')) },
+    { id: 'pcx', name: 'Picture (PCX)', extensions: ['pcx'], sniff: sniffPcx, thumbnail: true, load: parserOf(() => import('./pcx')) },
     { id: 'vqp', name: 'Palette blending tables (VQP)', extensions: ['vqp'], sniff: sniffVqp, load: parserOf(() => import('./westwood/vqp')) },
     { id: 'chunks', name: 'Petroglyph chunk file', extensions: ['bui', 'cfx', 'bfd', 'gtl', 'gpd', 'cpd', 'sob', 'chunks'], sniff: sniffChunkFile, load: parserOf(() => import('./chunks')) },
     { id: 'xcc-names', name: 'File names (XCC)', extensions: ['dat'], sniff: sniffXccDatabase, byNameAlone: false, load: parserOf(() => import('./mix/database')) },
@@ -277,7 +282,7 @@ export const FORMATS: FormatDescriptor[] = [
         load: parserOf(() => import('./westwood/recording-td')),
     },
     { id: 'ini', name: 'Settings (INI)', extensions: ['ini'], sniff: sniffIni, companions: true, load: parserOf(() => import('./ini')) },
-    { id: 'text', name: 'Text', extensions: ['txt', 'ini', 'eng', 'ger', 'fre', 'csv'], sniff: sniffText, load: parserOf(() => import('./text')) },
+    { id: 'text', name: 'Text', extensions: ['txt', 'ini', 'eng', 'ger', 'fre', 'csv', 'xml'], sniff: sniffText, load: parserOf(() => import('./text')) },
 ];
 
 export const RAW: FormatDescriptor = { id: 'raw', name: 'Unrecognized', extensions: ['bin'], sniff: () => true, load: parserOf(() => import('./raw')) };

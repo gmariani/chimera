@@ -1,4 +1,4 @@
-import { checkBytes, MAX_BYTES } from './limits';
+import { checkBytes, MAX_BYTES, TooBig } from './limits';
 
 /**
  * Inflate (RFC 1951), for Deflate-compressed data: zlib streams (RFC 1950,
@@ -40,8 +40,16 @@ const FIXED_DISTANCES = huffman(new Array(30).fill(5));
  * zlib header to look for (raw deflate can start with bytes that look like one).
  * `dictionary` is what came before, which back-references can reach into
  * (MSZIP's blocks each carry on from the 32 KB before them); it isn't returned.
+ * With `partial`, data that's damaged or cut short gives what was decoded up to
+ * there, and `partial.problem` says what was wrong (PDF readers show what they
+ * can of a damaged stream); a size past `limit` still throws.
  */
-export function inflate(input: Uint8Array, expected = 0, limit = MAX_BYTES, { raw = false, dictionary }: { raw?: boolean; dictionary?: Uint8Array } = {}): Uint8Array {
+export function inflate(
+    input: Uint8Array,
+    expected = 0,
+    limit = MAX_BYTES,
+    { raw = false, dictionary, partial }: { raw?: boolean; dictionary?: Uint8Array; partial?: { problem?: string } } = {}
+): Uint8Array {
     // A zlib header: CM 8 (deflate) and a check that makes the first two bytes a multiple of 31.
     let pos = !raw && (input[0] & 0x0f) === 8 && ((input[0] << 8) | input[1]) % 31 === 0 ? 2 : 0;
     let bitBuffer = 0;
@@ -87,60 +95,69 @@ export function inflate(input: Uint8Array, expected = 0, limit = MAX_BYTES, { ra
         out = grown;
     };
 
-    for (let last = 0; !last;) {
-        last = bits(1);
-        const type = bits(2);
-        if (type === 0) {
-            bitBuffer = bitCount = 0;
-            const length = input[pos] | (input[pos + 1] << 8);
-            pos += 4;
-            if (pos + length > input.length) throw new Error('A stored block runs past the end.');
-            room(length);
-            out.set(input.subarray(pos, pos + length), size);
-            size += length;
-            pos += length;
-            continue;
-        }
-        let literals = FIXED_LITERALS;
-        let distances = FIXED_DISTANCES;
-        if (type === 2) {
-            const nLit = bits(5) + 257;
-            const nDist = bits(5) + 1;
-            const nCode = bits(4) + 4;
-            const codeLengths = new Uint8Array(19);
-            for (let i = 0; i < nCode; i++) codeLengths[CODE_ORDER[i]] = bits(3);
-            const codes = huffman(codeLengths);
-            const lengths = new Uint8Array(nLit + nDist);
-            for (let i = 0; i < nLit + nDist;) {
-                const sym = decode(codes);
-                if (sym < 16) lengths[i++] = sym;
-                else {
-                    const [value, repeat] = sym === 16 ? [lengths[i - 1], 3 + bits(2)] : sym === 17 ? [0, 3 + bits(3)] : [0, 11 + bits(7)];
-                    lengths.fill(value, i, i + repeat);
-                    i += repeat;
-                }
-            }
-            literals = huffman(lengths.subarray(0, nLit));
-            distances = huffman(lengths.subarray(nLit));
-        } else if (type === 3) {
-            throw new Error('Bad block type in the compressed data.');
-        }
-        for (;;) {
-            const sym = decode(literals);
-            if (sym < 256) {
-                room(1);
-                out[size++] = sym;
-            } else if (sym === 256) {
-                break;
-            } else {
-                const length = LENGTH_BASE[sym - 257] + bits(LENGTH_EXTRA[sym - 257]);
-                const d = decode(distances);
-                const distance = DIST_BASE[d] + bits(DIST_EXTRA[d]);
-                if (distance > size) throw new Error('A back-reference reaches before the start.');
+    try {
+        blocks();
+    } catch (e) {
+        if (!partial || e instanceof TooBig) throw e;
+        partial.problem = e instanceof Error ? e.message : String(e);
+    }
+    return out.subarray(before.length, size);
+
+    function blocks() {
+        for (let last = 0; !last;) {
+            last = bits(1);
+            const type = bits(2);
+            if (type === 0) {
+                bitBuffer = bitCount = 0;
+                const length = input[pos] | (input[pos + 1] << 8);
+                pos += 4;
+                if (pos + length > input.length) throw new Error('A stored block runs past the end.');
                 room(length);
-                for (let i = 0; i < length; i++, size++) out[size] = out[size - distance];
+                out.set(input.subarray(pos, pos + length), size);
+                size += length;
+                pos += length;
+                continue;
+            }
+            let literals = FIXED_LITERALS;
+            let distances = FIXED_DISTANCES;
+            if (type === 2) {
+                const nLit = bits(5) + 257;
+                const nDist = bits(5) + 1;
+                const nCode = bits(4) + 4;
+                const codeLengths = new Uint8Array(19);
+                for (let i = 0; i < nCode; i++) codeLengths[CODE_ORDER[i]] = bits(3);
+                const codes = huffman(codeLengths);
+                const lengths = new Uint8Array(nLit + nDist);
+                for (let i = 0; i < nLit + nDist;) {
+                    const sym = decode(codes);
+                    if (sym < 16) lengths[i++] = sym;
+                    else {
+                        const [value, repeat] = sym === 16 ? [lengths[i - 1], 3 + bits(2)] : sym === 17 ? [0, 3 + bits(3)] : [0, 11 + bits(7)];
+                        lengths.fill(value, i, i + repeat);
+                        i += repeat;
+                    }
+                }
+                literals = huffman(lengths.subarray(0, nLit));
+                distances = huffman(lengths.subarray(nLit));
+            } else if (type === 3) {
+                throw new Error('Bad block type in the compressed data.');
+            }
+            for (;;) {
+                const sym = decode(literals);
+                if (sym < 256) {
+                    room(1);
+                    out[size++] = sym;
+                } else if (sym === 256) {
+                    break;
+                } else {
+                    const length = LENGTH_BASE[sym - 257] + bits(LENGTH_EXTRA[sym - 257]);
+                    const d = decode(distances);
+                    const distance = DIST_BASE[d] + bits(DIST_EXTRA[d]);
+                    if (distance > size) throw new Error('A back-reference reaches before the start.');
+                    room(length);
+                    for (let i = 0; i < length; i++, size++) out[size] = out[size - distance];
+                }
             }
         }
     }
-    return out.subarray(before.length, size);
 }

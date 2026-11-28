@@ -4,3 +4,36 @@ export function sniffFont(data: Uint8Array): boolean {
     const tag = String.fromCharCode(data[0], data[1], data[2], data[3]);
     return tag === 'OTTO' || tag === 'true' || tag === 'ttcf' || (data[0] === 0 && data[1] === 1 && data[2] === 0 && data[3] === 0 && data[4] === 0 && data[5] > 0);
 }
+
+/**
+ * Why bytes aren't a bare CFF font, or null when they are one: a header (major version 1, its own size, the size of
+ * offsets), then a Name INDEX of PostScript names (printable, no spaces) and a Top DICT INDEX with one DICT for each.
+ * Four bytes of header alone match too much; the names are what make it a font.
+ */
+export function cffProblem(data: Uint8Array): string | null {
+    if (data.length < 16) return 'it’s too short for a CFF header and its names';
+    if (data[0] !== 1) return `its major version is ${data[0]}, not 1`;
+    const header = data[2];
+    if (header < 4 || data[3] < 1 || data[3] > 4) return 'its header gives a size, or a size of offsets, that CFF doesn’t have';
+    const at = header;
+    const count = (data[at] << 8) | data[at + 1];
+    const size = data[at + 2];
+    if (count < 1 || count > 64 || size < 1 || size > 4) return 'it has no Name INDEX of fonts where its header ends';
+    const offset = (i: number) => {
+        let v = 0;
+        for (let k = 0; k < size; k++) v = v * 256 + data[at + 3 + i * size + k];
+        return v;
+    };
+    const base = at + 3 + (count + 1) * size - 1;
+    if (offset(0) !== 1) return 'its Name INDEX’s first offset isn’t 1';
+    for (let i = 0; i < count; i++) {
+        const [from, to] = [base + offset(i), base + offset(i + 1)];
+        if (to <= from || to - from > 127 || to > data.length) return 'its Name INDEX doesn’t hold names';
+        for (let k = from; k < to; k++) if (data[k] < 33 || data[k] > 126) return 'its font names aren’t PostScript names';
+    }
+    const end = base + offset(count);
+    if (end + 3 > data.length || ((data[end] << 8) | data[end + 1]) !== count) return 'its Top DICT INDEX doesn’t have a DICT for each font';
+    return null;
+}
+
+export const sniffCff = (data: Uint8Array): boolean => cffProblem(data) === null;

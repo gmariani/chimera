@@ -43,6 +43,12 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `cabinet-signed.cab` | Microsoft cabinet, signed: the same files, an Authenticode signature after it that its header points to | 1,330 bytes |
 | `certificate-v1.cer` | X.509 certificate, version 1: no version written, no extensions, as the first roots were | 357 bytes |
 | `certificates.spc` | A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one | 772 bytes |
+| `font.cff` | CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A | 134 bytes |
+| `document.pdf` | PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table | 2,492 bytes |
+| `document-objstm.pdf` | PDF 1.5: the same two pages, most objects packed in an object stream, found through a cross-reference stream with a PNG predictor | 1,344 bytes |
+| `encrypted-rc4.pdf` | PDF encrypted with RC4, 128-bit (revision 3), its user password empty and the owner’s “owner”: it opens without asking | 1,515 bytes |
+| `encrypted-aes256.pdf` | PDF encrypted with AES-256 (revision 6), its user password empty and the owner’s “owner” | 2,052 bytes |
+| `updated.pdf` | PDF with an incremental update: the first page’s text changed, in a revision appended after the first | 1,581 bytes |
 | `archive.zip` | ZIP archive: stored, Deflate and DCL-imploded files, a folder, a name in UTF-8, sizes in a descriptor, a comment | 879 bytes |
 | `archive-zip64.zip` | ZIP archive with ZIP64’s end record, locator, and header offsets in ZIP64 extra fields | 1,005 bytes |
 | `help.hlp` | Windows Help file (Windows 3.1): two topics, one with a table in its non-scrolling band, two fonts, phrase-compressed and LZ77, indexes, a window, a picture with a hotspot | 5,147 bytes |

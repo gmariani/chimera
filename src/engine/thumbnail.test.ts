@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { FORMATS } from '../formats';
+import { samples } from '../testing/samples';
+import { thumbnail } from './thumbnail';
+
+const format = (id: string) => FORMATS.find((f) => f.id === id)!;
+const sample = (name: string) => samples().find((s) => s.name === name)!.data;
+
+describe('thumbnails', () => {
+    it('shrinks a picture to fit, each pixel the average of those it covers', async () => {
+        // The sample is 64 × 64, each pixel (x × 4, y × 4, 255 − (x + y) × 2).
+        const t = (await thumbnail(sample('png-rgb.png'), format('png'), 'p.png', 32))!;
+        expect([t.width, t.height]).toEqual([32, 32]);
+        // Thumbnail pixel (0, 0) covers pixels 0 and 1 each way: their average is (2, 2, 253).
+        expect([...t.rgba.subarray(0, 4)]).toEqual([2, 2, 253, 255]);
+        // And (31, 31) covers 62 and 63 each way: blues of 7, 5, 5 and 3.
+        const last = (31 * 32 + 31) * 4;
+        expect([...t.rgba.subarray(last, last + 4)]).toEqual([250, 250, 5, 255]);
+    });
+
+    it('keeps a small picture its size', async () => {
+        const t = (await thumbnail(sample('png-rgb.png'), format('png'), 'p.png', 100))!;
+        expect([t.width, t.height]).toEqual([64, 64]);
+    });
+
+    it('makes none for a format with no picture of its own, or bytes that don’t read', async () => {
+        expect(await thumbnail(sample('png-rgb.png'), format('zip'), 'p.zip', 40)).toBeNull();
+        expect(await thumbnail(sample('png-rgb.png').slice(0, 20), format('png'), 'p.png', 40)).toBeNull();
+    });
+});

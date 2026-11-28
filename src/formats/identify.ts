@@ -161,7 +161,7 @@ export function signature(data: Uint8Array): Signature | null {
     if (data.length > 0x8006 && ascii(data, 0x8001, 'CD001')) return { name: 'Disc image (ISO 9660)', ext: 'iso', length: 0 };
 
     // Documents.
-    if (ascii(data, 0, '%PDF-')) return { name: 'PDF document', ext: 'pdf', length: 5 };
+    if (ascii(data, 0, '%PDF-')) return { name: 'PDF document', ext: 'pdf', exts: ['pdf', 'ai'], format: 'pdf', length: 5 };
     if (bytes(data, 0, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
         return {
             name: 'Compound file (old Office document, MSI installer, Outlook message)',

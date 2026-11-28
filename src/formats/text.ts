@@ -18,13 +18,18 @@ const parser: FormatParser = {
                 ['Line endings', text.includes('\r\n') ? 'CRLF (DOS)' : 'LF'],
             ],
             fields: [{ name: 'Text', offset: 0, length: data.length, value: bytesLabel(data.length) }],
-            preview: { kind: 'text', text },
+            preview: { kind: 'text', text, ...(looksLikeXml(text) ? { language: 'xml' as const } : {}) },
             warnings: [],
         };
     },
 };
 
 const SAMPLE = 1 << 16;
+
+/** Whether text is XML (or XMP, or an XFA form), by how it starts: after a byte order mark and whitespace, a declaration or a tag. */
+export function looksLikeXml(text: string): boolean {
+    return /^\uFEFF?\s*<(\?xml\b|\?xpacket\b|!--|[A-Za-z_][\w.:-]*[\s/>])/.test(text.slice(0, 512));
+}
 
 /** How much of the start isn't text: control bytes other than tab, line breaks and form feed (DOS text ends in Ctrl-Z, so that's allowed too). */
 function controlShare(data: Uint8Array): number {

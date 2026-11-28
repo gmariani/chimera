@@ -62,6 +62,23 @@ export const GAMES = {
         repoGuesses: [],
         steamGuesses: ['Command & Conquer Red Alert II'],
     },
+    // Read for their manuals (Manuals/*.pdf), not their games.
+    generals: {
+        name: 'C&C Generals',
+        env: 'CHIMERA_GENERALS',
+        marker: ['Generals.exe'],
+        hint: 'the folder with Generals.exe and its Manuals folder',
+        repoGuesses: [],
+        steamGuesses: ['Command and Conquer Generals'],
+    },
+    redAlert3: {
+        name: 'Red Alert 3',
+        env: 'CHIMERA_RED_ALERT_3',
+        marker: ['RA3_english_1.12.SkuDef', 'RA3.exe', 'RA3_english_1.0.SkuDef'],
+        hint: 'the folder with its Manuals folder and RA3’s .SkuDef files',
+        repoGuesses: [],
+        steamGuesses: ['Command and Conquer Red Alert 3'],
+    },
 } satisfies Record<string, Game>;
 
 export type GameId = keyof typeof GAMES;

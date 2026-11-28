@@ -1,0 +1,85 @@
+import type { FormatDescriptor, Preview } from '../core/types';
+
+/** A small picture of a file, for the contents list: RGBA, at most `size` pixels on its longer side. */
+export interface Thumbnail {
+    width: number;
+    height: number;
+    rgba: Uint8Array;
+}
+
+/** The first picture a preview shows, as RGBA: a picture, or the first frame of pictures that bring their own colors. */
+function pictureOf(preview: Preview | undefined): { width: number; height: number; rgba: Uint8Array } | null {
+    if (!preview) return null;
+    if (preview.kind === 'picture') return preview;
+    if (preview.kind === 'images' && preview.palette && preview.frames[0]) {
+        const { width, height, pixels } = preview.frames[0];
+        const rgba = new Uint8Array(width * height * 4);
+        for (let i = 0; i < pixels.length; i++) {
+            const c = pixels[i];
+            rgba.set(preview.palette.subarray(c * 3, c * 3 + 3), i * 4);
+            rgba[i * 4 + 3] = c === preview.transparentIndex ? 0 : 255;
+        }
+        return { width, height, rgba };
+    }
+    if (preview.kind === 'stack') {
+        for (const item of preview.items) {
+            const found = pictureOf(item.preview);
+            if (found) return found;
+        }
+    }
+    return null;
+}
+
+/**
+ * Reads `data` as `format` and shrinks the picture it shows to fit `size` pixels, each thumbnail pixel the average of
+ * the pixels it covers (so a line art picture doesn't lose its lines). Null when it shows no picture or can't be read.
+ */
+export async function thumbnail(data: Uint8Array, format: FormatDescriptor, name: string | null, size: number): Promise<Thumbnail | null> {
+    if (!format.thumbnail) return null;
+    let preview: Preview | undefined;
+    try {
+        preview = (await format.load()).parse(data, { name, names: [] }).preview;
+    } catch {
+        return null;
+    }
+    const picture = pictureOf(preview);
+    if (!picture || !picture.width || !picture.height) return null;
+    const scale = Math.min(1, size / Math.max(picture.width, picture.height));
+    const width = Math.max(1, Math.round(picture.width * scale));
+    const height = Math.max(1, Math.round(picture.height * scale));
+    const out = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) {
+        const y0 = Math.floor((y * picture.height) / height);
+        const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * picture.height) / height));
+        for (let x = 0; x < width; x++) {
+            const x0 = Math.floor((x * picture.width) / width);
+            const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * picture.width) / width));
+            // Averaged with the alpha weighing each color, so see-through pixels don't darken the edges.
+            let r = 0;
+            let g = 0;
+            let b = 0;
+            let a = 0;
+            let n = 0;
+            // A huge picture shrunk a long way: every few pixels are enough to average.
+            const step = Math.max(1, Math.floor((x1 - x0) / 8));
+            for (let sy = y0; sy < y1; sy += step)
+                for (let sx = x0; sx < x1; sx += step) {
+                    const i = (sy * picture.width + sx) * 4;
+                    const alpha = picture.rgba[i + 3];
+                    r += picture.rgba[i] * alpha;
+                    g += picture.rgba[i + 1] * alpha;
+                    b += picture.rgba[i + 2] * alpha;
+                    a += alpha;
+                    n++;
+                }
+            const o = (y * width + x) * 4;
+            if (a) {
+                out[o] = r / a;
+                out[o + 1] = g / a;
+                out[o + 2] = b / a;
+            }
+            out[o + 3] = a / n;
+        }
+    }
+    return { width, height, rgba: out };
+}

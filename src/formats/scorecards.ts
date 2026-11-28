@@ -195,6 +195,19 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'other methods (BZIP2, LZMA) and encryption',
         against: 'Python’s zipfile, and the installers’ ZIPs',
     },
+    cff: {
+        depth: 'solid',
+        checked: 'reference',
+        reads: 'bare CFF fonts, name-keyed and CID-keyed: every INDEX and DICT, the charset, encoding and FDSelect, each glyph drawn from its Type 2 charstring',
+        against: 'FreeType (fc-scan), and the fonts the C&C manuals embed',
+    },
+    pdf: {
+        depth: 'solid',
+        checked: 'reference',
+        reads: 'every object, cross-reference table and stream, object stream and revision, compared with a scan of the file; every action and what sets it off, scripts, attachments, signatures, XFA; RC4 and AES decryption with an empty password; each page’s text; fonts and pictures taken out',
+        missing: 'pages aren’t drawn; composite fonts with no ToUnicode map give no text (Adobe’s CJK tables aren’t carried); passwords other than the empty one',
+        against: 'poppler (pdfinfo, pdftotext, pdfdetach) and Ghostscript’s encryption, and the C&C Generals and Red Alert 3 manuals',
+    },
     pkcs7: {
         depth: 'solid',
         checked: 'reference',

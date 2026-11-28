@@ -12,6 +12,8 @@
 import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
 import { dune2Compress, lcwLiterals, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
+import { md5 } from '../core/md5.ts';
+import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
 export interface Sample {
     name: string;
@@ -2662,6 +2664,80 @@ export function sosLibrary(): Uint8Array {
 // The list
 
 /** Every sample, in the order they're listed. */
+/**
+ * A PDF of two pages of text, with what a document has around its pages: a bookmark for each, a link to a web
+ * address on the first (clicked, so nothing runs by itself), and a text file attached, its size and MD5 given as the
+ * spec has them.
+ */
+function pdfSample(): PdfObject[] {
+    const note = enc.encode('This file is attached to the sample PDF.\n');
+    const sum = Array.from(md5(note), (b) => b.toString(16).padStart(2, '0')).join('');
+    return plainDocument()
+        .map((o) =>
+            o.num === 1
+                ? { ...o, value: '<< /Type /Catalog /Pages 2 0 R /Outlines 20 0 R /Names << /EmbeddedFiles 23 0 R >> /PageMode /UseOutlines >>' }
+                : o.num === 3
+                  ? { ...o, value: o.value.replace(/>>$/, '/Annots [26 0 R] >>') }
+                  : o
+        )
+        .concat([
+            { num: 20, value: '<< /Type /Outlines /First 21 0 R /Last 22 0 R /Count 2 >>' },
+            { num: 21, value: `<< /Title ${pdfText('Hello')} /Parent 20 0 R /Next 22 0 R /Dest [3 0 R /Fit] >>` },
+            { num: 22, value: `<< /Title ${pdfText('The second page')} /Parent 20 0 R /Prev 21 0 R /Dest [5 0 R /Fit] >>` },
+            { num: 23, value: `<< /Names [${pdfText('note.txt')} 24 0 R] >>` },
+            { num: 24, value: `<< /Type /Filespec /F ${pdfText('note.txt')} /UF ${pdfText('note.txt')} /Desc ${pdfText('A note')} /EF << /F 25 0 R >> >>` },
+            { num: 25, value: `<< /Type /EmbeddedFile /Subtype /text#2Fplain /Params << /Size ${note.length} /CheckSum <${sum}> >> /Filter /FlateDecode >>`, stream: deflate(note) },
+            { num: 26, value: '<< /Type /Annot /Subtype /Link /Rect [72 690 360 724] /Border [0 0 0] /A << /S /URI /URI (https://example.com/) >> >>' },
+        ]);
+}
+
+/**
+ * A CFF font on its own, as a PDF embeds one (Type1C): the name ChimeraSample, its full name in the String INDEX,
+ * .notdef and a square named A (standard string 34) in a charset of format 0, and an empty Private DICT but for its
+ * default width. Offsets in the Top DICT are 5-byte integers, so its size is known before they are.
+ */
+export function cffFont(): Uint8Array {
+    const index = (items: number[][]) => {
+        if (!items.length) return [0, 0];
+        const offsets = [1];
+        for (const item of items) offsets.push(offsets.at(-1)! + item.length);
+        return [items.length >> 8, items.length & 0xff, 1, ...offsets, ...items.flat()];
+    };
+    const int = (v: number) => [0x1d, ...be32(v >>> 0)];
+    const small = (v: number) => [v + 139];
+    const short = (v: number) => [28, (v >> 8) & 0xff, v & 0xff];
+    const square = [...short(100), ...short(0), 21, ...short(400), ...short(0), 5, ...short(0), ...short(600), 5, ...short(-400), ...short(0), 5, 14];
+    const glyphs = index([[14], square]);
+    const charset = [0, 0, 34];
+    const privateDict = [...small(0), 20];
+    const header = [1, 0, 4, 1];
+    const names = index([text('ChimeraSample')]);
+    const strings = index([text('Chimera Sample Square')]);
+    const globals = index([]);
+    const topSize = (offsets: number[]) => [
+        ...int(391),
+        2,
+        ...small(0),
+        ...small(0),
+        ...short(500),
+        ...short(700),
+        5,
+        ...int(offsets[0]),
+        15,
+        ...int(offsets[1]),
+        17,
+        ...int(privateDict.length),
+        ...int(offsets[2]),
+        18,
+    ];
+    const topLength = index([topSize([0, 0, 0])]).length;
+    const charsetAt = header.length + names.length + topLength + strings.length + globals.length;
+    const glyphsAt = charsetAt + charset.length;
+    const privateAt = glyphsAt + glyphs.length;
+    const top = index([topSize([charsetAt, glyphsAt, privateAt])]);
+    return bytes(header, names, top, strings, globals, charset, glyphs, privateDict);
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -2754,6 +2830,41 @@ export function samples(): Sample[] {
             format: 'pkcs7',
             about: 'A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one',
             data: certificateBag(),
+        },
+        { name: 'font.cff', format: 'cff', about: 'CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A', data: cffFont() },
+        {
+            name: 'document.pdf',
+            format: 'pdf',
+            about: 'PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table',
+            data: buildPdf(pdfSample(), { trailer: '/Root 1 0 R /Info 8 0 R' }),
+        },
+        {
+            name: 'document-objstm.pdf',
+            format: 'pdf',
+            about: 'PDF 1.5: the same two pages, most objects packed in an object stream, found through a cross-reference stream with a PNG predictor',
+            data: buildPdf(plainDocument(), { version: '1.5', trailer: '/Root 1 0 R /Info 8 0 R', xrefStream: 10, objectStream: { num: 9, objects: [1, 2, 3, 5, 7, 8] } }),
+        },
+        {
+            name: 'encrypted-rc4.pdf',
+            format: 'pdf',
+            about: 'PDF encrypted with RC4, 128-bit (revision 3), its user password empty and the owner’s “owner”: it opens without asking',
+            data: buildPdf(plainDocument(), { version: '1.4', trailer: '/Root 1 0 R /Info 8 0 R', encrypt: 'rc4' }),
+        },
+        {
+            name: 'encrypted-aes256.pdf',
+            format: 'pdf',
+            about: 'PDF encrypted with AES-256 (revision 6), its user password empty and the owner’s “owner”',
+            data: buildPdf(plainDocument(), { trailer: '/Root 1 0 R /Info 8 0 R', encrypt: 'aes256' }),
+        },
+        {
+            name: 'updated.pdf',
+            format: 'pdf',
+            about: 'PDF with an incremental update: the first page’s text changed, in a revision appended after the first',
+            data: updatePdf(
+                buildPdf(plainDocument(), { trailer: '/Root 1 0 R /Info 8 0 R' }),
+                [{ num: 4, value: '<< /Filter /FlateDecode >>', stream: deflate(enc.encode('BT /F1 24 Tf 72 700 Td (Changed in an update.) Tj ET')) }],
+                '/Root 1 0 R /Info 8 0 R'
+            ),
         },
         { name: 'archive.zip', format: 'zip', about: 'ZIP archive: stored, Deflate and DCL-imploded files, a folder, a name in UTF-8, sizes in a descriptor, a comment', data: zipSample() },
         { name: 'archive-zip64.zip', format: 'zip', about: 'ZIP archive with ZIP64’s end record, locator, and header offsets in ZIP64 extra fields', data: zipSample({ zip64: true }) },
