@@ -1937,3 +1937,8 @@ html {
     max-height: 40px;
     image-rendering: auto;
 }
+
+/* A sound's play button, centered in the thumbnail column. */
+.entry-thumbnail-cell .entry-play {
+    width: 40px;
+}

@@ -1,4 +1,4 @@
-import type { FormatDescriptor, Preview } from '../core/types';
+import type { AudioClip, FormatDescriptor, Preview } from '../core/types';
 
 /** A small picture of a file, for the contents list: RGBA, at most `size` pixels on its longer side. */
 export interface Thumbnail {
@@ -82,4 +82,29 @@ export async function thumbnail(data: Uint8Array, format: FormatDescriptor, name
         }
     }
     return { width, height, rgba: out };
+}
+
+/** The sound a preview plays: its own, a music preview's rendering, a video's track; the first in a stack. */
+function soundOf(preview: Preview | undefined): AudioClip | null {
+    if (!preview) return null;
+    if (preview.kind === 'audio') return preview;
+    if ((preview.kind === 'music' || preview.kind === 'video') && preview.audio) return preview.audio;
+    if (preview.kind === 'stack') {
+        for (const item of preview.items) {
+            const found = soundOf(item.preview);
+            if (found) return found;
+        }
+    }
+    return null;
+}
+
+/** Reads `data` as `format` for the sound it plays, to play from a list of files: null when it has none or can't be read. */
+export async function sound(data: Uint8Array, format: FormatDescriptor, name: string | null): Promise<{ wav: Uint8Array; mime?: string } | null> {
+    if (!format.sound) return null;
+    try {
+        const clip = soundOf((await format.load()).parse(data, { name, names: [] }).preview);
+        return clip ? { wav: clip.wav, ...(clip.mime ? { mime: clip.mime } : {}) } : null;
+    } catch {
+        return null;
+    }
 }

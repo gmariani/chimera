@@ -37,6 +37,8 @@ export type Request =
     | { op: 'readNames'; data: DataRef }
     /** A small picture of a file, read as `format`, at most `size` pixels across. */
     | { op: 'thumbnail'; data: DataRef; name: string | null; format: string; size: number }
+    /** The sound a file plays, read as `format`. */
+    | { op: 'sound'; data: DataRef; name: string | null; format: string }
     /** Buffers and handles the page no longer holds. */
     | { op: 'release'; keys: number[]; handles: number[] };
 
@@ -81,5 +83,6 @@ export interface Results {
     find: { name: string; data: { key: number; bytes: Uint8Array } } | null;
     readNames: string[];
     thumbnail: Thumbnail | null;
+    sound: { wav: Uint8Array; mime?: string } | null;
     release: void;
 }

@@ -5,7 +5,7 @@ import { readNameList } from '../formats/mix/names';
 import { expandPalette } from '../formats/westwood/vga';
 import type { NamedPalette } from '../lib/palettes';
 import { ARCHIVES, Library } from './library';
-import { thumbnail } from './thumbnail';
+import { sound, thumbnail } from './thumbnail';
 import type { DataRef, FromPage, FromWorker, Request, Results, WireEntry, WireInspection, WirePreview } from './protocol';
 
 /**
@@ -123,6 +123,10 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
             case 'thumbnail': {
                 const format = FORMATS.find((f) => f.id === r.format);
                 return (format ? await thumbnail(resolve(r.data), format, r.name, r.size) : null) as Results[R['op']];
+            }
+            case 'sound': {
+                const format = FORMATS.find((f) => f.id === r.format);
+                return (format ? await sound(resolve(r.data), format, r.name) : null) as Results[R['op']];
             }
             case 'readNames':
                 return readNameList(resolve(r.data)) as Results[R['op']];

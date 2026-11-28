@@ -1,4 +1,4 @@
-import { bytesLabel, field, hex } from '../../core/bytes';
+import { bytesLabel, field } from '../../core/bytes';
 import type { Entry, Field, FormatParser } from '../../core/types';
 import { pakLayout } from './pak-layout';
 
@@ -18,7 +18,7 @@ const parser: FormatParser = {
 
         const entries: Entry[] = files.map((f, i) => {
             const next = i + 1 < files.length ? files[i + 1].offset : end;
-            return { name: f.name, label: f.name, offset: f.offset, size: next - f.offset, data: data.subarray(f.offset, next), meta: { Offset: hex(f.offset, 8) } };
+            return { name: f.name, label: f.name, offset: f.offset, size: next - f.offset, data: data.subarray(f.offset, next) };
         });
 
         // A name listed twice: the game only finds the first. Copies that differ are worth a look (a second file hiding behind a name).

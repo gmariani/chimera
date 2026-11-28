@@ -296,6 +296,11 @@ export class Engine {
         return hit && { name: hit.name, data: this.adopt(hit.data.bytes, hit.data.key) };
     }
 
+    /** The sound a file inside another plays, when its format plays one; null when it doesn't. */
+    async sound(data: Uint8Array, name: string | null, format: string): Promise<{ wav: Uint8Array; mime?: string } | null> {
+        return this.request<'sound'>(`Reading the sound of ${name ?? 'a file'}`, () => ({ op: 'sound', data: this.ref(data), name, format }), `sound:${this.poisonKey(data)}`);
+    }
+
     /** A small picture of a file inside another, when its format shows one; null when it doesn't. */
     async thumbnail(data: Uint8Array, name: string | null, format: string, size: number): Promise<Thumbnail | null> {
         return this.request<'thumbnail'>(`Making a thumbnail of ${name ?? 'a file'}`, () => ({ op: 'thumbnail', data: this.ref(data), name, format, size }), `thumbnail:${this.poisonKey(data)}`);

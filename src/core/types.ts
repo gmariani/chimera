@@ -411,5 +411,7 @@ export interface FormatDescriptor {
     companions?: boolean;
     /** Its preview is a picture with colors of its own, worth a thumbnail in a list of files. */
     thumbnail?: boolean;
+    /** Its preview plays sound, worth a play button in a list of files. */
+    sound?: boolean;
     load(): Promise<FormatParser>;
 }
