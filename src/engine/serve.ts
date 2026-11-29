@@ -6,6 +6,7 @@ import { expandPalette } from '../formats/westwood/vga';
 import type { NamedPalette } from '../lib/palettes';
 import { ARCHIVES, Library } from './library';
 import { sound, thumbnail } from './thumbnail';
+import { readJascPalette } from '../formats/jasc-pal-sniff';
 import type { DataRef, FromPage, FromWorker, Request, Results, WireEntry, WireInspection, WirePreview } from './protocol';
 
 /**
@@ -173,6 +174,13 @@ const PALETTE_DEPTH = 3;
 export async function palettesIn(name: string, data: Uint8Array, names: readonly string[], depth = 0): Promise<NamedPalette[]> {
     const format = detect(data, name);
     if (format.id === 'pal') return data.length >= 768 ? [{ id: `${name}:${data.length}:${data[0]}${data[1]}${data[2]}`, label: name, colors: expandPalette(data) }] : [];
+    if (format.id === 'jasc-pal') {
+        const jasc = readJascPalette(data);
+        if (!jasc?.count) return [];
+        const colors = new Uint8Array(768);
+        colors.set(jasc.colors.subarray(0, 768));
+        return [{ id: `${name}:${data.length}:jasc`, label: name, colors }];
+    }
     if (!ARCHIVES.has(format.id) || depth >= PALETTE_DEPTH) return [];
     let entries: Entry[];
     try {

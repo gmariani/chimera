@@ -2904,6 +2904,90 @@ function megSample(files: [string, Uint8Array][], { encrypt = false }: { encrypt
     );
 }
 
+/**
+ * A Dune 2000 font: its 8-byte header (a 4-pixel space, codes from 0x21, a 1-pixel gap, 7 high), 1,024 bytes of the
+ * leftover addresses (zeros here), then 256 characters from code 0x21, wrapping round past 0xFF to the space at 0x20:
+ * the letters of CHIMERA drawn at their own codes, a byte a pixel, the rest empty.
+ */
+export function dune2000Font(): Uint8Array {
+    const characters: number[] = [];
+    for (let i = 0; i < 256; i++) {
+        const c = String.fromCharCode((0x21 + i) & 0xff);
+        const rows = GLYPHS[c];
+        if (!rows) {
+            characters.push(...u32(0), ...u32(0));
+            continue;
+        }
+        characters.push(...u32(5), ...u32(7));
+        for (const row of rows) for (let x = 0; x < 5; x++) characters.push((row >> (7 - x)) & 1);
+    }
+    return bytes([1, 4, 0x21, 1, 7, 0, 0, 0], new Array(1024).fill(0), characters);
+}
+
+/** One frame of Dune 2000 graphics: its type, size and bits a pixel, its pixels as bytes, and a palette of 5:5:5 colors after it. */
+export interface D2kFrame {
+    type?: number;
+    width: number;
+    height: number;
+    bits?: number;
+    pixels: number[];
+    palette?: number[];
+    /** Zeros before it. */
+    zeros?: number;
+}
+
+/** A 4 × 4 pattern of the 16 indexes from `first`, row by row. */
+const indexes16 = (first: number) => Array.from({ length: 16 }, (_, i) => first + i);
+/** 5:5:5 RGB as two bytes, red highest. */
+const rgb555 = (r: number, g: number, b: number) => u16((r << 10) | (g << 5) | b);
+const ROWS_RGBW = [
+    [31, 0, 0],
+    [0, 31, 0],
+    [0, 0, 31],
+    [31, 31, 31],
+];
+
+/**
+ * Dune 2000 graphics (.R8): a frame with its own palette (index i red i & 31, blue 31 less that), two zeros, a frame
+ * using that palette (type 2), a 16-bit frame of red, green, blue and white rows, and a frame in the game's palette.
+ * Each is 4 × 4, drawn from its middle less (1, 2).
+ */
+export function dune2000Graphics(
+    frames: D2kFrame[] = [
+        { width: 4, height: 4, pixels: indexes16(0), palette: Array.from({ length: 256 }, (_, i) => ((i & 31) << 10) | (31 - (i & 31))) },
+        { type: 2, width: 4, height: 4, pixels: indexes16(16), zeros: 2 },
+        { width: 4, height: 4, bits: 16, pixels: ROWS_RGBW.flatMap(([r, g, b]) => [0, 1, 2, 3].flatMap(() => rgb555(r, g, b))) },
+        { width: 4, height: 4, pixels: indexes16(32) },
+    ]
+): Uint8Array {
+    return bytes(
+        ...frames.map((f, i) => [
+            ...new Array(f.zeros ?? 0).fill(0),
+            f.type ?? 1,
+            ...u32(f.width),
+            ...u32(f.height),
+            ...u32(1),
+            ...u32(2),
+            ...u32(0x1000 + i),
+            ...u32(f.palette ? 0x2000 + i : 0),
+            f.bits ?? 8,
+            f.height,
+            f.width,
+            0,
+            ...f.pixels,
+            ...(f.palette ? [...u32(0), ...u32(0), ...f.palette.flatMap((c) => u16(c))] : []),
+        ])
+    );
+}
+
+/** A JASC palette, as Paint Shop Pro writes one: the EGA colors and a gray ramp of palette6, at 8 bits a channel. */
+function jascPalette(): Uint8Array {
+    const pal = palette6();
+    const lines = ['JASC-PAL', '0100', '256'];
+    for (let i = 0; i < 256; i++) lines.push([0, 1, 2].map((k) => (pal[i * 3 + k] << 2) | (pal[i * 3 + k] >> 4)).join(' '));
+    return Uint8Array.from(text(`${lines.join('\r\n')}\r\n`));
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -3036,6 +3120,9 @@ export function samples(): Sample[] {
             about: 'TGA 2.0 picture: the test card with a checkered alpha, 32-bit, run-length encoded, rows from the top, with an extension area, a postage stamp and the footer',
             data: tgaSample('rle'),
         },
+        { name: 'font-dune2000.fnt', format: 'fnt-d2k', about: 'Dune 2000 font: the letters of CHIMERA at their own codes, the leftover addresses as zeros', data: dune2000Font() },
+        { name: 'graphics-dune2000.r8', format: 'r8', about: 'Dune 2000 graphics: frames with their own palette, the last one’s, 16-bit colors and the game’s palette', data: dune2000Graphics() },
+        { name: 'palette-jasc.pal', format: 'jasc-pal', about: 'JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp', data: jascPalette() },
         { name: 'font.cff', format: 'cff', about: 'CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A', data: cffFont() },
         {
             name: 'document.pdf',

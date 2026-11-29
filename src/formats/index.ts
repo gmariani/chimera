@@ -16,6 +16,9 @@ import { sniffZip } from './zip-sniff';
 import { sniffPdf } from './pdf/sniff';
 import { sniffDds } from './dds-sniff';
 import { sniffTga } from './tga-sniff';
+import { sniffDune2000Font } from './dune2000/font-sniff';
+import { sniffDune2000Graphics } from './dune2000/graphics-sniff';
+import { sniffJascPalette } from './jasc-pal-sniff';
 import { sniffShg, sniffWinHelp } from './winhelp/sniff';
 import { sniffInstallShieldEngine, sniffInstallShieldPkg, sniffInstallShieldScript, sniffInstallShieldZ } from './installshield/sniff';
 import { sniffNe } from './ne-sniff';
@@ -148,7 +151,8 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'hva', name: 'Voxel animation (HVA)', extensions: ['hva'], sniff: sniffHva, load: parserOf(() => import('./westwood/hva')) },
     { id: 'wav', name: 'Sound (WAV)', extensions: ['wav'], sniff: sniffWav, sound: true, load: parserOf(() => import('./wav')) },
     { id: 'csf', name: 'String table (CSF)', extensions: ['csf'], sniff: sniffCsf, load: parserOf(() => import('./westwood/csf')) },
-    { id: 'loc', name: 'Petroglyph string table (LOC)', extensions: ['loc'], sniff: sniffLoc, load: parserOf(() => import('./meg/loc')) },
+    // Installers name their localized text .loc too (MindSpring's, on Dune 2000's CD), so the name alone says nothing.
+    { id: 'loc', name: 'Petroglyph string table (LOC)', extensions: ['loc'], sniff: sniffLoc, byNameAlone: false, load: parserOf(() => import('./meg/loc')) },
     {
         id: 'sprite-meta',
         name: 'Sprite frame placement (C&C Remastered .meta)',
@@ -167,6 +171,18 @@ export const FORMATS: FormatDescriptor[] = [
         // The decoders (WebAssembly) load with the parser.
         load: parserOf(() => import('./westwood/bink').then(async (m) => (await m.ready(), m))),
     },
+    {
+        id: 'r8',
+        name: 'Graphics (Dune 2000 R8, R16)',
+        extensions: ['r8', 'r16'],
+        sniff: sniffDune2000Graphics,
+        byNameAlone: false,
+        companions: true,
+        thumbnail: true,
+        load: parserOf(() => import('./dune2000/graphics')),
+    },
+    // Before Westwood's fonts, whose header can look like its: its 256 characters must end the file exactly.
+    { id: 'fnt-d2k', name: 'Font (Dune 2000)', extensions: ['fnt'], sniff: sniffDune2000Font, companions: true, load: parserOf(() => import('./dune2000/font')) },
     { id: 'fnt-ts', name: 'Font (1-bit: TS, RA2, Nox)', extensions: ['fnt'], sniff: sniffUnicodeFont, byNameAlone: false, load: parserOf(() => import('./westwood/font-ts')) },
     { id: 'icn-d2', name: 'Map tiles (Dune II ICN)', extensions: ['icn'], sniff: sniffIcnD2, load: parserOf(() => import('./westwood/icn-d2')) },
     { id: 'tiles', name: 'Tile set', extensions: ['tem', 'des', 'win', 'sno', 'int', 'jun', 'icn'], sniff: sniffTiles, load: parserOf(() => import('./westwood/tiles')) },
@@ -286,6 +302,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'gray-remap', name: 'Color remap table (Dune II TBL)', extensions: ['tbl'], sniff: () => false, companions: true, load: parserOf(() => import('./westwood/gray-remap')) },
     { id: 'mrf', name: 'Color remap tables', extensions: ['mrf'], sniff: () => false, load: parserOf(() => import('./westwood/mrf')) },
     { id: 'blend-table', name: 'Palette blending table (TD)', extensions: ['pal'], sniff: sniffBlendTable, byNameAlone: false, load: parserOf(() => import('./westwood/blend-table')) },
+    { id: 'jasc-pal', name: 'Palette (JASC, Paint Shop Pro)', extensions: ['pal'], sniff: sniffJascPalette, load: parserOf(() => import('./jasc-pal')) },
     { id: 'pal', name: 'Palette', extensions: ['pal'], sniff: sniffPal, load: parserOf(() => import('./westwood/pal')) },
     // Dune 2000's missions are .map too, so the name alone says nothing.
     { id: 'icon-map', name: 'Map tile groups (Dune II ICON.MAP)', extensions: ['map'], sniff: sniffIconMap, byNameAlone: false, companions: true, load: parserOf(() => import('./westwood/icon-map')) },

@@ -67,7 +67,10 @@ Chimera is licensed under the GNU GPL, version 3. The code taken from other proj
 | TD recorded games (RECORD.BIN in TRANSIT.MIX: the 1995 game's attract-mode demo) | every frame's view, selection and events, each checked | the commands, by kind, in plain words | |
 | TS and RA2 maps (.map, .mpr, .yrm; inside .mmx/.yro) | sections, cells, overlays, objects | drawn with the game's tiles, ore, walls, bridges, trees, buildings (with their animated parts, defense turrets and damage), infantry and lit voxel vehicles (in each side's color) once the main archive is open (otherwise by height); the map's own preview | PNG |
 | Fonts (.fnt: TD/RA 4-bit, TS 8-bit; 1-bit BitFonts: TS/RA2 Unicode, RA2's map editor, Nox) | header, each character; pixels hidden past a glyph's width, unused glyphs and data after the end called out | every character | PNG |
+| Dune 2000 fonts (FONT.FNT, FONTCOL.FNT) | header, the leftover addresses, each character, named by the letters FONT.BIN draws with it; a moved first code and a drawn space called out | every character | PNG |
+| Dune 2000 graphics (.r8, .r16: tile sets, sprites, cursors) | every frame's header, pixels and palette, the zeros between; frames wanting a palette none before them has called out | sprites in the game's palette (with PALETTE.BIN open), or a sheet in each frame's own colors | PNG |
 | PAL palettes | each color | swatches, use for sprites | — |
+| JASC palettes (Paint Shop Pro's text palettes, as Dune 2000's setup has) | every line; missing colors and values over 255 called out | swatches, use for sprites | — |
 | String tables (.eng, .ger, .fre; Dune II's compressed ones decompressed) | offsets, each string | numbered list, in DOS's characters (C&C's accents, box lines) | — |
 | Color remap tables (TD .mrf) | each table | the palette through each table | PNG |
 | Chronal vortex frames (RA .lut) | every pixel | warp and shading | PNG |

@@ -149,6 +149,12 @@ describe('checks every file gets', () => {
 const SAMPLES = join(__dirname, '../../samples');
 /** Samples that must be called out as dangerous: files from a real piece of malware (a PHP kit) named and started like pictures that aren't, and a file that isn't what its name says. */
 const FLAGGED = [/(^|\/)loginlock\/images\/.*\.(gif|png)$/, /-malicious\.(gif|png)$/, /(^|\/)jpeg-not-a-jpeg\.jpg$/];
+/**
+ * Real programs under names of their own, which are called out as any program under another type's name is: Dune 2000's
+ * CD carries DirectX's drivers named .acv, .nec, .x86 and .mpd, 3dfx microcode (ELF) named .uc, and MindSpring's setup
+ * programs renamed .bin, .ilb and .afx.
+ */
+const PROGRAMS_UNDER_OTHER_NAMES = [/(^|\/)dune2k\/.*\.(acv|nec|x86|mpd|uc)$/i, /(^|\/)dune2k\/internet\/mndsprng\/setup\/files\/.*\.(bin|ilb|afx)$/i];
 /** Samples that must be warned about, but aren't dangerous: Dune II's DUNE2.ICO is a Windows icon library with no code, not an icon. */
 const WARNED = [/(^|\/)dune ii\/dune2\.ico$/i];
 function sampleFiles(dir: string): string[] {
@@ -168,14 +174,15 @@ describe.skipIf(!existsSync(SAMPLES))('samples, real and disguised', () => {
             const real = await open(data, name);
             const dangers = real.checks.filter((c) => c.level === 'danger');
             // What's known to be wrong must be called out; everything else must not be.
-            if (FLAGGED.some((f) => f.test(label))) expect(dangers.length, label).toBeGreaterThan(0);
+            if (FLAGGED.some((f) => f.test(label)) || PROGRAMS_UNDER_OTHER_NAMES.some((f) => f.test(label))) expect(dangers.length, label).toBeGreaterThan(0);
             else expect(dangers).toEqual([]);
             if (WARNED.some((f) => f.test(label)))
                 expect(
                     real.checks.some((c) => c.level === 'warning'),
                     label
                 ).toBe(true);
-            if (real.format.id === 'raw' || real.format.id === 'text' || data.length < 64) return;
+            // Text-based formats take base64 as text too: the disguise is nothing to catch there.
+            if (real.format.id === 'raw' || real.format.id === 'text' || real.format.id === 'ini' || data.length < 64) return;
 
             const fake = await open(concat(data.subarray(0, 16), base64(data.subarray(16))), name);
             // Caught: called out, or not taken for the real thing (its parser refused it), or taken for it but with something to say.

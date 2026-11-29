@@ -1,0 +1,28 @@
+/** Where Dune 2000's font's characters start: after an 8-byte header and 256 leftover 32-bit addresses. */
+export const D2K_FONT_GLYPHS = 0x408;
+
+/**
+ * Dune 2000's fonts (FONT.FNT, FONTCOL.FNT): 01, a space width, 21 (the first character's code), padding, a height,
+ * three zeros; then 256 characters each a 32-bit width and height and that many pixels, which together must end the
+ * file exactly. That walk is what tells one of these from a Westwood font, whose header can look alike.
+ */
+export function sniffDune2000Font(data: Uint8Array): boolean {
+    return d2kFontGlyphs(data) !== null;
+}
+
+/** Each character's place, width and height, or null when the bytes aren't such a font. */
+export function d2kFontGlyphs(data: Uint8Array): { at: number; width: number; height: number }[] | null {
+    if (data.length < D2K_FONT_GLYPHS + 256 * 8 || data[0] !== 1 || data[5] || data[6] || data[7]) return null;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const out: { at: number; width: number; height: number }[] = [];
+    let at = D2K_FONT_GLYPHS;
+    for (let i = 0; i < 256; i++) {
+        if (at + 8 > data.length) return null;
+        const [width, height] = [view.getInt32(at, true), view.getInt32(at + 4, true)];
+        // A character wider or taller than a screen isn't one.
+        if (width < 0 || height < 0 || width > 1024 || height > 1024) return null;
+        out.push({ at, width, height });
+        at += 8 + width * height;
+    }
+    return at === data.length ? out : null;
+}

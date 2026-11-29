@@ -1,4 +1,5 @@
 import { Bytes, bytesLabel } from '../core/bytes';
+import { MAX_PIXELS } from '../core/limits';
 
 /**
  * Windows' device-independent bitmaps (DIBs), as icons, cursors and bitmap
@@ -76,7 +77,9 @@ export function decodeDib(data: Uint8Array, at: number, length: number, masked: 
     const compression = core ? 0 : b.u32(at + 16);
     const topDown = rawHeight < 0 && !masked;
     const height = masked ? Math.floor(rawHeight / 2) : Math.abs(rawHeight);
-    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return { problem: `it says it’s ${width} × ${height}` };
+    if (width <= 0 || height <= 0) return { problem: `it says it’s ${width} × ${height}` };
+    // As big as the app draws any picture (Dune 2000's MOONSPIN.BMP is a 4800 × 75 strip of frames): past that, not drawn.
+    if (width * height > MAX_PIXELS) return { problem: `it says it’s ${width.toLocaleString('en-US')} × ${height.toLocaleString('en-US')}, more pixels than the app draws` };
     const rle = (compression === 1 || compression === 2) && !masked;
     if (compression !== 0 && !rle) return { problem: `it’s compressed (method ${compression}), which isn’t drawn here`, unsupported: true };
     if (rle && bits !== (compression === 1 ? 8 : 4)) return { problem: `it’s run-length compressed for ${compression === 1 ? 8 : 4} bits a pixel (RLE${compression === 1 ? 8 : 4}), but has ${bits}` };
