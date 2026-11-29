@@ -13,6 +13,7 @@ import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
 import { dune2Compress, lcwLiterals, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
 import { md5 } from '../core/md5.ts';
+import { aesCbcEncrypt } from '../core/aes.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
@@ -2870,6 +2871,39 @@ export function spriteZip(): Uint8Array {
     return zipArchive(files);
 }
 
+/**
+ * A Petroglyph MEG, version 3, holding `files` (records sorted by the CRC-32 of each name, as the games sort them). With
+ * `encrypt`, as Grey Goo's are and the Mega File Editor writes them: the name table, each record after its flags and
+ * each file encrypted with AES-128-CBC (Grey Goo's key and IV, MD5s of strings in the game), each padded with zeros to
+ * a whole number of blocks.
+ */
+function megSample(files: [string, Uint8Array][], { encrypt = false }: { encrypt?: boolean } = {}): Uint8Array {
+    const key = md5(Uint8Array.from(text('{CAF1CCE6-CC1D-40CE-AF2D-792BC446FD87}{83733AEE-CB3D-426E-BE9C-8CCB92E35B75}')));
+    const iv = md5(Uint8Array.from(text('Goo')));
+    const pad = (b: ArrayLike<number>) => {
+        const out = new Uint8Array(Math.ceil(b.length / 16) * 16);
+        out.set(Array.from(b));
+        return out;
+    };
+    const seal = (b: ArrayLike<number>) => (encrypt ? Array.from(aesCbcEncrypt(key, iv, pad(b))) : Array.from(b));
+    const sorted = files.map(([name, data]) => ({ name, data, crc: crc32(Uint8Array.from(text(name.toUpperCase()))) })).sort((a, b) => a.crc - b.crc);
+    const nameTable = seal(sorted.flatMap((f) => [...u16(f.name.length), ...text(f.name)]));
+    const recordSize = encrypt ? 34 : 20;
+    const dataStart = 24 + nameTable.length + sorted.length * recordSize;
+    let start = dataStart;
+    const records: number[] = [];
+    for (const [i, f] of sorted.entries()) {
+        records.push(...u16(encrypt ? 1 : 0), ...seal([...u32(f.crc), ...u32(i), ...u32(f.data.length), ...u32(start), ...u16(i)]));
+        start += encrypt ? Math.ceil(f.data.length / 16) * 16 : f.data.length;
+    }
+    return bytes(
+        [...u32(encrypt ? 0x8fffffff : 0xffffffff), ...u32(0x3f7d70a4), ...u32(dataStart), ...u32(sorted.length), ...u32(sorted.length), ...u32(nameTable.length)],
+        nameTable,
+        records,
+        ...sorted.map((f) => seal(f.data))
+    );
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -2962,6 +2996,29 @@ export function samples(): Sample[] {
             format: 'pkcs7',
             about: 'A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one',
             data: certificateBag(),
+        },
+        {
+            name: 'archive.meg',
+            format: 'meg',
+            about: 'Petroglyph MEG archive, version 3 (as the Remastered Collection’s): three of these, records sorted by the CRC-32 of each name',
+            data: megSample([
+                ['DATA\\ART\\TEXTURES\\PALETTE.PAL', palette6()],
+                ['DATA\\AUDIO\\TONE.WAV', wav(11025, tone8(2205))],
+                ['DATA\\XML\\README.TXT', Uint8Array.from(text('A sample MEG made by Chimera.\r\n'))],
+            ]),
+        },
+        {
+            name: 'archive-encrypted.meg',
+            format: 'meg',
+            about: 'Petroglyph MEG archive, version 3, encrypted as Grey Goo’s are (AES-128, its key): the same three files',
+            data: megSample(
+                [
+                    ['DATA\\ART\\TEXTURES\\PALETTE.PAL', palette6()],
+                    ['DATA\\AUDIO\\TONE.WAV', wav(11025, tone8(2205))],
+                    ['DATA\\XML\\README.TXT', Uint8Array.from(text('A sample MEG made by Chimera.\r\n'))],
+                ],
+                { encrypt: true }
+            ),
         },
         {
             name: 'sprite.zip',

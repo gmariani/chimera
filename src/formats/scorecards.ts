@@ -36,7 +36,13 @@ const games = 'the TD, RA, TS and RA2 files, which read with nothing to warn abo
 
 export const SCORECARDS: Record<string, Scorecard> = {
     mix: { depth: 'thorough', checked: 'real files', reads: 'TD, RA (plain and Blowfish-encrypted), TS and RA2 layouts; names from hashes', against: games },
-    meg: { depth: 'solid', checked: 'real files', reads: 'versions 1 to 3: header, names, records', against: 'the Remastered Collection’s' },
+    meg: {
+        depth: 'solid',
+        checked: 'real files',
+        reads: 'versions 1 to 3: header, names, records, checked as the game and the Mega File Editor rely on them (sorted by CRC, each CRC its name’s, each index its place); version 3 decrypted with the three games’ keys known; data shared, misplaced or unused called out',
+        missing: 'keys of games other than the three known',
+        against: 'the Remastered Collection’s; 8-Bit Armies’ encrypted CONFIG.MEG (its demo’s), whose 2,310 files all decrypt to what they are; the keys against GlyphX Tools’ documentation',
+    },
     'installshield-z': {
         depth: 'solid',
         checked: 'real files',

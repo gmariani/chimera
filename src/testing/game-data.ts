@@ -79,6 +79,15 @@ export const GAMES = {
         repoGuesses: [],
         steamGuesses: ['Command and Conquer Red Alert 3'],
     },
+    // Read for its encrypted CONFIG.MEG (version 3 MEG, AES with the game's key); the free demo will do.
+    eightBitArmies: {
+        name: '8-Bit Armies',
+        env: 'CHIMERA_8_BIT_ARMIES',
+        marker: ['CONFIG.MEG'],
+        hint: 'its Data folder, which holds CONFIG.MEG and MEGAFILES.XML',
+        repoGuesses: [],
+        steamGuesses: ['8-Bit Armies/Data', '8-Bit Armies Demo/Data'],
+    },
 } satisfies Record<string, Game>;
 
 export type GameId = keyof typeof GAMES;

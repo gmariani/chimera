@@ -56,7 +56,7 @@ No code is taken from any of these: they're where the facts about each format co
 
 ### Petroglyph
 
-- **Mike Lankamp's MEG documentation** (https://modtools.petrolution.net/docs/MegFileFormat), most likely what the MEG reader's details come from; it couldn't be reached to check. Version 1 is checked against the Reverse Engineering Wiki's page (https://rewiki.miraheze.org/wiki/Petroglyph_MEG, CC BY-SA 4.0), and which games use which version is from the petro_meg crate's documentation (https://docs.rs/petro-meg).
+- **Mike Lankamp's MEG documentation**, as GlyphX Tools keep it (https://github.com/GlyphXTools/GlyphXTools.github.io, file-formats/meg-format.md, MIT; once at https://modtools.petrolution.net/docs/MegFileFormat): the MEG reader's layouts, and version 3's encryption. **GlyphX Tools' Mega File Editor** (https://github.com/GlyphXTools/meg-editor, MegaFile.cs and EncryptionKeys.cs, MIT), facts only (no code taken): the three games' keys and IVs (MD5s of strings in the games), and how it reads and writes an encrypted archive (each part starting the cipher afresh, records padded to 32 bytes, files to whole blocks); and what it checks a MEG for (records sorted by CRC, a name for each, names in range). That the CRC is of the name as stored, and that the games leave up to 3 bytes of padding between files, was found in the Remastered Collection's and 8-Bit Armies' MEGs. The decryption is checked against 8-Bit Armies' demo, whose CONFIG.MEG is encrypted with that game's key. Version 1 is checked against the Reverse Engineering Wiki's page (https://rewiki.miraheze.org/wiki/Petroglyph_MEG, CC BY-SA 4.0), and which games use which version is from the petro_meg crate's documentation (https://docs.rs/petro-meg).
 
 ### Installers
 

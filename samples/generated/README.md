@@ -43,6 +43,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `cabinet-signed.cab` | Microsoft cabinet, signed: the same files, an Authenticode signature after it that its header points to | 1,330 bytes |
 | `certificate-v1.cer` | X.509 certificate, version 1: no version written, no extensions, as the first roots were | 357 bytes |
 | `certificates.spc` | A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one | 772 bytes |
+| `archive.meg` | Petroglyph MEG archive, version 3 (as the Remastered Collection’s): three of these, records sorted by the CRC-32 of each name | 3,206 bytes |
+| `archive-encrypted.meg` | Petroglyph MEG archive, version 3, encrypted as Grey Goo’s are (AES-128, its key): the same three files | 3,262 bytes |
 | `sprite.zip` | A sprite as the C&C Remastered Collection keeps one: three cropped TGA frames of a growing disc, each with a .meta placing it in the 32 × 24 frame | 2,817 bytes |
 | `texture-dxt1.dds` | DDS texture, DXT1 (BC1): the test card at 64 × 64, with every mipmap level down to 1 × 1 | 2,872 bytes |
 | `texture-dxt5.dds` | DDS texture, DXT5 (BC3): the test card fading in from left to right, with its mipmaps | 5,616 bytes |
