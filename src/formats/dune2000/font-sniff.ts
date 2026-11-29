@@ -26,3 +26,14 @@ export function d2kFontGlyphs(data: Uint8Array): { at: number; width: number; he
     }
     return at === data.length ? out : null;
 }
+
+/**
+ * Dune 2000's character map (FONT.BIN): 256 bytes, the font code drawn for each Windows-1252 character. Codes up to
+ * the space map to the space, and the printable ASCII ones (0x21 to 0x7E) to themselves, as the game's does; only the
+ * rest are its own. That much of a pattern tells it from any other 256 bytes.
+ */
+export function sniffDune2000FontMap(data: Uint8Array): boolean {
+    if (data.length !== 256) return false;
+    for (let i = 0; i < 256; i++) if (i <= 0x20 ? data[i] !== 0x20 : i < 0x7f ? data[i] !== i : data[i] < 0x20) return false;
+    return true;
+}

@@ -2934,6 +2934,8 @@ export interface D2kFrame {
     palette?: number[];
     /** Zeros before it. */
     zeros?: number;
+    /** A position on the screen before it, x and y, as UI_ENG.R8 has. */
+    position?: [number, number];
 }
 
 /** A 4 × 4 pattern of the 16 indexes from `first`, row by row. */
@@ -2963,6 +2965,7 @@ export function dune2000Graphics(
     return bytes(
         ...frames.map((f, i) => [
             ...new Array(f.zeros ?? 0).fill(0),
+            ...(f.position ? [...u32(f.position[0]), ...u32(f.position[1])] : []),
             f.type ?? 1,
             ...u32(f.width),
             ...u32(f.height),
@@ -2979,6 +2982,74 @@ export function dune2000Graphics(
         ])
     );
 }
+
+/**
+ * A Dune 2000 map: 4 × 3 cells of tiles 0 to 11, with thin spice, thick spice, where a player starts, a spice bloom,
+ * an Atreides construction yard (8), a Harkonnen harvester (365), a sandworm (20), and 335, which places nothing.
+ */
+export function dune2000Map({ width = 4, height = 3, cells }: { width?: number; height?: number; cells?: [number, number][] } = {}): Uint8Array {
+    const specials = [1, 2, 23, 45, 8, 365, 20, 335, 0, 0, 0, 0];
+    const list = cells ?? Array.from({ length: width * height }, (_, i): [number, number] => [i, specials[i] ?? 0]);
+    return bytes(u16(width), u16(height), ...list.map(([tile, special]) => [...u16(tile), ...u16(special)]));
+}
+
+/** A Dune 2000 mission, as far as the map reader looks: 68,066 bytes, the tile set's name at 66,968. */
+export function dune2000Mission(tileSet: string): Uint8Array {
+    const out = new Uint8Array(68066);
+    out.set(text(tileSet), 66968);
+    return out;
+}
+
+/** Dune 2000's character map (FONT.BIN): control characters to the space, ASCII to itself, é and É to 0x80 and 0x81, the rest to the space. */
+export function dune2000FontMap(): Uint8Array {
+    const map = Uint8Array.from({ length: 256 }, (_, i) => (i > 0x20 && i < 0x7f ? i : 0x20));
+    map[0xe9] = 0x80;
+    map[0xc9] = 0x81;
+    return map;
+}
+
+/** Dune 2000's word filter (NL.CFG), of harmless words: each byte raised by 10, lines ending in CR LF. */
+export function dune2000WordFilter(lines = ['spice', 'sandworm', 'thumper', 'w@rm sign', '']): Uint8Array {
+    return Uint8Array.from(Array.from(lines.join('\r\n'), (c) => (c === '\r' || c === '\n' ? c.charCodeAt(0) : c.charCodeAt(0) + 10)));
+}
+
+/** Dune 2000's UI strings: a 16-bit length, then the text and a NUL. */
+const d2kString = (s: string) => [...u16(s.length + 1), ...text(s), 0];
+
+/** A Dune 2000 string table (.UIB): a count of pairs, then each key and its text. */
+export function d2kStringTable(pairs: [string, string][] = D2K_TEXTS): Uint8Array {
+    return bytes(u32(pairs.length), ...pairs.flatMap(([key, value]) => [d2kString(key), d2kString(value)]));
+}
+
+const D2K_TEXTS: [string, string][] = [
+    ['Language', 'ENG'],
+    ['map_2PLAY1', 'Chimera Basin (SM 2 player)'],
+    ['ReturnToMainMenu', 'Returning to game menu'],
+    ['CreditEntry', 'CHIMERA'],
+    ['CreditEntry', ''],
+];
+
+/** A Dune 2000 screen layout (.UIL): a count of lines, then each line. */
+export function d2kLayout(lines: string[] = D2K_LAYOUT): Uint8Array {
+    return bytes(u32(lines.length), ...lines.map(d2kString));
+}
+
+/** A box over the screen, then a text box with no opening line, as the game's own layouts have. */
+const D2K_LAYOUT = [
+    'GROUPBOX groupBox',
+    '0, 0',
+    '640, 400',
+    'Black // back colour',
+    'Black // border',
+    'NONE',
+    'END_GROUPBOX',
+    '240, 200',
+    '160, 25',
+    'Red\t\t// background',
+    'Yellow\t\t// font',
+    'ReturnToMainMenu',
+    'END_TEXTBOX',
+];
 
 /** A JASC palette, as Paint Shop Pro writes one: the EGA colors and a gray ramp of palette6, at 8 bits a channel. */
 function jascPalette(): Uint8Array {
@@ -3122,6 +3193,26 @@ export function samples(): Sample[] {
         },
         { name: 'font-dune2000.fnt', format: 'fnt-d2k', about: 'Dune 2000 font: the letters of CHIMERA at their own codes, the leftover addresses as zeros', data: dune2000Font() },
         { name: 'graphics-dune2000.r8', format: 'r8', about: 'Dune 2000 graphics: frames with their own palette, the last one’s, 16-bit colors and the game’s palette', data: dune2000Graphics() },
+        {
+            name: 'map-dune2000.map',
+            format: 'map-d2k',
+            about: 'Dune 2000 map: 4 × 3 cells with spice, a start, a bloom, a building, units and a special number that places nothing',
+            data: dune2000Map(),
+        },
+        {
+            name: 'graphics-dune2000-placed.r8',
+            format: 'r8',
+            about: 'Dune 2000 graphics with positions on the screen, as the sidebar’s labeled parts (UI_ENG.R8) have',
+            data: dune2000Graphics([
+                { width: 4, height: 4, pixels: indexes16(32), position: [600, 380] },
+                { width: 4, height: 4, pixels: indexes16(48) },
+                { width: 2, height: 2, pixels: [40, 41, 42, 43], position: [0, 0] },
+            ]),
+        },
+        { name: 'font-map-dune2000.bin', format: 'font-map-d2k', about: 'Dune 2000 character map (FONT.BIN): ASCII as itself, é and É moved, the rest the space', data: dune2000FontMap() },
+        { name: 'word-filter-dune2000.cfg', format: 'word-filter-d2k', about: 'Dune 2000 word filter (NL.CFG), of harmless words, each byte raised by 10', data: dune2000WordFilter() },
+        { name: 'strings-dune2000.uib', format: 'uib', about: 'Dune 2000 string table: a few texts, a map’s name, and a key used twice as the credits use theirs', data: d2kStringTable() },
+        { name: 'layout-dune2000.uil', format: 'uil', about: 'Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB', data: d2kLayout() },
         { name: 'palette-jasc.pal', format: 'jasc-pal', about: 'JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp', data: jascPalette() },
         { name: 'font.cff', format: 'cff', about: 'CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A', data: cffFont() },
         {

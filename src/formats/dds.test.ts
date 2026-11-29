@@ -162,6 +162,14 @@ describe('TGA', () => {
         // 16-bit: 5 bits each, red highest (0x7C00 is red).
         const sixteen = Uint8Array.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 16, 0, 0x00, 0x7c]);
         expect([...picture(tga.parse(sixteen, { name: 's.tga', names: [] })).rgba]).toEqual([255, 0, 0, 255]);
+        // 16-bit, the descriptor saying 1 alpha bit, and it 0 in every pixel, as Dune 2000's are: opaque, not invisible.
+        const dune2000 = Uint8Array.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 16, 1, 0x00, 0x7c, 0xe0, 0x03]);
+        const opaque = tga.parse(dune2000, { name: 'd.tga', names: [] });
+        expect([...picture(opaque).rgba]).toEqual([255, 0, 0, 255, 0, 255, 0, 255]);
+        expect(opaque.summary).toContainEqual(['Alpha', 'no']);
+        // With the bit set in one pixel, it's alpha: the other is see-through.
+        const keyed = Uint8Array.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 16, 1, 0x00, 0xfc, 0xe0, 0x03]);
+        expect([...picture(tga.parse(keyed, { name: 'k.tga', names: [] })).rgba]).toEqual([255, 0, 0, 255, 0, 255, 0, 0]);
     });
 
     it('says when packets cross rows, colors aren’t in the map, or it’s cut short; refuses what isn’t one', () => {

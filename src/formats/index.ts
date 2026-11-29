@@ -16,8 +16,11 @@ import { sniffZip } from './zip-sniff';
 import { sniffPdf } from './pdf/sniff';
 import { sniffDds } from './dds-sniff';
 import { sniffTga } from './tga-sniff';
-import { sniffDune2000Font } from './dune2000/font-sniff';
+import { sniffDune2000Font, sniffDune2000FontMap } from './dune2000/font-sniff';
 import { sniffDune2000Graphics } from './dune2000/graphics-sniff';
+import { sniffDune2000Map } from './dune2000/map-sniff';
+import { sniffD2kLayout, sniffD2kStringTable } from './dune2000/strings-sniff';
+import { sniffWordFilter } from './dune2000/word-filter-sniff';
 import { sniffJascPalette } from './jasc-pal-sniff';
 import { sniffShg, sniffWinHelp } from './winhelp/sniff';
 import { sniffInstallShieldEngine, sniffInstallShieldPkg, sniffInstallShieldScript, sniffInstallShieldZ } from './installshield/sniff';
@@ -181,6 +184,14 @@ export const FORMATS: FormatDescriptor[] = [
         thumbnail: true,
         load: parserOf(() => import('./dune2000/graphics')),
     },
+    // A .r8 or .r16 that isn't graphics: the screen's backdrop (UIBB), a bare 640 × 400 picture, when it's that long.
+    { id: 'r8-screen', name: 'Screen backdrop (Dune 2000 UIBB)', extensions: ['r8', 'r16'], sniff: () => false, companions: true, thumbnail: true, load: parserOf(() => import('./dune2000/screen')) },
+    { id: 'font-map-d2k', name: 'Character map (Dune 2000 FONT.BIN)', extensions: ['bin'], sniff: sniffDune2000FontMap, byNameAlone: false, load: parserOf(() => import('./dune2000/font-map')) },
+    // Before text, which it also is: each byte shifted, so it can't be read as it is.
+    { id: 'word-filter-d2k', name: 'Word filter (Dune 2000 NL.CFG)', extensions: ['cfg'], sniff: sniffWordFilter, byNameAlone: false, load: parserOf(() => import('./dune2000/word-filter')) },
+    // COLOURS.UIB, MENUS.UIB and CAMPAIGN.UIB are laid out otherwise: a .uib name alone doesn't make a string table.
+    { id: 'uib', name: 'String table (Dune 2000 UIB)', extensions: ['uib'], sniff: sniffD2kStringTable, byNameAlone: false, load: parserOf(() => import('./dune2000/uib')) },
+    { id: 'uil', name: 'Screen layout (Dune 2000 UIL)', extensions: ['uil'], sniff: sniffD2kLayout, byNameAlone: false, companions: true, load: parserOf(() => import('./dune2000/uil')) },
     // Before Westwood's fonts, whose header can look like its: its 256 characters must end the file exactly.
     { id: 'fnt-d2k', name: 'Font (Dune 2000)', extensions: ['fnt'], sniff: sniffDune2000Font, companions: true, load: parserOf(() => import('./dune2000/font')) },
     { id: 'fnt-ts', name: 'Font (1-bit: TS, RA2, Nox)', extensions: ['fnt'], sniff: sniffUnicodeFont, byNameAlone: false, load: parserOf(() => import('./westwood/font-ts')) },
@@ -306,6 +317,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'pal', name: 'Palette', extensions: ['pal'], sniff: sniffPal, load: parserOf(() => import('./westwood/pal')) },
     // Dune 2000's missions are .map too, so the name alone says nothing.
     { id: 'icon-map', name: 'Map tile groups (Dune II ICON.MAP)', extensions: ['map'], sniff: sniffIconMap, byNameAlone: false, companions: true, load: parserOf(() => import('./westwood/icon-map')) },
+    { id: 'map-d2k', name: 'Map (Dune 2000)', extensions: ['map'], sniff: sniffDune2000Map, byNameAlone: false, companions: true, load: parserOf(() => import('./dune2000/map')) },
     // Settings files are .cfg in many games, so the name alone says nothing; both of Dune II's are read by one parser.
     { id: 'dune2-cfg', name: 'Settings (Dune II DUNE.CFG)', extensions: ['cfg'], sniff: sniffDuneCfg, byNameAlone: false, load: parserOf(() => import('./westwood/dune2-cfg')) },
     { id: 'dune2-options', name: 'Game options (Dune II OPTIONS.CFG)', extensions: ['cfg'], sniff: sniffDuneOptions, byNameAlone: false, load: parserOf(() => import('./westwood/dune2-cfg')) },

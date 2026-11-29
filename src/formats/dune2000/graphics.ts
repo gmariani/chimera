@@ -3,7 +3,8 @@ import { pixelBuffer } from '../../core/limits';
 import { maxOf } from '../../core/math';
 import type { Field, FormatParser, IndexedImage, Link, Preview } from '../../core/types';
 import { expandPalette } from '../westwood/vga';
-import { r8Frames, type R8Frame } from './graphics-sniff';
+import { r8Frames, SCREEN, type R8Frame } from './graphics-sniff';
+import { rgb555, screenRgba } from './screen';
 
 /**
  * Dune 2000's graphics (.R8 and .R16, made by Intelligent Games): the terrain's tile sets (BLOX*.R8, 800 tiles of
@@ -15,8 +16,10 @@ import { r8Frames, type R8Frame } from './graphics-sniff';
  * its palette after its pixels: 8 bytes, then 256 colors of 5:5:5 RGB. The rest use the game's palette (PALETTE.BIN),
  * or the last frame's. Index 0 is drawn see-through and 1 as shadow.
  *
- * As OpenRA reads them (its D2k mod's R8Loader.cs, GPL 3; facts only, no code taken); checked against all 16 such files
- * of Dune 2000, which it reads to their last byte. UIBB.R8 and UI_ENG.R8 aren't laid out this way. The 16-bit tile sets
+ * As OpenRA reads them (its D2k mod's R8Loader.cs, GPL 3; facts only, no code taken); checked against all 18 such files
+ * of Dune 2000, which it reads to their last byte. UI_ENG.R8 and UI_ENG.R16, the sidebar's labeled parts, also have
+ * positions on the screen between frames (found in the files: drawn at them, they land on their places in the
+ * sidebar of UIBB.R8, the screen's backdrop, which is a bare picture read by screen.ts). The 16-bit tile sets
  * aren't conversions of the 8-bit ones: drawn through PALETTE.BIN, the 8-bit tiles agree with their 16-bit twins on
  * average (to within a level in each channel), but pixel by pixel only as closely as a 256-color copy of the same art can.
  */
@@ -28,14 +31,6 @@ const SHEET_WIDTH = 1024;
 const GAP = 2;
 /** Frames listed in the structure, at most. */
 const MOST_FIELDS = 5000;
-
-/** A 5:5:5 RGB color (red highest) as 8-bit RGB, into `out` at `at`. */
-function rgb555(v: number, out: Uint8Array, at: number) {
-    const five = (x: number) => (x << 3) | (x >> 2);
-    out[at] = five((v >> 10) & 31);
-    out[at + 1] = five((v >> 5) & 31);
-    out[at + 2] = five(v & 31);
-}
 
 const parser: FormatParser = {
     parse(data, context) {
@@ -71,6 +66,32 @@ const parser: FormatParser = {
         if (needsGame && context.find) links.push({ name: 'PALETTE.BIN', role: 'The game’s palette', source: gameFile?.source });
         const game = gameFile ? expandPalette(gameFile.data) : null;
 
+        // A frame into an RGBA picture at (ox, oy): index 0 see-through, 1 shadow, 16-bit as it is.
+        const gray = Uint8Array.from({ length: 768 }, (_, i) => Math.floor(i / 3));
+        const drawFrame = (f: R8Frame, index: number, rgba: Uint8Array, width: number, height: number, ox: number, oy: number) => {
+            const palette = palettes[index] ?? game ?? gray;
+            for (let y = 0; y < f.height; y++)
+                for (let x = 0; x < f.width; x++) {
+                    if (ox + x < 0 || oy + y < 0 || ox + x >= width || oy + y >= height) continue;
+                    const o = ((oy + y) * width + ox + x) * 4;
+                    if (f.bits === 16) {
+                        rgb555(u16(f.pixelsAt + (y * f.width + x) * 2), rgba, o);
+                        rgba[o + 3] = 255;
+                    } else {
+                        const i = data[f.pixelsAt + y * f.width + x];
+                        if (i === 0) continue;
+                        if (i === 1) {
+                            // Shadow: darkened over what's there, or black at 140 over nothing.
+                            if (rgba[o + 3]) for (let k = 0; k < 3; k++) rgba[o + k] = Math.round((rgba[o + k] * 115) / 255);
+                            else rgba.set([0, 0, 0, 140], o);
+                            continue;
+                        }
+                        rgba.set(palette.subarray(i * 3, i * 3 + 3), o);
+                        rgba[o + 3] = 255;
+                    }
+                }
+        };
+
         // The preview: frames in the game's palette as sprites, when that's all they are; otherwise a sheet in color.
         let preview: Preview;
         const plainIndexed = frames.every((f, i) => f.bits === 8 && !palettes[i]);
@@ -102,30 +123,44 @@ const parser: FormatParser = {
             }
             const height = Math.max(1, top + rowHeight);
             const rgba = pixelBuffer(width, height, 4, 'The sheet');
-            const gray = Uint8Array.from({ length: 768 }, (_, i) => Math.floor(i / 3));
-            shown.forEach((f, n) => {
-                const [ox, oy] = places[n];
-                const palette = palettes[f.index] ?? game ?? gray;
-                for (let y = 0; y < f.height; y++)
-                    for (let x = 0; x < f.width; x++) {
-                        const o = ((oy + y) * width + ox + x) * 4;
-                        if (f.bits === 16) {
-                            rgb555(u16(f.pixelsAt + (y * f.width + x) * 2), rgba, o);
-                            rgba[o + 3] = 255;
-                        } else {
-                            const index = data[f.pixelsAt + y * f.width + x];
-                            if (index === 0) continue;
-                            rgba.set(index === 1 ? [0, 0, 0] : palette.subarray(index * 3, index * 3 + 3), o);
-                            rgba[o + 3] = index === 1 ? 140 : 255;
-                        }
-                    }
-            });
+            shown.forEach((f, n) => drawFrame(f, f.index, rgba, width, height, places[n][0], places[n][1]));
             preview = { kind: 'picture', width, height, rgba };
+        }
+
+        // The sidebar's labeled parts (UI_ENG) are placed on the screen: the first frame after each position drawn there,
+        // over the screen's backdrop (UIBB, of as many bits) when it's among the files in use.
+        const placed = frames.map((f, index) => ({ f, index })).filter(({ f }) => f.position);
+        let backdrop: Uint8Array | null = null;
+        if (placed.length) {
+            const name = /\.r16$/i.test(context.name ?? '') ? 'UIBB.R16' : 'UIBB.R8';
+            const file = context.find?.(name)[0];
+            if (context.find) links.push({ name, role: 'The screen it’s drawn over', source: file?.source });
+            backdrop = file ? screenRgba(file.data, game) : null;
+            const screen = backdrop ?? new Uint8Array(SCREEN.width * SCREEN.height * 4);
+            for (const { f, index } of placed) drawFrame(f, index, screen, SCREEN.width, SCREEN.height, f.position!.x, f.position!.y);
+            preview = {
+                kind: 'stack',
+                items: [
+                    { title: 'On the screen', preview: { kind: 'picture', width: SCREEN.width, height: SCREEN.height, rgba: screen } },
+                    { title: 'Every frame', preview },
+                ],
+            };
         }
 
         const fields: Field[] = frames.slice(0, MOST_FIELDS).flatMap((f: R8Frame, i): Field[] => {
             const h = f.at;
             const out: Field[] = [];
+            if (f.position) {
+                const p = f.position;
+                out.push({
+                    name: 'Position',
+                    offset: p.at,
+                    length: 8,
+                    value: `${p.x}, ${p.y}`,
+                    note: 'Where on the 640 × 400 screen the frames from here to the next position go: the first is drawn there.',
+                    children: [field('X', p.at, 4, p.x), field('Y', p.at + 4, 4, p.y)],
+                });
+            }
             if (f.at > f.paddingAt) out.push(field('Zeros', f.paddingAt, f.at - f.paddingAt, bytesLabel(f.at - f.paddingAt), 'Between frames: the game skips them.'));
             out.push({
                 name: `Frame ${i}`,
@@ -164,6 +199,14 @@ const parser: FormatParser = {
             title: 'Graphics (Dune 2000)',
             summary: [
                 ['Frames', frames.length.toLocaleString('en-US')],
+                ...(placed.length
+                    ? [
+                          ['Placed', `${placed.length.toLocaleString('en-US')} ${placed.length === 1 ? 'position' : 'positions'} on the screen${backdrop ? ', drawn over its backdrop' : ''}`] as [
+                              string,
+                              string,
+                          ],
+                      ]
+                    : []),
                 ['Sizes', sizes.size === 1 ? [...sizes][0] : `${sizes.size.toLocaleString('en-US')} different`],
                 ['Colors', sixteen === frames.length ? '16-bit (5:5:5 RGB)' : sixteen ? `8-bit, and ${sixteen.toLocaleString('en-US')} ${sixteen === 1 ? 'frame' : 'frames'} 16-bit` : '8-bit'],
                 [

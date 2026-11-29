@@ -53,6 +53,12 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `picture-rle.tga` | TGA 2.0 picture: the test card with a checkered alpha, 32-bit, run-length encoded, rows from the top, with an extension area, a postage stamp and the footer | 13,652 bytes |
 | `font-dune2000.fnt` | Dune 2000 font: the letters of CHIMERA at their own codes, the leftover addresses as zeros | 3,325 bytes |
 | `graphics-dune2000.r8` | Dune 2000 graphics: frames with their own palette, the last one’s, 16-bit colors and the game’s palette | 718 bytes |
+| `map-dune2000.map` | Dune 2000 map: 4 × 3 cells with spice, a start, a bloom, a building, units and a special number that places nothing | 52 bytes |
+| `graphics-dune2000-placed.r8` | Dune 2000 graphics with positions on the screen, as the sidebar’s labeled parts (UI_ENG.R8) have | 139 bytes |
+| `font-map-dune2000.bin` | Dune 2000 character map (FONT.BIN): ASCII as itself, é and É moved, the rest the space | 256 bytes |
+| `word-filter-dune2000.cfg` | Dune 2000 word filter (NL.CFG), of harmless words, each byte raised by 10 | 37 bytes |
+| `strings-dune2000.uib` | Dune 2000 string table: a few texts, a map’s name, and a key used twice as the credits use theirs | 149 bytes |
+| `layout-dune2000.uil` | Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB | 198 bytes |
 | `palette-jasc.pal` | JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp | 2,997 bytes |
 | `font.cff` | CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A | 134 bytes |
 | `document.pdf` | PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table | 2,492 bytes |

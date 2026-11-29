@@ -9,6 +9,7 @@ import { describeTdTrigger } from './td-triggers';
 import { RA_REMAP, TD_REMAP, TEAM_COLORS, teamRemap } from './team-colors';
 import { EMPTY_CELL, readTileSet, type TileSet } from './tileset';
 import { expandPalette } from './vga';
+import { drawLabel, nearest } from './map-labels';
 import { pixelBuffer } from '../../core/limits';
 
 /**
@@ -513,17 +514,6 @@ function shadeTable(palette: Uint8Array): Uint8Array {
 
 const identityTable = Uint8Array.from({ length: 256 }, (_, i) => i);
 
-/** The palette's color nearest to this one. */
-function nearest(palette: Uint8Array, [r, g, b]: [number, number, number]): number {
-    let best = 0;
-    let bestDistance = Infinity;
-    for (let i = 1; i < 256; i++) {
-        const d = (palette[i * 3] - r) ** 2 + (palette[i * 3 + 1] - g) ** 2 + (palette[i * 3 + 2] - b) ** 2;
-        if (d < bestDistance) [best, bestDistance] = [i, d];
-    }
-    return best;
-}
-
 /** Player numbers 1 to 8 (for waypoints 0 to 7), 3 × 5. */
 const DIGITS = [
     ['.#.', '##.', '.#.', '.#.', '###'],
@@ -535,60 +525,6 @@ const DIGITS = [
     ['###', '..#', '.#.', '.#.', '.#.'],
     ['###', '#.#', '###', '#.#', '###'],
 ];
-
-/** Letters and digits, 3 × 5, for labels drawn on the map (trigger names, waypoints). */
-const GLYPHS: Record<string, string[]> = {
-    A: ['.#.', '#.#', '###', '#.#', '#.#'],
-    B: ['##.', '#.#', '##.', '#.#', '##.'],
-    C: ['.##', '#..', '#..', '#..', '.##'],
-    D: ['##.', '#.#', '#.#', '#.#', '##.'],
-    E: ['###', '#..', '##.', '#..', '###'],
-    F: ['###', '#..', '##.', '#..', '#..'],
-    G: ['.##', '#..', '#.#', '#.#', '.##'],
-    H: ['#.#', '#.#', '###', '#.#', '#.#'],
-    I: ['###', '.#.', '.#.', '.#.', '###'],
-    J: ['..#', '..#', '..#', '#.#', '.#.'],
-    K: ['#.#', '#.#', '##.', '#.#', '#.#'],
-    L: ['#..', '#..', '#..', '#..', '###'],
-    M: ['#.#', '###', '###', '#.#', '#.#'],
-    N: ['##.', '#.#', '#.#', '#.#', '#.#'],
-    O: ['.#.', '#.#', '#.#', '#.#', '.#.'],
-    P: ['##.', '#.#', '##.', '#..', '#..'],
-    Q: ['.#.', '#.#', '#.#', '##.', '.##'],
-    R: ['##.', '#.#', '##.', '#.#', '#.#'],
-    S: ['.##', '#..', '.#.', '..#', '##.'],
-    T: ['###', '.#.', '.#.', '.#.', '.#.'],
-    U: ['#.#', '#.#', '#.#', '#.#', '###'],
-    V: ['#.#', '#.#', '#.#', '#.#', '.#.'],
-    W: ['#.#', '#.#', '###', '###', '#.#'],
-    X: ['#.#', '#.#', '.#.', '#.#', '#.#'],
-    Y: ['#.#', '#.#', '.#.', '.#.', '.#.'],
-    Z: ['###', '..#', '.#.', '#..', '###'],
-    '0': ['###', '#.#', '#.#', '#.#', '###'],
-    '1': ['.#.', '##.', '.#.', '.#.', '###'],
-    '2': ['##.', '..#', '.#.', '#..', '###'],
-    '3': ['##.', '..#', '.#.', '..#', '##.'],
-    '4': ['#.#', '#.#', '###', '..#', '..#'],
-    '5': ['###', '#..', '##.', '..#', '##.'],
-    '6': ['.##', '#..', '###', '#.#', '###'],
-    '7': ['###', '..#', '.#.', '.#.', '.#.'],
-    '8': ['###', '#.#', '###', '#.#', '###'],
-    '9': ['###', '#.#', '###', '..#', '##.'],
-    '-': ['...', '...', '###', '...', '...'],
-};
-
-/** Draws a label on a dark box, 4 pixels to a character, with its top left at (x, y); characters it has no glyph for are a box. */
-function drawLabel(pixels: Uint8Array, width: number, height: number, text: string, x: number, y: number, color: number, back: number) {
-    const chars = [...text.toUpperCase()];
-    const put = (px: number, py: number, c: number) => {
-        if (px >= 0 && py >= 0 && px < width && py < height) pixels[py * width + px] = c;
-    };
-    for (let j = -1; j <= 5; j++) for (let i = -1; i < chars.length * 4; i++) put(x + i, y + j, back);
-    chars.forEach((ch, k) => {
-        const glyph = GLYPHS[ch] ?? ['###', '#.#', '#.#', '#.#', '###'];
-        glyph.forEach((row, gy) => [...row].forEach((c, gx) => c === '#' && put(x + k * 4 + gx, y + gy, color)));
-    });
-}
 
 export type TileRender =
     | {

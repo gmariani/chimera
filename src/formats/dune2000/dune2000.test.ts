@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { Companion } from '../../core/types';
-import { dune2000Font, dune2000Graphics, palette6, samples } from '../../testing/samples';
+import { d2kLayout, d2kStringTable, dune2000Font, dune2000FontMap, dune2000Graphics, dune2000Map, dune2000Mission, dune2000WordFilter, palette6, samples } from '../../testing/samples';
+import { expandPalette } from '../westwood/vga';
 import { detect } from '../index';
 import jasc from '../jasc-pal';
 import font from './font';
+import fontMap from './font-map';
 import graphics from './graphics';
+import map from './map';
+import screen from './screen';
+import uib from './uib';
+import uil from './uil';
+import wordFilter from './word-filter';
 
 const latin1 = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
@@ -118,6 +125,216 @@ describe('Dune 2000 graphics', () => {
         // UIBB.R8 is a bare 640 × 400 picture: named .r8, but not this format, and not taken for it.
         const bare = Uint8Array.from({ length: 640 * 400 }, (_, i) => (i * 7) & 0xff);
         expect(detect(bare, 'UIBB.R8').id).not.toBe('r8');
+    });
+});
+
+describe('Dune 2000 graphics placed on the screen, and the screen’s backdrop', () => {
+    const placedSample = () => samples().find((x) => x.name === 'graphics-dune2000-placed.r8')!.data;
+    const at = (rgba: Uint8Array, x: number, y: number) => [...rgba.subarray((y * 640 + x) * 4, (y * 640 + x) * 4 + 4)];
+
+    it('reads the positions between frames, and draws the first frame after each there, over the backdrop', () => {
+        const data = placedSample();
+        expect(detect(data, 'UI_ENG.R8').id).toBe('r8');
+        const pal = palette6();
+        const color = (i: number) => [...expandPalette(pal).subarray(i * 3, i * 3 + 3), 255];
+        // The backdrop all color 5.
+        const companions: Record<string, Uint8Array> = { 'UIBB.R8': new Uint8Array(640 * 400).fill(5), 'PALETTE.BIN': pal };
+        const find = (name: string): Companion[] => (companions[name] ? [{ data: companions[name], source: 'DATA' }] : []);
+        const r = graphics.parse(data, { name: 'UI_ENG.R8', names: [], find });
+        expect(r.warnings).toEqual([]);
+        expect(r.summary).toContainEqual(['Placed', '2 positions on the screen, drawn over its backdrop']);
+        expect(r.fields[0]).toMatchObject({ name: 'Position', offset: 0, length: 8, value: '600, 380' });
+        // The 8 zeros before the last frame are its position, (0, 0), not padding.
+        expect(r.fields.filter((f) => f.name === 'Position').map((f) => f.value)).toEqual(['600, 380', '0, 0']);
+        expect(r.fields.some((f) => f.name === 'Zeros')).toBe(false);
+        if (r.preview?.kind !== 'stack') throw new Error('no screen');
+        const shown = r.preview.items[0].preview;
+        if (shown.kind !== 'picture') throw new Error('no picture');
+        // Frame 0 at (600, 380), its first pixel index 32; the second frame (no position of its own) isn't drawn;
+        // the last at (0, 0); the backdrop everywhere else.
+        expect([at(shown.rgba, 600, 380), at(shown.rgba, 1, 1), at(shown.rgba, 300, 200)]).toEqual([color(32), color(43), color(5)]);
+    });
+
+    it('takes 8 zeros as padding in a file with no positions', () => {
+        const r = graphics.parse(
+            dune2000Graphics([
+                { width: 1, height: 1, pixels: [2] },
+                { width: 1, height: 1, pixels: [3], zeros: 8 },
+            ]),
+            { name: 'x.r8', names: [] }
+        );
+        expect(r.fields.map((f) => f.name)).toEqual(['Frame 0', 'Zeros', 'Frame 1']);
+    });
+
+    it('reads the backdrop, 640 × 400 at 8 or 16 bits, and refuses any other length', () => {
+        const eight = Uint8Array.from({ length: 640 * 400 }, (_, i) => (i % 7) + 2);
+        expect(detect(eight, 'UIBB.R8').id).toBe('r8-screen');
+        const find = (name: string): Companion[] => (name === 'PALETTE.BIN' ? [{ data: palette6(), source: 'DATA\\BIN' }] : []);
+        const r = screen.parse(eight, { name: 'UIBB.R8', names: [], find });
+        expect(r.preview).toMatchObject({ kind: 'images', frames: [{ width: 640, height: 400 }] });
+        expect(r.links).toEqual([{ name: 'PALETTE.BIN', role: 'The game’s palette', source: 'DATA\\BIN' }]);
+        // 16-bit, all red.
+        const sixteen = new Uint8Array(640 * 400 * 2);
+        for (let i = 0; i < sixteen.length; i += 2) sixteen.set([0x00, 0x7c], i);
+        const red = screen.parse(sixteen, { name: 'UIBB.R16', names: [] });
+        expect(red.preview?.kind === 'picture' && [...red.preview.rgba.subarray(0, 4)]).toEqual([255, 0, 0, 255]);
+        expect(() => screen.parse(new Uint8Array(1000), { name: 'x.r8', names: [] })).toThrow(/^This isn’t Dune 2000 graphics or its screen backdrop: it’s 1,000 bytes/);
+    });
+});
+
+describe('Dune 2000 character map and word filter', () => {
+    it('reads FONT.BIN: which font code each character is drawn with', () => {
+        const data = dune2000FontMap();
+        expect(detect(data, 'FONT.BIN').id).toBe('font-map-d2k');
+        const r = fontMap.parse(data, { name: 'FONT.BIN', names: [] });
+        expect(r.warnings).toEqual([]);
+        expect(r.summary).toEqual([
+            ['Characters', '97 drawn, 159 as the space'],
+            ['Moved', '2 drawn with a font code other than their own'],
+        ]);
+        expect(r.fields[0xe9]).toMatchObject({ name: '0xE9 “é”', offset: 0xe9, value: 'font code 0x80' });
+        expect(r.fields[0x41]).toMatchObject({ name: '0x41 “A”', value: '0x41, its own' });
+        // Read directly, a code below the space is called out; such a file isn't taken for one by its contents.
+        const low = dune2000FontMap();
+        low[0xe9] = 5;
+        expect(detect(low, 'FONT.BIN').id).not.toBe('font-map-d2k');
+        expect(fontMap.parse(low, { name: 'FONT.BIN', names: [] }).warnings).toEqual([
+            '1 character is given a code below the space (0x20), where the font has nothing: the font’s first character is 0x21.',
+        ]);
+        expect(detect(new Uint8Array(256).fill(0x61), 'FONT.BIN').id).not.toBe('font-map-d2k');
+    });
+
+    it('reads NL.CFG shifted back, and doesn’t take plain text for it', () => {
+        const data = dune2000WordFilter();
+        expect(detect(data, 'NL.CFG').id).toBe('word-filter-d2k');
+        const r = wordFilter.parse(data, { name: 'NL.CFG', names: [] });
+        expect(r.preview).toEqual({ kind: 'text', text: 'spice\nsandworm\nthumper\nw@rm sign' });
+        expect(r.summary).toContainEqual(['Entries', '4']);
+        expect(r.fields[0]).toMatchObject({ name: 'Line 1', offset: 0, length: 7, value: 'spice' });
+        const plain = latin1('spice\r\nsandworm\r\nthumper\r\n');
+        expect(detect(plain, 'NL.CFG').id).toBe('text');
+        expect(() => wordFilter.parse(plain, { name: 'NL.CFG', names: [] })).toThrow(/^This isn’t Dune 2000’s word filter/);
+    });
+});
+
+describe('Dune 2000 maps', () => {
+    const cell = (r: ReturnType<typeof map.parse>, x: number, y: number) => r.fields.find((f) => f.name === `Row ${y}`)!.children![x].value;
+
+    it('reads each cell’s tile and what its special number places, by the shipped game’s table', () => {
+        const data = dune2000Map();
+        expect(detect(data, 'x.map').id).toBe('map-d2k');
+        const r = map.parse(data, { name: 'x.map', names: [], find: () => [] });
+        expect(r.warnings).toEqual([]);
+        expect(r.summary).toEqual([
+            ['Size', '4 × 3 cells'],
+            ['Tile set', 'BLOXBGBS, as maps without a mission use (_x.MIS isn’t among the files in use)'],
+            ['Spice', '1 cell thin, 1 thick'],
+            ['Players start', 'at 1 place'],
+            ['Placed', '1 building, 2 units (as the shipped TILEDATA.BIN has them)'],
+        ]);
+        expect([cell(r, 0, 0), cell(r, 2, 0), cell(r, 0, 1), cell(r, 1, 1), cell(r, 2, 1), cell(r, 3, 1), cell(r, 0, 2)]).toEqual([
+            'tile 0, thin spice',
+            'tile 2, where a player starts',
+            'tile 4, Atreides Construction Yard',
+            'tile 5, Harkonnen Harvester',
+            'tile 6, Sandworm',
+            'tile 7, special 335: places nothing',
+            'tile 8',
+        ]);
+    });
+
+    it('takes what each number places from TILEDATA.BIN when it’s in use', () => {
+        // Only 335 placing anything: an Ordos (side 2) Starport (building 16).
+        const tileData = new Uint8Array(4000).fill(0xff);
+        tileData.set([16, 0, 2, 0x80], 335 * 4);
+        const find = (name: string): Companion[] => (name === 'TILEDATA.BIN' ? [{ data: tileData, source: 'DATA\\BIN' }] : []);
+        const r = map.parse(dune2000Map(), { name: 'x.map', names: [], find });
+        expect([cell(r, 0, 1), cell(r, 3, 1)]).toEqual(['tile 4, special 8: places nothing', 'tile 7, Ordos Starport']);
+        expect(r.links).toContainEqual({ name: 'TILEDATA.BIN', role: 'What each special number places', source: 'DATA\\BIN' });
+    });
+
+    it('draws each cell with the tile set its mission names, and what’s placed over it', () => {
+        // Tile i filled with color i + 2.
+        const tiles = dune2000Graphics(Array.from({ length: 800 }, (_, i) => ({ width: 32, height: 32, pixels: new Array(1024).fill((i % 200) + 2) })));
+        const companions: Record<string, Uint8Array> = { '_X.MIS': dune2000Mission('BloxIce'), 'BLOXICE.R8': tiles, 'PALETTE.BIN': palette6() };
+        const find = (name: string): Companion[] => (companions[name.toUpperCase()] ? [{ data: companions[name.toUpperCase()], source: 'DATA' }] : []);
+        const r = map.parse(dune2000Map(), { name: 'x.map', names: [], find });
+        expect(r.summary).toContainEqual(['Tile set', 'BLOXICE, as its mission names']);
+        expect(r.wanted).toBeUndefined();
+        if (r.preview?.kind !== 'images' || !r.preview.toggle) throw new Error('no map');
+        expect(r.preview.frames[0]).toMatchObject({ width: 128, height: 96 });
+        // Without what's placed: each cell its tile, cell (1, 2) tile 9.
+        const plain = r.preview.toggle.off()[0];
+        expect([plain.pixels[0], plain.pixels[32], plain.pixels[64 * 128 + 32]]).toEqual([2, 3, 11]);
+        expect(r.preview.toggle.legend!.map((l) => l.label)).toEqual([
+            'Thin spice (1 cell)',
+            'Thick spice (1 cell)',
+            'Where players start, numbered in the map’s order (1)',
+            'Spice blooms (1)',
+            'Atreides: Construction Yard',
+            'Harkonnen: Harvester',
+            'Sandworms (1)',
+            'Special numbers that place nothing: 335 (1)',
+        ]);
+    });
+
+    it('says when a cell’s tile is past the tile set’s; refuses what isn’t a map', () => {
+        const past = dune2000Map({ width: 1, height: 1, cells: [[900, 0]] });
+        expect(map.parse(past, { name: 'x.map', names: [] }).warnings).toEqual(['1 cell uses a tile past the 800 in a tile set.']);
+        expect(() => map.parse(dune2000Map().slice(0, -1), { name: 'x.map', names: [] })).toThrow(/^This isn’t a Dune 2000 map: it says it’s 4 × 3 cells, which would take 52 bytes, but it has 51\./);
+        // A tile number no tile set could have: not taken for a map by its contents.
+        expect(detect(dune2000Map({ width: 1, height: 1, cells: [[1000, 0]] }), 'x.map').id).not.toBe('map-d2k');
+    });
+});
+
+describe('Dune 2000 string tables and screen layouts', () => {
+    it('reads each key and its text, listing keys used more than once', () => {
+        const data = d2kStringTable();
+        expect(detect(data, 'TEXT.UIB').id).toBe('uib');
+        const r = uib.parse(data, { name: 'TEXT.UIB', names: [] });
+        expect(r.warnings).toEqual([]);
+        expect(r.summary).toEqual([
+            ['Texts', '5, 1 of them empty'],
+            ['Language', 'ENG'],
+            ['Keys used more than once', '“CreditEntry” 2 times'],
+        ]);
+        expect(r.fields[2]).toMatchObject({ name: 'map_2PLAY1', value: 'Chimera Basin (SM 2 player)' });
+        expect(r.preview).toMatchObject({ kind: 'table', groups: ['Other'] });
+    });
+
+    it('shows a layout a control at a time, with what each text key says in TEXT.UIB', () => {
+        const data = d2kLayout();
+        expect(detect(data, 'abort.uil').id).toBe('uil');
+        const find = (name: string): Companion[] => (name === 'TEXT.UIB' ? [{ data: d2kStringTable(), source: 'UI_DATA' }] : []);
+        const r = uil.parse(data, { name: 'abort.uil', names: [], find });
+        expect(r.warnings).toEqual([]);
+        expect(r.summary).toEqual([
+            ['Lines', '13'],
+            ['Controls', '2: 1 group box, 1 text box'],
+            ['Texts', '1 line names a text in TEXT.UIB'],
+        ]);
+        expect(r.preview?.kind === 'text' && r.preview.text.split('\n').slice(6, 9)).toEqual(['END_GROUPBOX', '', '240, 200']);
+        expect(r.preview?.kind === 'text' && r.preview.text).toContain('ReturnToMainMenu    → “Returning to game menu”');
+        expect(r.links).toEqual([{ name: 'TEXT.UIB', role: 'The texts its keys name', source: 'UI_DATA' }]);
+        expect(uil.parse(data, { name: 'abort.uil', names: [], find: () => [] }).wanted).toMatch(/^Open TEXT\.UIB/);
+    });
+
+    it('says when lines aren’t as the game writes them, or a control isn’t closed; refuses what doesn’t fit', () => {
+        const open = uil.parse(d2kLayout(['BUTTON ok', '10, 10']), { name: 'x.uil', names: [] });
+        expect(open.warnings).toEqual(['Its last 2 lines aren’t part of a control: no END_ line closes them.']);
+        // A string with no NUL at its end: still read, but not taken for a layout by its contents.
+        const bare = Uint8Array.from([1, 0, 0, 0, 2, 0, 0x4f, 0x4b]);
+        expect(detect(bare, 'x.uil').id).not.toBe('uil');
+        expect(uil.parse(bare, { name: 'x.uil', names: [] }).warnings).toEqual([
+            '1 of its lines isn’t as the game writes them (ending in a NUL, with no control characters): what’s after a NUL is never read.',
+            'Its last line isn’t part of a control: no END_ line closes it.',
+        ]);
+        // One byte short, or one over: the strings don't end where the file does.
+        const table = d2kStringTable();
+        expect(() => uib.parse(table.slice(0, -1), { name: 'x.uib', names: [] })).toThrow(/^This isn’t a Dune 2000 string table/);
+        expect(() => uil.parse(new Uint8Array([...d2kLayout(), 0]), { name: 'x.uil', names: [] })).toThrow(/^This isn’t a Dune 2000 screen layout/);
+        // COLOURS.UIB is laid out otherwise: its name doesn't make it a string table.
+        expect(detect(Uint8Array.from([3, 0, 0, 0, 0x0c, 0, 0x54, 0x72]), 'COLOURS.UIB').id).not.toBe('uib');
     });
 });
 

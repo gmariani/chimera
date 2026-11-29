@@ -249,9 +249,12 @@ const parser: FormatParser = {
         }
 
         // Alpha: TGA 2.0's attributes type says whether it means anything. Without one, the descriptor's alpha bits do;
-        // but writers often leave those 0 for 32-bit pictures with real alpha (the Remastered Collection's do), so then a
-        // 32-bit picture's alpha is taken as alpha unless it's all 0, which only means none was written.
-        const hasAlpha = attributes >= 0 ? attributes === 3 || attributes === 4 : alphaBits > 0 || (bits === 32 && rgba.some((v, i) => (i & 3) === 3 && v !== 0));
+        // but writers often leave those 0 for 32-bit pictures with real alpha (the Remastered Collection's do), and set
+        // them for pictures with none (Dune 2000's 16-bit TGAs say 1 alpha bit, and it's 0 in every pixel). So without
+        // an attributes type, alpha is taken as alpha unless it's 0 everywhere, which only means none was written: a
+        // picture no one can see is never what's meant.
+        const anyAlpha = () => rgba.some((v, i) => (i & 3) === 3 && v !== 0);
+        const hasAlpha = attributes >= 0 ? attributes === 3 || attributes === 4 : (alphaBits > 0 || bits === 32) && anyAlpha();
         if (!hasAlpha) for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
         if (bits === 32 && alphaBits !== 8 && alphaBits !== 0) warnings.push(`It’s 32-bit, but its descriptor says ${alphaBits} bits of each pixel are alpha, not 8.`);
 
