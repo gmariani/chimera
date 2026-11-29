@@ -15,6 +15,11 @@ export interface OpenFile {
     as?: string;
     /** The format the file it came from says it is, tried first. */
     hint?: string;
+    /**
+     * The files beside it in the archive it came from, for a format that uses other files (a sprite frame's placement
+     * and its picture): looked in first, before the files in use.
+     */
+    beside?: { name: string; data: Uint8Array }[];
 }
 
 export type ParseState =
@@ -96,7 +101,7 @@ export function useParsed(file: OpenFile, names: readonly string[], { version, n
         // Each read is dropped only by its own cleanup (the file or what it's read with changing, or the page going).
         let canceled = false;
         setState((s) => (s.status === 'ready' && read.file === file ? s : { status: 'loading', since: Date.now() }));
-        engine.inspect(file.data, { name: file.knownName, shownName: file.name, as: file.as, hint: file.hint, near }).then(
+        engine.inspect(file.data, { name: file.knownName, shownName: file.name, as: file.as, hint: file.hint, near, beside: file.beside }).then(
             (inspection) => {
                 if (canceled) return;
                 kept.set(file, { names, near, generation, version: watched, inspection });
@@ -142,6 +147,8 @@ export function typeEntries(entries: Entry[], formats?: string[]): TypedEntry[] 
     });
 }
 
-export function openEntry({ entry, format, fileName }: TypedEntry): OpenFile {
-    return { name: fileName, knownName: entry.name, data: entry.data, ...(format !== RAW ? { hint: format.id } : {}) };
+/** An entry to open; with the archive's other entries, those beside it, when its format uses other files. */
+export function openEntry({ entry, format, fileName }: TypedEntry, all?: TypedEntry[]): OpenFile {
+    const beside = format.companions && all ? all.filter((t) => t.entry !== entry && t.entry.name).map((t) => ({ name: t.entry.name!, data: t.entry.data })) : undefined;
+    return { name: fileName, knownName: entry.name, data: entry.data, ...(format !== RAW ? { hint: format.id } : {}), ...(beside?.length ? { beside } : {}) };
 }

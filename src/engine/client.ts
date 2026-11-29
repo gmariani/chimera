@@ -276,11 +276,14 @@ export class Engine {
         return this.request<'remove'>(`Removing ${id}`, () => ({ op: 'remove', id }));
     }
 
-    async inspect(data: Uint8Array, { name, shownName, as, hint, near }: { name: string | null; shownName: string; as?: string; hint?: string; near?: string }): Promise<UiInspection> {
+    async inspect(
+        data: Uint8Array,
+        { name, shownName, as, hint, near, beside }: { name: string | null; shownName: string; as?: string; hint?: string; near?: string; beside?: { name: string; data: Uint8Array }[] }
+    ): Promise<UiInspection> {
         const generation = this.generation;
         const wire = await this.request<'inspect'>(
             `Reading ${shownName}${as ? ` as ${formatOf(as).name}` : ''}`,
-            () => ({ op: 'inspect', data: this.ref(data), name, shownName, as, hint, near }),
+            () => ({ op: 'inspect', data: this.ref(data), name, shownName, as, hint, near, beside: beside?.map((b) => ({ name: b.name, data: this.ref(b.data) })) }),
             this.poisonKey(data, as)
         );
         return this.fromWire(wire, data, generation);

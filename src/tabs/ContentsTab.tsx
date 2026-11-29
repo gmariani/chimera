@@ -168,20 +168,20 @@ export function ContentsTab({
                     </thead>
                     <tbody>
                         {rows.slice(0, shown).map((t) => (
-                            <tr key={t.index} className='contents-row' onDoubleClick={() => onOpen(openEntry(t))}>
+                            <tr key={t.index} className='contents-row' onDoubleClick={() => onOpen(openEntry(t, typed))}>
                                 <td className='text-end text-body-secondary'>{t.index + 1}</td>
                                 {thumbnails && (
                                     <td className='entry-thumbnail-cell'>
                                         {hasSound(t) && <PlayButton entry={t} />}
                                         {hasThumbnail(t) && (
-                                            <button type='button' className='btn btn-link p-0' onClick={() => onOpen(openEntry(t))} aria-label={`Open ${t.fileName}`} tabIndex={-1}>
+                                            <button type='button' className='btn btn-link p-0' onClick={() => onOpen(openEntry(t, typed))} aria-label={`Open ${t.fileName}`} tabIndex={-1}>
                                                 <EntryThumbnail entry={t} />
                                             </button>
                                         )}
                                     </td>
                                 )}
                                 <td>
-                                    <button type='button' className='btn btn-link p-0 text-reset text-decoration-none entry-name' onClick={() => onOpen(openEntry(t))}>
+                                    <button type='button' className='btn btn-link p-0 text-reset text-decoration-none entry-name' onClick={() => onOpen(openEntry(t, typed))}>
                                         {t.entry.name ?? (
                                             <Tip label="The real name isn't known; this is the file's ID and the type it looks like.">
                                                 <span className='entry-unnamed'>{t.fileName}</span>
@@ -199,7 +199,7 @@ export function ContentsTab({
                                 ))}
                                 <td className='text-end text-nowrap'>
                                     <Tip label='Open'>
-                                        <button type='button' className='btn btn-sm btn-icon' onClick={() => onOpen(openEntry(t))} aria-label={`Open ${t.fileName}`}>
+                                        <button type='button' className='btn btn-sm btn-icon' onClick={() => onOpen(openEntry(t, typed))} aria-label={`Open ${t.fileName}`}>
                                             <i className='bi bi-box-arrow-in-right' />
                                         </button>
                                     </Tip>

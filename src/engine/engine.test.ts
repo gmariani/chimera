@@ -120,3 +120,20 @@ describe('the parsing engine', () => {
         await expect(read).rejects.toThrow(/Stopped by you/);
     });
 });
+
+describe('the files beside a file', () => {
+    it('are looked in first for the files it uses: a frame’s placement finds the picture beside it in its ZIP', async () => {
+        const { spriteZip } = await import('../testing/samples');
+        const engine = new Engine(local());
+        const sprite = spriteZip();
+        const zipped = await engine.inspect(sprite, { name: 'sprite.zip', shownName: 'sprite.zip' });
+        const entries = zipped.parsed.entries!;
+        const meta = entries.find((e) => e.name === 'disc-0001.meta')!;
+        const beside = entries.filter((e) => e !== meta).map((e) => ({ name: e.name!, data: e.data }));
+        const alone = await engine.inspect(meta.data, { name: meta.name, shownName: meta.label });
+        expect(alone.parsed.preview).toBeUndefined();
+        const placed = await engine.inspect(meta.data, { name: meta.name, shownName: meta.label, beside });
+        expect(placed.parsed.preview).toMatchObject({ kind: 'picture', width: 32, height: 24 });
+        expect(placed.parsed.links).toEqual([{ name: 'disc-0001.tga', role: 'Frame picture', source: 'beside it, in the archive it came from' }]);
+    });
+});

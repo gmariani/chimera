@@ -43,6 +43,12 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `cabinet-signed.cab` | Microsoft cabinet, signed: the same files, an Authenticode signature after it that its header points to | 1,330 bytes |
 | `certificate-v1.cer` | X.509 certificate, version 1: no version written, no extensions, as the first roots were | 357 bytes |
 | `certificates.spc` | A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one | 772 bytes |
+| `sprite.zip` | A sprite as the C&C Remastered Collection keeps one: three cropped TGA frames of a growing disc, each with a .meta placing it in the 32 × 24 frame | 2,817 bytes |
+| `texture-dxt1.dds` | DDS texture, DXT1 (BC1): the test card at 64 × 64, with every mipmap level down to 1 × 1 | 2,872 bytes |
+| `texture-dxt5.dds` | DDS texture, DXT5 (BC3): the test card fading in from left to right, with its mipmaps | 5,616 bytes |
+| `texture-bgra.dds` | DDS texture, uncompressed 32-bit BGRA by its masks: the test card fading out downward, with its mipmaps | 21,972 bytes |
+| `picture.tga` | TGA picture: the test card, 24-bit, uncompressed, rows from the bottom, an image ID | 9,241 bytes |
+| `picture-rle.tga` | TGA 2.0 picture: the test card with a checkered alpha, 32-bit, run-length encoded, rows from the top, with an extension area, a postage stamp and the footer | 13,652 bytes |
 | `font.cff` | CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A | 134 bytes |
 | `document.pdf` | PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table | 2,492 bytes |
 | `document-objstm.pdf` | PDF 1.5: the same two pages, most objects packed in an object stream, found through a cross-reference stream with a PNG predictor | 1,344 bytes |

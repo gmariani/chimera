@@ -1,3 +1,4 @@
+import { signature } from '../identify';
 /** Each command, by its number (the byte less 0x80): what it does and how many values follow (ScummVM's _parserOpcodeTable). */
 export const COMMANDS: [string, number][] = [
     ['Set the repeat count', 1],
@@ -153,6 +154,9 @@ export const ADL_REACH = 0x10000;
  */
 export function sniffAdl(data: Uint8Array): boolean {
     if (data.length > 2500 + ADL_REACH) return false;
+    // An ADL has no signature of its own, and its tables take much of what's mostly zeros: a file that starts with
+    // another format's signature (the C&C Remastered Collection's DDS textures) is that, not music.
+    if (signature(data)) return false;
     const layout = adlLayout(data);
     if (typeof layout === 'string') return false;
     const inData = (at: number | null, size: number) => at === null || (at >= layout.dataStart && at + size <= data.length);

@@ -93,7 +93,11 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
                 return { learned: library.learned } as Results[R['op']];
             case 'inspect': {
                 const data = resolve(r.data);
-                const found = await inspect(data, { name: r.name, names: library.names, find: (name) => library.find(name, r.near) }, { as: r.as, hint: r.hint, shownName: r.shownName });
+                // The files beside it in its archive first (by name, without case), then the files in use.
+                const beside = (r.beside ?? []).map((b) => ({ name: b.name.replace(/^.*[\\/]/, '').toLowerCase(), data: b.data }));
+                const besideSource = 'beside it, in the archive it came from';
+                const find = (name: string) => [...beside.filter((b) => b.name === name.toLowerCase()).map((b) => ({ data: resolve(b.data), source: besideSource })), ...library.find(name, r.near)];
+                const found = await inspect(data, { name: r.name, names: library.names, find }, { as: r.as, hint: r.hint, shownName: r.shownName });
                 const { entries, preview, ...parsed } = found.parsed;
                 const result: WireInspection = {
                     ...parsed,

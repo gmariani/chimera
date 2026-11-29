@@ -195,6 +195,25 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'other methods (BZIP2, LZMA) and encryption',
         against: 'Python’s zipfile, and the installers’ ZIPs',
     },
+    'sprite-meta': {
+        depth: 'thorough',
+        checked: 'real files',
+        reads: 'the whole frame’s size and the crop box, checked against each other and the TGA beside it; the frame drawn in its place; a ZIP of frames played as its animation',
+        against: 'the Remastered Collection’s 29,157 .meta files and 416 sprite ZIPs',
+    },
+    dds: {
+        depth: 'solid',
+        checked: 'reference',
+        reads: 'every header field, the DX10 header and every DXGI format by name, each surface laid out (mipmaps, cube faces, arrays, volumes); BC1 to BC5 and uncompressed pixels by their masks or DXGI format drawn',
+        missing: 'BC6H, BC7 and floating-point formats are named and laid out, not drawn',
+        against: 'ImageMagick, pixel for pixel (within 1 on block-compressed blends), and the 51,681 textures of the Remastered Collection',
+    },
+    tga: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every image type (color-mapped, true color, gray; plain and run-length encoded), 8- to 32-bit pixels and color maps, both corners, TGA 2.0’s footer, extension area, postage stamp, developer directory, color correction and scan line tables',
+        against: 'ImageMagick, pixel for pixel, and the 29,990 TGAs of the Remastered Collection',
+    },
     cff: {
         depth: 'solid',
         checked: 'reference',

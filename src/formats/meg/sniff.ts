@@ -35,3 +35,26 @@ export function sniffMeg(data: Uint8Array): boolean {
     if (names === 0 || names !== files || names > 1_000_000 || length === 0 || length > 260 || 10 + length > data.length) return false;
     return data.subarray(10, 10 + length).every((b) => b >= 0x20 && b < 0x7f);
 }
+
+/** Where a sprite frame goes: the whole frame's size, and the box the cropped picture fills (left, top, right, bottom). */
+export interface SpriteMeta {
+    size: [number, number];
+    crop: [number, number, number, number];
+}
+
+/**
+ * The C&C Remastered Collection's .meta files: one line of JSON beside each frame (a TGA) in its sprites' ZIPs, as
+ * {"size":[w,h],"crop":[x0,y0,x1,y1]}. Read strictly, as exactly that shape (it's JSON, but JSON.parse would take far
+ * more than these files ever hold): null for anything else.
+ */
+export function readSpriteMeta(data: Uint8Array): SpriteMeta | null {
+    if (data.length > 256) return null;
+    const m = /^\s*\{\s*"size"\s*:\s*\[\s*(\d{1,6})\s*,\s*(\d{1,6})\s*\]\s*,\s*"crop"\s*:\s*\[\s*(\d{1,6})\s*,\s*(\d{1,6})\s*,\s*(\d{1,6})\s*,\s*(\d{1,6})\s*\]\s*\}\s*$/.exec(
+        String.fromCharCode(...data)
+    );
+    if (!m) return null;
+    const v = m.slice(1).map(Number);
+    return { size: [v[0], v[1]], crop: [v[2], v[3], v[4], v[5]] };
+}
+
+export const sniffSpriteMeta = (data: Uint8Array): boolean => readSpriteMeta(data) !== null;

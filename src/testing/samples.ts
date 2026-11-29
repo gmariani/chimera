@@ -13,6 +13,7 @@ import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
 import { dune2Compress, lcwLiterals, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
 import { md5 } from '../core/md5.ts';
+import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
 export interface Sample {
@@ -2738,6 +2739,137 @@ export function cffFont(): Uint8Array {
     return bytes(header, names, top, strings, globals, charset, glyphs, privateDict);
 }
 
+/** The test card in RGBA (its 16 EGA colors), with alpha from `alpha` (opaque without it). */
+function testCardRgba(width: number, height: number, alpha?: (x: number, y: number) => number): Uint8Array {
+    const card = testCard(width, height);
+    const pal = palette6();
+    const out = new Uint8Array(width * height * 4);
+    for (let i = 0; i < card.length; i++) {
+        const c = card[i] * 3;
+        out.set([(pal[c] << 2) | (pal[c] >> 4), (pal[c + 1] << 2) | (pal[c + 1] >> 4), (pal[c + 2] << 2) | (pal[c + 2] >> 4), alpha ? alpha(i % width, Math.floor(i / width)) : 255], i * 4);
+    }
+    return out;
+}
+
+/** A DDS of the test card, every mipmap level from 64 × 64 down to 1 × 1, each made from the one before. */
+function ddsSample(fourCC?: 'DXT1' | 'DXT5'): Uint8Array {
+    let level = { rgba: testCardRgba(64, 64, fourCC === 'DXT5' ? (x) => x * 4 + 3 : fourCC ? undefined : (_x, y) => 255 - y * 4), width: 64, height: 64 };
+    const parts: Uint8Array[] = [];
+    for (let m = 0; m < 7; m++) {
+        if (!fourCC) {
+            // BGRA, as the masks say.
+            const bgra = level.rgba.slice();
+            for (let i = 0; i < bgra.length; i += 4) [bgra[i], bgra[i + 2]] = [bgra[i + 2], bgra[i]];
+            parts.push(bgra);
+        } else parts.push(encodeBlocks(fourCC === 'DXT1' ? 'BC1' : 'BC3', level.rgba, level.width, level.height));
+        level = halve(level.rgba, level.width, level.height);
+    }
+    return dds({ width: 64, height: 64, fourCC, mips: 7, surfaces: bytes(...parts) });
+}
+
+/** TGA run-length packets for `pixels` (each `size` bytes): runs of repeats, and stretches as they are, within each row. */
+function tgaRle(pixels: Uint8Array, size: number, width: number): number[] {
+    const out: number[] = [];
+    const count = pixels.length / size;
+    const same = (a: number, b: number) => pixels.subarray(a * size, a * size + size).every((v, k) => v === pixels[b * size + k]);
+    for (let i = 0; i < count;) {
+        const rowEnd = (Math.floor(i / width) + 1) * width;
+        let run = 1;
+        while (i + run < rowEnd && run < 128 && same(i, i + run)) run++;
+        if (run > 1) {
+            out.push(0x80 | (run - 1), ...pixels.subarray(i * size, i * size + size));
+            i += run;
+            continue;
+        }
+        let raw = 1;
+        while (i + raw < rowEnd && raw < 128 && !(i + raw + 1 < rowEnd && same(i + raw, i + raw + 1))) raw++;
+        out.push(raw - 1, ...pixels.subarray(i * size, (i + raw) * size));
+        i += raw;
+    }
+    return out;
+}
+
+/**
+ * TGA pictures of the test card: 24-bit, uncompressed, rows from the bottom as most programs write them; or 32-bit,
+ * run-length encoded, rows from the top, with TGA 2.0's extension area (author, software, date, a postage stamp, and
+ * that its alpha is alpha) and footer.
+ */
+function tgaSample(kind: 'plain' | 'rle'): Uint8Array {
+    const [width, height] = [64, 48];
+    const rgba = testCardRgba(width, height, kind === 'rle' ? (x, y) => ((x + y) & 1 ? 255 : 128) : undefined);
+    const size = kind === 'rle' ? 4 : 3;
+    const rows = (source: Uint8Array, w: number, h: number, topDown: boolean) => {
+        const out = new Uint8Array(w * h * size);
+        for (let y = 0; y < h; y++)
+            for (let x = 0; x < w; x++) {
+                const from = (y * w + x) * 4;
+                const to = ((topDown ? y : h - 1 - y) * w + x) * size;
+                out.set([source[from + 2], source[from + 1], source[from], ...(size === 4 ? [source[from + 3]] : [])], to);
+            }
+        return out;
+    };
+    const id = text('Chimera');
+    const header = [id.length, 0, kind === 'rle' ? 10 : 2, 0, 0, 0, 0, 0, ...u16(0), ...u16(0), ...u16(width), ...u16(height), size * 8, kind === 'rle' ? 0x28 : 0];
+    const pixels = rows(rgba, width, height, kind === 'rle');
+    const body = [...header, ...id, ...(kind === 'rle' ? tgaRle(pixels, size, width) : Array.from(pixels))];
+    if (kind === 'plain') return Uint8Array.from(body);
+    // The postage stamp: the picture at a quarter of the size, uncompressed, rows as the picture's.
+    let small = { rgba, width, height };
+    small = halve(small.rgba, small.width, small.height);
+    small = halve(small.rgba, small.width, small.height);
+    const stampAt = body.length;
+    const stamp = [small.width, small.height, ...rows(small.rgba, small.width, small.height, true)];
+    const extensionAt = stampAt + stamp.length;
+    const field = (s: string, length: number) => [...text(s), ...new Array(length - s.length).fill(0)];
+    const extension = [
+        ...u16(495),
+        ...field('Chimera', 41),
+        ...field('A test card, compressed.', 81),
+        ...new Array(81 * 3).fill(0),
+        ...[11, 28, 2026, 12, 0, 0].flatMap(u16),
+        ...field('', 41),
+        ...[0, 0, 0].flatMap(u16),
+        ...field('Chimera sample generator', 41),
+        ...u16(100),
+        0x20,
+        ...u32(0),
+        ...u16(1),
+        ...u16(1),
+        ...u16(22),
+        ...u16(10),
+        ...u32(0),
+        ...u32(stampAt),
+        ...u32(0),
+        3,
+    ];
+    return Uint8Array.from([...body, ...stamp, ...extension, ...u32(extensionAt), ...u32(0), ...text('TRUEVISION-XFILE.'), 0]);
+}
+
+/**
+ * A sprite as the C&C Remastered Collection keeps one: a ZIP of TGA frames (32-bit, rows from the bottom, no footer,
+ * as the game's are), each cropped to what's drawn, and beside each a .meta saying where the crop goes in the whole
+ * 32 × 24 frame. Three frames of a disc growing from the middle.
+ */
+export function spriteZip(): Uint8Array {
+    const [width, height] = [32, 24];
+    const files: ZipFile[] = [];
+    for (let k = 0; k < 3; k++) {
+        const r = 3 + k * 3;
+        const [x0, y0, x1, y1] = [16 - r, 12 - r, 16 + r, 12 + r];
+        const [w, h] = [x1 - x0, y1 - y0];
+        const pixels: number[] = [];
+        for (let row = h - 1; row >= 0; row--)
+            for (let col = 0; col < w; col++) {
+                const inside = (col + x0 - 16 + 0.5) ** 2 + (row + y0 - 12 + 0.5) ** 2 < r * r;
+                pixels.push(...(inside ? [40, 120 + k * 40, 250, 255] : [0, 0, 0, 0]));
+            }
+        const name = `disc-${String(k).padStart(4, '0')}`;
+        files.push({ name: `${name}.tga`, data: Uint8Array.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u16(w), ...u16(h), 32, 0, ...pixels]) });
+        files.push({ name: `${name}.meta`, data: Uint8Array.from(text(JSON.stringify({ size: [width, height], crop: [x0, y0, x1, y1] }))) });
+    }
+    return zipArchive(files);
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -2830,6 +2962,22 @@ export function samples(): Sample[] {
             format: 'pkcs7',
             about: 'A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one',
             data: certificateBag(),
+        },
+        {
+            name: 'sprite.zip',
+            format: 'zip',
+            about: 'A sprite as the C&C Remastered Collection keeps one: three cropped TGA frames of a growing disc, each with a .meta placing it in the 32 × 24 frame',
+            data: spriteZip(),
+        },
+        { name: 'texture-dxt1.dds', format: 'dds', about: 'DDS texture, DXT1 (BC1): the test card at 64 × 64, with every mipmap level down to 1 × 1', data: ddsSample('DXT1') },
+        { name: 'texture-dxt5.dds', format: 'dds', about: 'DDS texture, DXT5 (BC3): the test card fading in from left to right, with its mipmaps', data: ddsSample('DXT5') },
+        { name: 'texture-bgra.dds', format: 'dds', about: 'DDS texture, uncompressed 32-bit BGRA by its masks: the test card fading out downward, with its mipmaps', data: ddsSample() },
+        { name: 'picture.tga', format: 'tga', about: 'TGA picture: the test card, 24-bit, uncompressed, rows from the bottom, an image ID', data: tgaSample('plain') },
+        {
+            name: 'picture-rle.tga',
+            format: 'tga',
+            about: 'TGA 2.0 picture: the test card with a checkered alpha, 32-bit, run-length encoded, rows from the top, with an extension area, a postage stamp and the footer',
+            data: tgaSample('rle'),
         },
         { name: 'font.cff', format: 'cff', about: 'CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A', data: cffFont() },
         {

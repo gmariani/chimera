@@ -3,9 +3,10 @@ import { crc32 } from '../core/crc32';
 import { explode } from '../core/explode';
 import { inflate } from '../core/inflate';
 import { Budget, MAX_BYTES, TooBig } from '../core/limits';
-import type { Entry, Field, FormatParser, TableRow } from '../core/types';
+import type { Entry, Field, FormatParser, Preview, TableRow } from '../core/types';
 import { dosText } from './westwood/dune2-text';
 import { sniffZip } from './zip-sniff';
+import { spriteSequence } from './meg/sprite-sequence';
 
 /**
  * ZIP archives (PKWARE, 1989): .zip files, and what's built on them: Java's .jar (Internet Explorer 3's classes.zip),
@@ -577,9 +578,25 @@ const parser: FormatParser = {
                 : items.some((x) => x.name === 'AndroidManifest.xml')
                   ? 'Android app (.apk)'
                   : '';
+        // A sprite's frames (the Remastered Collection's TGAs and their placements): played as the animation they are.
+        const sequence = spriteSequence(entries);
+        if (sequence) warnings.push(...sequence.warnings);
         const methods = [...new Set(items.map((x) => METHODS[x.method] ?? `method ${x.method}`))];
         const hosts = [...new Set(items.map((x) => HOSTS[x.host] ?? `system ${x.host}`))];
         const stem = (context.name ?? context.label ?? 'archive').replace(/^.*[\\/]/, '');
+        const files: Preview = {
+            kind: 'table',
+            columns: [
+                { key: 'name', label: 'Name' },
+                { key: 'size', label: 'Size', numeric: true },
+                { key: 'packed', label: 'Packed', numeric: true },
+                { key: 'method', label: 'Compression' },
+                { key: 'date', label: 'Date' },
+                { key: 'note', label: 'Note' },
+            ],
+            groups: ['Files'],
+            rows,
+        };
         return {
             title: 'ZIP archive',
             summary: [
@@ -592,21 +609,18 @@ const parser: FormatParser = {
                     : []),
                 ...(base > 0 ? [['Before it', `${bytesLabel(base)}: ${stem} is a self-extracting archive, or has something in front`] as [string, string]] : []),
                 ...(comment ? [['Comment', comment] as [string, string]] : []),
+                ...(sequence ? [sequence.summary] : []),
             ],
             fields: fillGaps(data, fields, 0, end, 'Not pointed to'),
-            preview: {
-                kind: 'table',
-                columns: [
-                    { key: 'name', label: 'Name' },
-                    { key: 'size', label: 'Size', numeric: true },
-                    { key: 'packed', label: 'Packed', numeric: true },
-                    { key: 'method', label: 'Compression' },
-                    { key: 'date', label: 'Date' },
-                    { key: 'note', label: 'Note' },
-                ],
-                groups: ['Files'],
-                rows,
-            },
+            preview: sequence
+                ? {
+                      kind: 'stack',
+                      items: [
+                          { title: 'Animation', preview: sequence.preview },
+                          { title: 'Files', preview: files },
+                      ],
+                  }
+                : files,
             entries,
             end: Math.max(end, directoryEnd),
             warnings,

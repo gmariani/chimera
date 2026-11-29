@@ -2,7 +2,7 @@ import type { FormatDescriptor, FormatParser } from '../core/types';
 import { sniffChunkFile } from './chunks/sniff';
 import { sniffGif } from './gif/sniff';
 import { sniffJpeg } from './jpeg/sniff';
-import { sniffLoc, sniffMeg } from './meg/sniff';
+import { sniffLoc, sniffMeg, sniffSpriteMeta } from './meg/sniff';
 import { sniffMix, sniffXccDatabase } from './mix/sniff';
 import { sniffOgg } from './ogg/sniff';
 import { sniffBmp } from './bmp-sniff';
@@ -14,6 +14,8 @@ import { sniffCfb } from './cfb/sniff';
 import { sniffRtPatch } from './rtpatch/sniff';
 import { sniffZip } from './zip-sniff';
 import { sniffPdf } from './pdf/sniff';
+import { sniffDds } from './dds-sniff';
+import { sniffTga } from './tga-sniff';
 import { sniffShg, sniffWinHelp } from './winhelp/sniff';
 import { sniffInstallShieldEngine, sniffInstallShieldPkg, sniffInstallShieldScript, sniffInstallShieldZ } from './installshield/sniff';
 import { sniffNe } from './ne-sniff';
@@ -123,6 +125,7 @@ export const FORMATS: FormatDescriptor[] = [
         load: parserOf(() => import('./installshield/pkg')),
     },
     { id: 'pak', name: 'Westwood PAK archive', extensions: ['pak'], sniff: sniffPak, byNameAlone: false, load: parserOf(() => import('./westwood/pak')) },
+    { id: 'dds', name: 'Texture (DDS)', extensions: ['dds'], sniff: sniffDds, thumbnail: true, load: parserOf(() => import('./dds')) },
     { id: 'shp-td', name: 'Sprite (TD/RA SHP)', extensions: ['shp'], alsoNamed: THEATERS, sniff: sniffShpTd, load: parserOf(() => import('./westwood/shp-td')) },
     { id: 'shp-ts', name: 'Sprite (TS/RA2 SHP)', extensions: ['shp'], alsoNamed: THEATERS, sniff: sniffShpTs, load: parserOf(() => import('./westwood/shp-ts')) },
     { id: 'shp-d2', name: 'Sprite (Dune II-style SHP)', extensions: ['shp'], alsoNamed: LANGUAGES, sniff: sniffShpD2, load: parserOf(() => import('./westwood/shp-d2')) },
@@ -146,6 +149,14 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'wav', name: 'Sound (WAV)', extensions: ['wav'], sniff: sniffWav, sound: true, load: parserOf(() => import('./wav')) },
     { id: 'csf', name: 'String table (CSF)', extensions: ['csf'], sniff: sniffCsf, load: parserOf(() => import('./westwood/csf')) },
     { id: 'loc', name: 'Petroglyph string table (LOC)', extensions: ['loc'], sniff: sniffLoc, load: parserOf(() => import('./meg/loc')) },
+    {
+        id: 'sprite-meta',
+        name: 'Sprite frame placement (C&C Remastered .meta)',
+        extensions: ['meta'],
+        sniff: sniffSpriteMeta,
+        companions: true,
+        load: parserOf(() => import('./meg/sprite-meta')),
+    },
     { id: 'gaba', name: 'Sound bank index (GABA)', extensions: ['idx'], sniff: sniffGaba, companions: true, load: parserOf(() => import('./westwood/gaba')) },
     { id: 'bag', name: 'Sound bank data (RA2)', extensions: ['bag'], sniff: () => false, load: parserOf(() => import('./westwood/bag')) },
     {
@@ -167,6 +178,8 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'tiff', name: 'Picture (TIFF)', extensions: ['tif', 'tiff', 'dng', 'nef', 'cr2', 'arw', 'orf', 'pef', 'rw2'], sniff: sniffTiff, thumbnail: true, load: parserOf(() => import('./tiff')) },
     { id: 'gif', name: 'Picture (GIF)', extensions: ['gif'], sniff: sniffGif, thumbnail: true, load: parserOf(() => import('./gif')) },
     { id: 'bmp', name: 'Picture (BMP)', extensions: ['bmp', 'dib'], sniff: sniffBmp, thumbnail: true, load: parserOf(() => import('./bmp')) },
+    // No signature at its start: told by a header that holds together and pixels that fit the file exactly (or TGA 2.0's footer).
+    { id: 'tga', name: 'Picture (TGA)', extensions: ['tga', 'vda', 'icb', 'vst'], sniff: sniffTga, thumbnail: true, load: parserOf(() => import('./tga')) },
     { id: 'png', name: 'Picture (PNG)', extensions: ['png', 'apng'], sniff: sniffPng, thumbnail: true, load: parserOf(() => import('./png')) },
     { id: 'swf', name: 'Flash movie (SWF)', extensions: ['swf'], sniff: sniffSwf, load: parserOf(() => import('./swf')) },
     { id: 'sfnt', name: 'Font (TrueType, OpenType)', extensions: ['ttf', 'otf', 'ttc', 'otc'], sniff: sniffSfnt, load: parserOf(() => import('./font')) },
