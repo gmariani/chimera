@@ -149,13 +149,18 @@ function resolveNames(mix: MixLayout, data: Uint8Array, extra: readonly string[]
     // The archive's own name list, if XCC (or Westwood, in TS and later) left one.
     let database: string[] = [];
     let databaseScheme: IdScheme | null = null;
+    // XCC has been known to put both kinds in one archive by mistake (as Mixtool's author found): the one whose names are
+    // the archive's files is taken.
+    let matched = -1;
     for (const scheme of ['classic', 'crc'] as const) {
         const entry = mix.index.find((e) => e.id === ID_SCHEMES[scheme].id(LOCAL_DATABASE));
         const found = entry && readLocalMixDatabase(data.subarray(mix.bodyStart + entry.offset, mix.bodyStart + entry.offset + entry.size));
-        if (found) {
+        if (!found) continue;
+        const hits = found.filter((name) => ids.has(ID_SCHEMES[scheme].id(name))).length;
+        if (hits > matched) {
             database = found;
             databaseScheme = scheme;
-            break;
+            matched = hits;
         }
     }
     const databaseHashes = hashNames(database);
@@ -267,6 +272,18 @@ export function parseMix(data: Uint8Array, context: ParseContext): Parsed {
         if (first.data.length === entry.data.length && first.data.every((b, j) => b === entry.data[j])) copies.push(entry);
         else warnings.push(`ID ${hex(mix.index[i].id)} appears more than once with different contents; the game will only ever find one of them.`);
     });
+    // Files that share bytes: no archive the games ship has them (none of 246 in TD, RA, TS and RA2), and Westwood's
+    // packer's duplicates are copies of their own. Overlapping files are a crafted archive's, or a damaged one's.
+    const spans = mix.index.filter((e) => e.size).sort((a, b) => a.offset - b.offset);
+    let overlapping = 0;
+    for (let i = 1, end = spans[0]?.offset ?? 0; i < spans.length; i++) {
+        end = Math.max(end, spans[i - 1].offset + spans[i - 1].size);
+        if (spans[i].offset < end) overlapping++;
+    }
+    if (overlapping)
+        warnings.push(
+            `${overlapping.toLocaleString('en-US')} ${overlapping === 1 ? 'file overlaps' : 'files overlap'} another in the body: they share bytes, which no archive the games ship does (a damaged archive, or one made to).`
+        );
     // The games binary-search the index by ID, compared as signed numbers (every TS and RA2 archive is sorted that way too).
     if (mix.index.some((e, i) => i > 0 && (mix.index[i - 1].id | 0) > (e.id | 0))) {
         warnings.push("The index isn't sorted by ID (as signed numbers), so the game's binary search may not find some files.");

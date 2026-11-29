@@ -30,7 +30,7 @@ Chimera is licensed under the GNU GPL, version 3. The code taken from other proj
 
 | Format | Read | Preview | Extract |
 | --- | --- | --- | --- |
-| Westwood MIX (TD, RA, TS, RA2, and RA2's .mmx/.yro maps), plain or Blowfish-encrypted | full structure, names from hashes | — | single files, all as ZIP, nested MIX |
+| Westwood MIX (TD, RA, TS, RA2, and RA2's .mmx/.yro maps), plain or Blowfish-encrypted | full structure, names from hashes (XCC's name database, the better of two when XCC left both); the checksum checked; files stored twice, files that overlap, an unsorted index and bytes no entry covers called out | — | single files, all as ZIP, nested MIX |
 | Westwood PAK archives (versions 1–3: Eye of the Beholder, Dune II, the Legend of Kyrandia, Lands of Lore) | header, every entry and end marker; duplicates and hidden data called out | — | single files, all as ZIP |
 | InstallShield 3 archives (.z, _SETUP.LIB: Windows installers of 1994–97, as Counterstrike's Windows themes and Westwood Chat; PKWARE implode) | header, every directory and file entry, each file's data; sizes and counts that disagree, data that overlaps or nothing points to, names that climb out of their folder called out | — | single files, unpacked, all as ZIP |
 | InstallShield 3 setup files (_INST32I.EX_, _INST16.EX_: the setup engine and its helpers; PKWARE implode) | header, every entry with both names, each file's data; data outside the file, overlapping or nothing points to, names that climb out of their folder called out | — | single files, unpacked, all as ZIP |

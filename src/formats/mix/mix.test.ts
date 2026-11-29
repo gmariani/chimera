@@ -71,7 +71,8 @@ describe('key calculation', () => {
 
 /** Builds a MIX file the way the games lay one out. */
 function buildMix(files: [string, Uint8Array][], options: { layout: 'td' | 'ra'; encrypt?: boolean; checksum?: boolean; badChecksum?: boolean; hidden?: Uint8Array; bodySize?: number }) {
-    const index = files.map(([name, data]) => ({ id: classicId(name), data })).sort((a, b) => (a.id | 0) - (b.id | 0));
+    // A name written as 0x… is the ID itself (for an entry of the other game's scheme).
+    const index = files.map(([name, data]) => ({ id: name.startsWith('0x') ? parseInt(name, 16) >>> 0 : classicId(name), data })).sort((a, b) => (a.id | 0) - (b.id | 0));
     // Bytes no entry points to, stored before the files.
     const hidden = options.hidden ?? new Uint8Array();
     const bodySize = options.bodySize ?? hidden.length + index.reduce((n, f) => n + f.data.length, 0);
@@ -117,6 +118,56 @@ function buildMix(files: [string, Uint8Array][], options: { layout: 'td' | 'ra';
     }
     return out;
 }
+
+/** XCC's local mix database: its 32-byte signature, size, type 0, version 0, game, count, then the names. */
+function database(names: string[], { size, count }: { size?: number; count?: number } = {}): Uint8Array {
+    const body = new TextEncoder().encode(names.map((n) => `${n}\0`).join(''));
+    const out = new Uint8Array(52 + body.length);
+    out.set(new TextEncoder().encode('XCC by Olaf van der Spek'));
+    out.set([0x1a, 0x04, 0x17, 0x27, 0x10, 0x19, 0x80, 0x00], 24);
+    const v = new DataView(out.buffer);
+    v.setUint32(32, size ?? out.length, true);
+    v.setUint32(48, count ?? names.length, true);
+    out.set(body, 52);
+    return out;
+}
+
+describe('what Mixtool checks a MIX for', () => {
+    it('says when files overlap in the body', () => {
+        const data = buildMix(
+            [
+                ['rules.ini', new Uint8Array(40).fill(1)],
+                ['temperat.pal', new Uint8Array(40).fill(2)],
+            ],
+            { layout: 'td' }
+        );
+        // The second entry's offset moved back into the first file.
+        new DataView(data.buffer).setUint32(6 + 12 + 4, 20, true);
+        expect(parseMix(data, { name: null, names: [] }).warnings).toContain(
+            '1 file overlaps another in the body: they share bytes, which no archive the games ship does (a damaged archive, or one made to).'
+        );
+    });
+
+    it('takes the name database whose names are its files, when XCC left two', () => {
+        const id = (n: string) => `0x${crcId(n).toString(16)}`;
+        const data = buildMix(
+            [
+                ['local mix database.dat', database(['nothing here.bin'])],
+                [id('local mix database.dat'), database(['mystery.bin'])],
+                [id('mystery.bin'), Uint8Array.of(1, 2, 3)],
+            ],
+            { layout: 'ra' }
+        );
+        expect(parseMix(data, { name: null, names: [] }).entries!.map((e) => e.name)).toContain('mystery.bin');
+    });
+
+    it('says when a name database’s size or count isn’t what it holds', async () => {
+        const db = (await import('./database')).default;
+        expect(db.parse(database(['a.shp', 'b.shp']), { name: 'x.dat', names: [] }).warnings).toEqual([]);
+        expect(db.parse(database(['a.shp', 'b.shp'], { size: 999 }), { name: 'x.dat', names: [] }).warnings).toEqual(['Its header says it’s 999 bytes, but it’s 64 bytes.']);
+        expect(db.parse(database(['a.shp', 'b.shp'], { count: 5 }), { name: 'x.dat', names: [] }).warnings).toEqual(['Its header says it has 5 names, but 2 are in it.']);
+    });
+});
 
 describe('MIX parsing', () => {
     const files: [string, Uint8Array][] = [

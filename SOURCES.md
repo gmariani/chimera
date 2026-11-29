@@ -42,6 +42,7 @@ No code is taken from any of these: they're where the facts about each format co
 
 - **ModdingWiki** (https://moddingwiki.shikadi.net/): Westwood's AUD, CMP, CPS, WSA, PAK, BitFont and Unicode BitFont formats, its RLE and LZW-12 compression, TS and RA2's sprites (SHP), RA's vortex tables (LUT) and PCX pictures; its MIX page, for the MIX checksum and the bytes no entry covers.
 - **XHP's MIX format document** (https://xhp.xwis.net/documents/MIX_Format.html): MIX archives, their Blowfish-encrypted headers and the key calculation.
+- **Mixtool** (Bachsau, https://github.com/Bachsau/Mixtool, GPL 3), facts only (no code taken): that XCC sometimes writes both kinds of local mix database into one archive, and what it checks a MIX and its name database for (files that overlap, the database's size and count). None of the 246 MIX archives of TD, RA, TS and RA2 break any of it.
 - **The Multimedia Wiki's VQA page** (https://wiki.multimedia.cx/index.php/VQA): VQA video.
 - **Electronic Arts' released source** (GPL 3): the Tiberian Dawn and Red Alert source, and the TS/RA2 mission editor's, for maps, recordings, palettes, the vortex (VORTEX.CPP), how objects are drawn, and the layouts listed above; the editor's FAData.ini and FSData.ini for turret and barrel offsets, superweapon animations left off, and which palettes objects use.
 - **ModEnc** (https://modenc.renegadeprojects.com/): RA2's string tables (CSF), TS and RA2's isometric tiles (TMP), voxel lighting tables (VPL) and palettes (PAL); what voxels and their animations hold (VXL, HVA).

@@ -18,6 +18,10 @@ const parser: FormatParser = {
             at += name.length + 1;
             return f;
         });
+        // What a reader relies on, as Mixtool checks it: its size field is the file's, and its count the names in it.
+        const warnings: string[] = [];
+        if (b.u32(32) !== data.length) warnings.push(`Its header says it’s ${bytesLabel(b.u32(32))}, but it’s ${bytesLabel(data.length)}.`);
+        if (b.u32(48) !== names.length) warnings.push(`Its header says it has ${b.u32(48).toLocaleString('en-US')} names, but ${names.length.toLocaleString('en-US')} are in it.`);
 
         return {
             title: 'File names (XCC local mix database)',
@@ -42,7 +46,7 @@ const parser: FormatParser = {
                 { name: 'Names', offset: 52, length: at - 52, children: entries },
             ],
             preview: { kind: 'text', text: names.join('\n') },
-            warnings: [],
+            warnings,
         };
     },
 };
