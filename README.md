@@ -238,6 +238,15 @@ worker's own, which allows only the site's scripts and the Bink decoder's WebAss
 `no-referrer`, `Cross-Origin-Opener-Policy` and a `Permissions-Policy` refusing the camera, microphone and the like. A
 test keeps the header and the `<meta>` policy the same. Upload `build/` with its hidden `.htaccess`.
 
+The built site is also an app. Its manifest (`src/lib/app-manifest.ts`, written by the build into
+`manifest.webmanifest`) lets a browser install it, and offers it in the system's "Open with" for every extension the
+readers know (Chrome and Edge); a file opened that way goes to the open window (`src/components/LaunchHandler.tsx`).
+Its service worker (`src/pwa/service-worker.js`, built into `sw.js` with the list of every file the build wrote) keeps
+the whole site, so it opens and reads files with no network. A new build takes over as soon as it's kept, from the next
+page load; the version before stays kept, so a window still open on it loads its readers as before. The icons in
+`public/icons/` are rendered from `chimera.ai`. The service worker only runs on the built site, over HTTPS or on
+localhost.
+
 The original webpack/JPG/SWF attempt is kept in `legacy/`.
 
 ## Bink (WebAssembly)

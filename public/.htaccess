@@ -6,7 +6,7 @@
 
 <IfModule mod_headers.c>
     # The page, and everything else the site serves.
-    Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; media-src blob:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types default; frame-ancestors 'none'"
+    Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; manifest-src 'self'; media-src blob:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types default; frame-ancestors 'none'"
 
     # The parsing worker: its parsers (scripts of the site's own) and the Bink decoder, which is WebAssembly. It needs
     # nothing else: no requests, and no HTML to make.
@@ -14,10 +14,27 @@
         Header always set Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; require-trusted-types-for 'script'; trusted-types 'none'"
     </FilesMatch>
 
+    # The service worker (the build writes sw.js from src/pwa/service-worker.js): it fetches the site's own files to
+    # keep them, and nothing else.
+    <FilesMatch "^sw\.js$">
+        Header always set Content-Security-Policy "default-src 'none'; connect-src 'self'"
+    </FilesMatch>
+
+    # Asked again each time, so a new build is found: the page, the service worker and the manifest. (The rest have
+    # their contents' hash in their names, and the service worker keeps them.)
+    <FilesMatch "^(index\.html|sw\.js|manifest\.webmanifest)$">
+        Header always set Cache-Control "no-cache"
+    </FilesMatch>
+
     # Don't let a browser guess a file's type from its bytes, don't tell other sites where a link was followed from,
     # and keep the page in a browsing context group of its own.
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "no-referrer"
     Header always set Cross-Origin-Opener-Policy "same-origin"
-    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), usb=(), serial=(), bluetooth=(), payment=()"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), usb=(), serial=(), payment=()"
+</IfModule>
+
+# The web app manifest's own type, which older Apache configurations don't know.
+<IfModule mod_mime.c>
+    AddType application/manifest+json .webmanifest
 </IfModule>

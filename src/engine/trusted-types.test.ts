@@ -3,9 +3,11 @@ import { isWorkerScript } from './trusted-types';
 
 describe('the Trusted Types default policy', () => {
     const page = 'https://example.com/projects/chimera/';
-    it('lets the parsing worker’s own script through, built or on the dev server', () => {
+    it('lets the parsing worker’s own script through, built or on the dev server, and the service worker’s', () => {
         expect(isWorkerScript('./assets/worker-B9oTThgn.js', page)).toBe(true);
         expect(isWorkerScript('http://localhost:5173/src/engine/worker.ts?worker_file&type=module', 'http://localhost:5173/')).toBe(true);
+        // And the service worker's, beside the page.
+        expect(isWorkerScript('./sw.js', page)).toBe(true);
     });
 
     it('refuses any other script: another of the site’s, another origin’s, or one made from data', () => {

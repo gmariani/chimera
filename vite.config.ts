@@ -1,7 +1,12 @@
 /// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { packagesOf } from './scripts/licenses.ts';
+import { APP_COLOR, appManifest, openableExtensions } from './src/lib/app-manifest.ts';
+import { FORMATS } from './src/formats/index.ts';
 
 /**
  * Writes licenses.json beside the site: every npm package whose code is in the bundle, with its license, for the
@@ -43,6 +48,7 @@ export const CONTENT_SECURITY_POLICY = [
     "style-src 'self'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
+    "manifest-src 'self'",
     'media-src blob:',
     "connect-src 'self'",
     "worker-src 'self'",
@@ -61,12 +67,54 @@ function securityPolicy(): Plugin {
     };
 }
 
+/** Every file under a folder, relative to it, with forward slashes. */
+function filesUnder(dir: string, root = dir): string[] {
+    return readdirSync(dir).flatMap((name) => {
+        const path = join(dir, name);
+        return statSync(path).isDirectory() ? filesUnder(path, root) : [relative(root, path).split('\\').join('/')];
+    });
+}
+
+/**
+ * Makes the built site an installable app: the manifest (src/lib/app-manifest.ts), linked from the page with the theme
+ * color; and sw.js, the service worker (src/pwa/service-worker.js) with the list of every file the build wrote, to keep
+ * them all for working with no network, and a version made from their contents, so a new build is a new worker.
+ */
+function installableApp(): Plugin {
+    let outDir = 'build';
+    return {
+        name: 'chimera-installable-app',
+        apply: 'build',
+        configResolved(config) {
+            outDir = config.build.outDir;
+        },
+        transformIndexHtml: () => [
+            { tag: 'link', attrs: { rel: 'manifest', href: './manifest.webmanifest' }, injectTo: 'head' },
+            { tag: 'meta', attrs: { name: 'theme-color', content: APP_COLOR }, injectTo: 'head' },
+        ],
+        generateBundle() {
+            this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: `${JSON.stringify(appManifest(openableExtensions(FORMATS)), null, 4)}\n` });
+        },
+        // Once everything is written, public/ included: the worker, listing it all.
+        closeBundle() {
+            const files = filesUnder(outDir)
+                .filter((f) => f !== 'sw.js' && f !== '.htaccess')
+                .sort();
+            const version = createHash('sha256');
+            for (const f of files) version.update(f).update(readFileSync(join(outDir, f)));
+            const precache = ['./', ...files.map((f) => `./${f}`)];
+            const worker = readFileSync('src/pwa/service-worker.js', 'utf8');
+            writeFileSync(join(outDir, 'sw.js'), `const PRECACHE = ${JSON.stringify(precache)};\nconst VERSION = '${version.digest('hex').slice(0, 16)}';\n${worker}`);
+        },
+    };
+}
+
 /** When the site was built, as the footer shows it: 2-November-2026. */
 const built = new Date();
 const BUILD_DATE = `${built.getDate()}-${built.toLocaleString('en-US', { month: 'long' })}-${built.getFullYear()}`;
 
 export default defineConfig({
-    plugins: [react(), licenses(), securityPolicy()],
+    plugins: [react(), licenses(), securityPolicy(), installableApp()],
     define: {
         __BUILD_DATE__: JSON.stringify(BUILD_DATE),
         __BUILD_YEAR__: JSON.stringify(String(built.getFullYear())),

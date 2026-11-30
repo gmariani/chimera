@@ -4,6 +4,7 @@ import { SectionBar } from './components/ui';
 import { FilesPanel } from './components/FilesPanel';
 import { Footer } from './components/Footer';
 import { Inspector } from './components/Inspector';
+import { LaunchHandler } from './components/LaunchHandler';
 import { OpenPanel } from './components/OpenPanel';
 import { TopBar } from './components/TopBar';
 import type { OpenFile } from './lib/inspect';
@@ -58,6 +59,7 @@ export function App() {
         <LibraryProvider names={names}>
             <PaletteProvider>
                 <div className='page'>
+                    <LaunchHandler onOpen={(file) => setTrail([file])} />
                     <TopBar onNew={current ? () => setTrail([]) : undefined} onShowFiles={() => setShowFiles(true)} />
                     <FilesPanel
                         show={showFiles}
