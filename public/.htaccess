@@ -1,0 +1,23 @@
+# Chimera's security headers, for Apache (as cPanel hosts run it). Vite copies this file beside index.html in every
+# build. Chimera opens hostile files and never needs the network: the page and its parsing worker may load only the
+# site's own files, and may be framed by no one. The page's policy is the same as the <meta> one in vite.config.ts
+# (CONTENT_SECURITY_POLICY), which a test keeps in step; here it also covers the worker, which a <meta> tag can't, and
+# adds frame-ancestors, which only a header can.
+
+<IfModule mod_headers.c>
+    # The page, and everything else the site serves.
+    Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; media-src blob:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types default; frame-ancestors 'none'"
+
+    # The parsing worker: its parsers (scripts of the site's own) and the Bink decoder, which is WebAssembly. It needs
+    # nothing else: no requests, and no HTML to make.
+    <FilesMatch "^worker-[\w-]+\.js$">
+        Header always set Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; require-trusted-types-for 'script'; trusted-types 'none'"
+    </FilesMatch>
+
+    # Don't let a browser guess a file's type from its bytes, don't tell other sites where a link was followed from,
+    # and keep the page in a browsing context group of its own.
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "no-referrer"
+    Header always set Cross-Origin-Opener-Policy "same-origin"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), usb=(), serial=(), bluetooth=(), payment=()"
+</IfModule>

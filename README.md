@@ -230,10 +230,13 @@ npm run fuzz:repro -- fuzz/findings/<file>     # one finding, run through everyt
 
 The built site carries a Content Security Policy (in `vite.config.ts`): it may load only its own files, sends nothing
 anywhere, and requires Trusted Types, so no raw HTML can be put into the page. The one Trusted Types policy lets only the
-parsing worker's script through (`src/engine/trusted-types.ts`). The dev server runs without it. A `<meta>` policy
-doesn't reach the worker, where the files are parsed: wherever the site is hosted, the same policy is worth sending as
-an HTTP header, which covers the worker too (and can add `frame-ancestors 'none'`). The worker's needs
-`script-src 'self' 'wasm-unsafe-eval'`: the Bink decoder there is WebAssembly.
+parsing worker's script through (`src/engine/trusted-types.ts`). The dev server runs without it.
+
+A `<meta>` policy doesn't reach the worker, where the files are parsed, so `public/.htaccess` (copied into `build/`)
+sends the policies as headers on Apache, as cPanel hosts run it: the page's, with `frame-ancestors 'none'`, and the
+worker's own, which allows only the site's scripts and the Bink decoder's WebAssembly. With them come `nosniff`,
+`no-referrer`, `Cross-Origin-Opener-Policy` and a `Permissions-Policy` refusing the camera, microphone and the like. A
+test keeps the header and the `<meta>` policy the same. Upload `build/` with its hidden `.htaccess`.
 
 The original webpack/JPG/SWF attempt is kept in `legacy/`.
 
