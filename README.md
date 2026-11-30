@@ -228,6 +228,13 @@ npm run fuzz -- --format pif,ico               # only these formats' seeds: seco
 npm run fuzz:repro -- fuzz/findings/<file>     # one finding, run through everything the app does with it
 ```
 
+The built site carries a Content Security Policy (in `vite.config.ts`): it may load only its own files, sends nothing
+anywhere, and requires Trusted Types, so no raw HTML can be put into the page. The one Trusted Types policy lets only the
+parsing worker's script through (`src/engine/trusted-types.ts`). The dev server runs without it. A `<meta>` policy
+doesn't reach the worker, where the files are parsed: wherever the site is hosted, the same policy is worth sending as
+an HTTP header, which covers the worker too (and can add `frame-ancestors 'none'`). The worker's needs
+`script-src 'self' 'wasm-unsafe-eval'`: the Bink decoder there is WebAssembly.
+
 The original webpack/JPG/SWF attempt is kept in `legacy/`.
 
 ## Bink (WebAssembly)

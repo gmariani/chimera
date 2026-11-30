@@ -1,4 +1,6 @@
 import { Engine, workerTransport } from './client';
+// Before the worker starts: the built site's Trusted Types let only its script through.
+import './trusted-types';
 
 export { Stopped, type UiInspection, type UiParsed, type UiPreview } from './client';
 
