@@ -2,7 +2,15 @@
 export function sniffFont(data: Uint8Array): boolean {
     if (data.length < 12) return false;
     const tag = String.fromCharCode(data[0], data[1], data[2], data[3]);
-    return tag === 'OTTO' || tag === 'true' || tag === 'ttcf' || (data[0] === 0 && data[1] === 1 && data[2] === 0 && data[3] === 0 && data[4] === 0 && data[5] > 0);
+    if (tag === 'ttcf') return true;
+    if (tag !== 'OTTO' && tag !== 'true' && !(data[0] === 0 && data[1] === 1 && data[2] === 0 && data[3] === 0)) return false;
+    // 0, 1, 0, 0 starts other files too (a W3D model's hierarchy chunk): the table directory has to be one, its first
+    // table's tag four printable letters and its data starting inside the file (a cut-short font is still read, and said to be).
+    const tables = (data[4] << 8) | data[5];
+    if (tables < 1 || tables > 255 || data.length < 12 + 16) return false;
+    if (![12, 13, 14, 15].every((i) => data[i] >= 0x20 && data[i] < 0x7f)) return false;
+    const u32 = (at: number) => ((data[at] << 24) | (data[at + 1] << 16) | (data[at + 2] << 8) | data[at + 3]) >>> 0;
+    return u32(20) >= 12 + tables * 16 && u32(20) < data.length;
 }
 
 /**

@@ -70,6 +70,10 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `menus-dune2000.uib` | Dune 2000 MENUS.UIB: two menus and their layouts | 64 bytes |
 | `campaign-dune2000.uib` | Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2 | 7,800 bytes |
 | `file.txt.gz` | gzip: a short text, its name and time kept, one back-reference | 41 bytes |
+| `generals.big` | EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark | 255 bytes |
+| `redalert3.big` | EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64 | 158 bytes |
+| `refpack-packed.ini` | An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them | 94 bytes |
+| `ear-packed.ini` | An INI packed with RefPack in Generals’ “EAR” wrapping, as Generals keeps its maps | 102 bytes |
 | `font-eob.fnt` | Westwood font v2 (Eye of the Beholder): 6 × 7, E, O and B drawn, the rest sharing a blank | 288 bytes |
 | `level1-eob.maz` | Eye of the Beholder maze: a corridor, a door, stairs down and a lever | 4,102 bytes |
 | `tiles-eob.vcn` | Eye of the Beholder wall tiles: bricks and a floor, unpacked | 162 bytes |

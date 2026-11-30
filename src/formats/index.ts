@@ -34,6 +34,8 @@ import {
 import { sniffTemplates } from './dune2000/templates-layout';
 import { sniffDune2000Graphics } from './dune2000/graphics-sniff';
 import { sniffDune2000Map } from './dune2000/map-sniff';
+import { sniffBig } from './big-layout';
+import { sniffRefPack } from './refpack-sniff';
 import { sniffDecorations, sniffEobFont, sniffInf, sniffItems, sniffItemTypes, sniffLevelStates, sniffMaze, sniffSave, sniffVcn, sniffVmp } from './eob/sniff';
 import { sniffD2kLayout, sniffD2kStringTable } from './dune2000/strings-sniff';
 import { sniffWordFilter } from './dune2000/word-filter-sniff';
@@ -162,8 +164,8 @@ export const FORMATS: FormatDescriptor[] = [
     // Before CPS: an old CMP's RLE could look like a CPS header, but only a CMP decodes to exactly a picture.
     { id: 'cmp', name: 'Picture (CMP)', extensions: ['cmp'], sniff: sniffCmp, load: parserOf(() => import('./westwood/cmp')) },
     // Lands of Lore's .cmp sprites are CPS-style packed files.
-    // Eye of the Beholder packs its wall tiles this way, under their own names.
-    { id: 'cps', name: 'Picture or packed file (CPS)', extensions: ['cps', 'cmp'], alsoNamed: [...LANGUAGES, 'vcn', 'ecn'], sniff: sniffCps, load: parserOf(() => import('./westwood/cps')) },
+    // Eye of the Beholder packs its wall tiles, levels and more this way, under their own names.
+    { id: 'cps', name: 'Picture or packed file (CPS)', extensions: ['cps', 'cmp'], alsoNamed: LANGUAGES, sniff: sniffCps, wraps: true, load: parserOf(() => import('./westwood/cps')) },
     { id: 'vqa', name: 'Video (VQA)', extensions: ['vqa'], sniff: sniffVqa, load: parserOf(() => import('./westwood/vqa')) },
     { id: 'tmp', name: 'Isometric tiles (TS/RA2)', extensions: ['tmp', 'tem', 'sno', 'urb', 'des', 'lun', 'ubn'], sniff: sniffTmp, load: parserOf(() => import('./westwood/tmp')) },
     { id: 'vxl', name: 'Voxel model (TS/RA2)', extensions: ['vxl'], sniff: sniffVxl, companions: true, load: parserOf(() => import('./westwood/vxl')) },
@@ -387,6 +389,9 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },
+    { id: 'big', name: 'EA BIG archive (Generals, Red Alert 3)', extensions: ['big'], sniff: sniffBig, load: parserOf(() => import('./big')) },
+    // Under the name of what it holds: only its header tells it.
+    { id: 'refpack', name: 'RefPack-packed file (EA)', extensions: ['refpack'], sniff: sniffRefPack, byNameAlone: false, wraps: true, load: parserOf(() => import('./refpack')) },
     { id: 'gzip', name: 'gzip-compressed file', extensions: ['gz', 'tgz', 'gzip'], sniff: (d) => d[0] === 0x1f && d[1] === 0x8b && d[2] === 8, load: parserOf(() => import('./gzip')) },
     { id: 'cab', name: 'Microsoft cabinet (CAB)', extensions: ['cab'], sniff: sniffCab, load: parserOf(() => import('./cab')) },
     // Word opens RTF under .doc, and readmes ship that way (Counterstrike's README.DOC is RTF): the name alone doesn't make a file a compound file.

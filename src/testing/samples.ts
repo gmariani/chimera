@@ -11,6 +11,7 @@
  */
 import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
+import { refPack } from '../core/refpack.test-util.ts';
 import { dune2Compress, lcwLiterals, lcwRuns, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
 import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
@@ -3342,6 +3343,51 @@ export function eobSave(): Uint8Array {
     );
 }
 
+// EA
+
+/** A BIG archive: its header, a record for each file, the tool's 8-byte mark, then the files, each from a round offset. */
+export function bigArchive(signature: 'BIGF' | 'BIG4', files: [string, Uint8Array][], { mark = 'L231', align = 4 }: { mark?: string | null; align?: number } = {}): Uint8Array {
+    const records = files.map(([path]) => 8 + path.length + 1);
+    const recordsEnd = 16 + records.reduce((a, b) => a + b, 0);
+    const headerEnd = recordsEnd + (mark ? 8 : 0);
+    const round = (v: number) => Math.ceil(v / align) * align;
+    const offsets: number[] = [];
+    let at = round(headerEnd);
+    for (const [, data] of files) {
+        offsets.push(at);
+        at = round(at + data.length);
+    }
+    const size = offsets.length ? offsets.at(-1)! + files.at(-1)![1].length : headerEnd;
+    const out = new Uint8Array(size);
+    out.set([...text(signature), ...u32(size), ...be32(files.length), ...be32(headerEnd)]);
+    let r = 16;
+    files.forEach(([path, data], i) => {
+        out.set([...be32(offsets[i]), ...be32(data.length), ...text(path), 0], r);
+        r += 8 + path.length + 1;
+        out.set(data, offsets[i]);
+    });
+    if (mark) out.set([...text(mark), 0, 0, 0, 0], recordsEnd);
+    return out;
+}
+
+const iniText = text('; A setting, as Generals writes them\r\nGameData\r\n  ShellMapName = Maps\\ShellMap1\\ShellMap1.map\r\n  ShellMapName = Maps\\ShellMap1\\ShellMap1.map\r\nEnd\r\n');
+
+/** RefPack, as Red Alert 3 packs its files: an INI that repeats itself, packed. */
+export const refPackedIni = (): Uint8Array => refPack(Uint8Array.from(iniText));
+
+/** Generals' wrapping of RefPack, as it packs its maps: “EAR”, a NUL, the unpacked size, then the RefPack stream. */
+export const earPackedIni = (): Uint8Array => bytes(text('EAR'), [0], u32(iniText.length), refPack(Uint8Array.from(iniText)));
+
+/** Generals' BIG: an INI and a string file, made with the tool that marks “L231”. */
+export const bigGenerals = (): Uint8Array =>
+    bigArchive('BIGF', [
+        ['Data\\INI\\GameData.ini', Uint8Array.from(iniText)],
+        ['Data\\English\\Patch.str', Uint8Array.from(text('GUI:Ok\r\n"OK"\r\nEND\r\n'))],
+    ]);
+
+/** Red Alert 3's BIG: its INI packed with RefPack, starting at multiples of 64. */
+export const bigRedAlert3 = (): Uint8Array => bigArchive('BIG4', [['data\\ini\\gamedata.ini', refPackedIni()]], { mark: 'L280', align: 64 });
+
 /** A JASC palette, as Paint Shop Pro writes one: the EGA colors and a gray ramp of palette6, at 8 bits a channel. */
 function jascPalette(): Uint8Array {
     const pal = palette6();
@@ -3518,6 +3564,10 @@ export function samples(): Sample[] {
         { name: 'menus-dune2000.uib', format: 'menus-d2k', about: 'Dune 2000 MENUS.UIB: two menus and their layouts', data: dune2000Menus() },
         { name: 'campaign-dune2000.uib', format: 'campaign-d2k', about: 'Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2', data: dune2000Campaign() },
         { name: 'file.txt.gz', format: 'gzip', about: 'gzip: a short text, its name and time kept, one back-reference', data: gzipFile() },
+        { name: 'generals.big', format: 'big', about: 'EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark', data: bigGenerals() },
+        { name: 'redalert3.big', format: 'big', about: 'EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64', data: bigRedAlert3() },
+        { name: 'refpack-packed.ini', format: 'refpack', about: 'An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them', data: refPackedIni() },
+        { name: 'ear-packed.ini', format: 'refpack', about: 'An INI packed with RefPack in Generals’ “EAR” wrapping, as Generals keeps its maps', data: earPackedIni() },
         { name: 'font-eob.fnt', format: 'fnt-eob', about: 'Westwood font v2 (Eye of the Beholder): 6 × 7, E, O and B drawn, the rest sharing a blank', data: eobFont() },
         { name: 'level1-eob.maz', format: 'maz-eob', about: 'Eye of the Beholder maze: a corridor, a door, stairs down and a lever', data: eobMaze() },
         { name: 'tiles-eob.vcn', format: 'vcn-eob', about: 'Eye of the Beholder wall tiles: bricks and a floor, unpacked', data: eobTiles() },

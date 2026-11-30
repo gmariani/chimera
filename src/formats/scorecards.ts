@@ -150,6 +150,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'sound-rs': { depth: 'thorough', checked: 'real files', reads: 'the list and every WAV file', against: 'Dune 2000’s 57 sound effects' },
     'tileatr-d2k': { depth: 'thorough', checked: 'real files', reads: 'every tile’s bits, what can cross it, its ground (a row of SPEED.BIN) and its hint', against: 'all 6 of Dune 2000’s' },
     'tiledata-d2k': { depth: 'thorough', checked: 'real files', reads: 'what each special number places', against: 'Dune 2000’s, and OpenRA’s table' },
+    big: { depth: 'thorough', checked: 'real files', reads: 'the header, every record, the tool’s mark and the gaps', against: 'Generals’ 18 archives and Red Alert 3’s 43' },
+    refpack: {
+        depth: 'thorough',
+        checked: 'real files',
+        reads: 'all four header kinds and Generals’ “EAR” wrapping, unpacked',
+        against: 'the 6,613 packed files in Generals’ and Red Alert 3’s archives, and a round trip through an encoder',
+    },
     'fnt-eob': { depth: 'thorough', checked: 'real files', reads: 'every character, shared rows and all', against: 'Eye of the Beholder’s two fonts' },
     'vcn-eob': { depth: 'thorough', checked: 'real files', reads: 'every tile and both color tables, VGA and EGA', against: 'all 10 of Eye of the Beholder’s' },
     'vmp-eob': { depth: 'thorough', checked: 'real files', reads: 'every tile number, and the view drawn from them as the game draws it', against: 'all 10 of Eye of the Beholder’s' },

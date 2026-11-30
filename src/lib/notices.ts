@@ -8,6 +8,7 @@ const sources = import.meta.glob<string>(
         '../core/explode.ts',
         '../core/implode.test-util.ts',
         '../core/opl2.ts',
+        '../core/refpack.ts',
         '../formats/westwood/adl-player.ts',
         '../formats/westwood/adpcm.ts',
         '../formats/voc.ts',

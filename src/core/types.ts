@@ -414,6 +414,8 @@ export interface FormatDescriptor {
     alsoNamed?: string[];
     /** The parser uses `find`, so its result can change when the user opens more files. */
     companions?: boolean;
+    /** It holds one file, packed whole, under that file's name (RefPack, CPS): the name is right when it's right for what's inside. */
+    wraps?: boolean;
     /** Its preview is a picture with colors of its own, worth a thumbnail in a list of files. */
     thumbnail?: boolean;
     /** Its preview plays sound, worth a play button in a list of files. */

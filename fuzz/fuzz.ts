@@ -109,7 +109,8 @@ function files(path: string): string[] {
 }
 
 /**
- * The samples, and up to three small files of each format found in the archives under the given folders; only those of
+ * The samples, and up to three small files of each format found in the archives (MIX, MEG, PAK, BIG) under the given
+ * folders, and the archives themselves when they're small; only those of
  * the wanted formats, when some are named.
  */
 async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise<Seed[]> {
@@ -134,7 +135,7 @@ async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise
         }
         for (const e of entries) {
             const id = detect(e.data, e.name ?? e.label).id;
-            if (id === 'mix' || id === 'meg' || id === 'pak') {
+            if (id === 'mix' || id === 'meg' || id === 'pak' || id === 'big') {
                 if (depth < 2) await visit(e.name ?? e.label, `${from} › ${e.label}`, e.data, depth + 1);
                 continue;
             }
@@ -146,8 +147,15 @@ async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise
     for (const root of roots) {
         for (const path of files(root)) {
             if (enough()) return seeds;
-            if (!/\.(mix|meg|pak)$/i.test(path) || statSync(path).size > 600 << 20) continue;
-            await visit(basename(path), path, new Uint8Array(readFileSync(path)), 0);
+            if (!/\.(mix|meg|pak|big)$/i.test(path) || statSync(path).size > 600 << 20) continue;
+            const data = new Uint8Array(readFileSync(path));
+            // A small archive is a seed itself, as well as where its files come from.
+            const id = detect(data, basename(path)).id;
+            if (data.length <= 256 << 10 && (!wanted || wanted.has(id)) && (perFormat.get(id) ?? 0) < 3) {
+                perFormat.set(id, (perFormat.get(id) ?? 0) + 1);
+                seeds.push({ name: basename(path), from: path, data });
+            }
+            await visit(basename(path), path, data, 0);
         }
     }
     return seeds;

@@ -2,7 +2,7 @@ import { TooBig } from '../core/limits';
 import { bytesLabel } from '../core/bytes';
 import type { Entry, FormatDescriptor, ParseContext, Parsed } from '../core/types';
 import { entropy, namedAs, signature, type Signature } from './identify';
-import { FORMATS, RAW, extension, extensionOf, namedByFile, namedFor } from './index';
+import { FORMATS, RAW, detect, extension, extensionOf, namedByFile, namedFor } from './index';
 import { sniffText } from './westwood/sniff';
 
 /**
@@ -124,7 +124,9 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
     // What the name and signature claim, and what reading it as that says.
     const textual = sniffText(data);
     const claimed = named.filter((f) => f.byNameAlone !== false || namedByFile(f, context.name ?? shownName ?? null));
-    const nameHolds = !ext || !claimed.length || fits.includes(format) || (textual && claimed.some((f) => f.id === 'text'));
+    // A file packed whole goes by the name of what it holds.
+    const wrapped = format.wraps && parsed?.entries?.length === 1 ? detect(parsed.entries[0].data, context.name ?? shownName ?? null) : null;
+    const nameHolds = !ext || !claimed.length || fits.includes(format) || (!!wrapped && fits.includes(wrapped)) || (textual && claimed.some((f) => f.id === 'text'));
     const signatureHolds = !signed || signed === format;
     const readsAlso: FormatDescriptor[] = [];
     if (!forced) {
