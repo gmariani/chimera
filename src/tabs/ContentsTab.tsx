@@ -88,7 +88,7 @@ export function ContentsTab({
         if (!file) return;
         let added: string[];
         try {
-            added = await engine.readNames(file.name, new Uint8Array(await file.arrayBuffer()));
+            added = await engine.readNames(file.name, await engine.read(file));
         } catch (e) {
             setMessage(`No names read from ${file.name}: ${e instanceof Error ? e.message : String(e)}`);
             return;

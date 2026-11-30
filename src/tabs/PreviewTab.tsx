@@ -277,7 +277,7 @@ function ImagesPreview({
 
     const loadPalette = async (file: File | undefined) => {
         if (!file) return;
-        const found = await engine.palettes(file.name, new Uint8Array(await file.arrayBuffer())).catch(() => []);
+        const found = await engine.palettes(file.name, await engine.read(file)).catch(() => []);
         add(found, true);
         setUseOwn(false);
         setNoPalettesIn(found.length ? null : file.name);

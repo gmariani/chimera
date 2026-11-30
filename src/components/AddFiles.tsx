@@ -1,3 +1,4 @@
+import { engine } from '../engine';
 import { useRef, useState } from 'react';
 import { Button, Spinner } from 'react-bootstrap';
 import { useLibrary } from '../lib/library';
@@ -14,7 +15,7 @@ export function AddFilesButton({ label = 'Add files…', variant = 'outline-ligh
         setBusy(true);
         try {
             let added = 0;
-            for (const f of files) added += await add(f.name, new Uint8Array(await f.arrayBuffer()));
+            for (const f of files) added += await add(f.name, await engine.read(f));
             setResult(added ? `Added ${added.toLocaleString('en-US')} file${added === 1 ? '' : 's'}.` : 'Already in use.');
         } finally {
             setBusy(false);

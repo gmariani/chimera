@@ -79,6 +79,31 @@ describe('the parsing engine', () => {
         expect(Object.keys(refs[2])).toEqual(['key']);
     });
 
+    it('sends a file the user gave as the File, for the worker to read, not as a copy of its bytes', async () => {
+        const log: FromPage[] = [];
+        const engine = new Engine(local(log, 'palettes'), 200);
+        const zip = concat(enc.encode('PK\x03\x04'), new Uint8Array(40).fill(7));
+        const data = await engine.read(new Blob([concat(gif(1), zip) as Uint8Array<ArrayBuffer>]));
+        const r = await engine.inspect(data, { name: 'a.gif', shownName: 'a.gif' });
+        expect(r.format.id).toBe('gif');
+        // What's inside it still comes back as a view of the page's own bytes, and goes as a place in them.
+        const after = r.parsed.entries!.find((e) => e.label.startsWith('after the end'))!;
+        expect(after.data.buffer).toBe(data.buffer);
+        await engine.inspect(after.data, { name: null, shownName: 'after the end.zip' });
+        const refs = log.filter((m) => m.request.op === 'inspect').map((m) => (m.request as { data: object }).data);
+        expect(Object.keys(refs[0]).sort()).toEqual(['blob', 'key']);
+        expect('parent' in refs[1]).toBe(true);
+        // Added to the files in use, and put back into a new worker after one is stopped: as the File again.
+        await engine.add('b.gif', await engine.read(new Blob([gif(2) as Uint8Array<ArrayBuffer>])), 'added');
+        await expect(engine.palettes('c.gif', gif(3))).rejects.toThrow(Stopped);
+        const adds = log.filter((m) => m.request.op === 'add').map((m) => Object.keys((m.request as { data: object }).data).sort());
+        expect(adds).toEqual([
+            ['blob', 'key'],
+            ['blob', 'key'],
+        ]);
+        expect((await engine.inspect(data, { name: 'a.gif', shownName: 'a.gif' })).format.id).toBe('gif');
+    }, 10_000);
+
     it("stops a read that hangs, says so, and won't read it that way again", async () => {
         const log: FromPage[] = [];
         const engine = new Engine(local(log, 'inspect'), 200);

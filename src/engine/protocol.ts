@@ -20,6 +20,8 @@ import type { Thumbnail } from './thumbnail';
 export type DataRef =
     | { key: number }
     | { key: number; data: Uint8Array }
+    /** A file the user gave, as the File itself: the worker reads its bytes, so the page needn't copy them across. */
+    | { key: number; blob: Blob }
     /** Part of another buffer. */
     | { key: number; parent: DataRef; offset: number; length: number };
 

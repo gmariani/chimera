@@ -1,3 +1,4 @@
+import { engine } from '../engine';
 import { useRef, useState, type DragEvent } from 'react';
 import { Alert, Button } from 'react-bootstrap';
 import { FormatsCarousel } from './Formats';
@@ -20,11 +21,11 @@ export function OpenPanel({ onOpen }: { onOpen: (file: OpenFile) => void }) {
         setError(null);
         setReading(file.name);
         try {
-            for (const other of others) await library.add(other.name, new Uint8Array(await other.arrayBuffer()));
+            for (const other of others) await library.add(other.name, await engine.read(other));
             onOpen({
                 name: file.name,
                 knownName: file.name,
-                data: new Uint8Array(await file.arrayBuffer()),
+                data: await engine.read(file),
             });
         } catch (e) {
             setError(`Couldn't read ${file.name}: ${e instanceof Error ? e.message : String(e)}`);

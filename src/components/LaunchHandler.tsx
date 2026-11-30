@@ -1,3 +1,4 @@
+import { engine } from '../engine';
 import { useEffect } from 'react';
 import type { OpenFile } from '../lib/inspect';
 import { useLibrary } from '../lib/library';
@@ -21,8 +22,8 @@ export function LaunchHandler({ onOpen }: { onOpen: (file: OpenFile) => void }) 
         queue?.setConsumer(async ({ files }) => {
             const [first, ...others] = await Promise.all(files.map((handle) => handle.getFile()));
             if (!first) return;
-            for (const other of others) await library.add(other.name, new Uint8Array(await other.arrayBuffer()));
-            onOpen({ name: first.name, knownName: first.name, data: new Uint8Array(await first.arrayBuffer()) });
+            for (const other of others) await library.add(other.name, await engine.read(other));
+            onOpen({ name: first.name, knownName: first.name, data: await engine.read(first) });
         });
         // Set once: the queue keeps its consumer, and hands it every launch after.
         // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -28,12 +28,21 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
         const known = store.get(ref.key);
         if (known) return known;
         let data: Uint8Array;
+        if ('blob' in ref) throw new Error(`The worker hasn't read buffer ${ref.key} yet.`);
         if ('data' in ref) data = ref.data;
         else if ('parent' in ref) data = resolve(ref.parent).subarray(ref.offset, ref.offset + ref.length);
         else throw new Error(`The worker doesn't have buffer ${ref.key}.`);
         store.set(ref.key, data);
         return data;
     };
+
+    /** Reads the files a request sends as Files (see DataRef), so resolve finds their bytes. Here, off the page's thread. */
+    const readAhead = async (ref: DataRef | undefined): Promise<void> => {
+        if (!ref || store.has(ref.key)) return;
+        if ('blob' in ref) store.set(ref.key, new Uint8Array(await ref.blob.arrayBuffer()));
+        else if ('parent' in ref) await readAhead(ref.parent);
+    };
+    const refsOf = (r: Request): (DataRef | undefined)[] => ['data' in r ? r.data : undefined, ...('beside' in r ? (r.beside ?? []).map((b) => b.data) : [])];
 
     /** Bytes of the worker's own, to send with a key so the page can send them back as one. */
     const own = (bytes: Uint8Array) => {
@@ -148,6 +157,7 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
         queue = queue.then(async () => {
             post({ id, type: 'start' });
             try {
+                for (const ref of refsOf(request)) await readAhead(ref);
                 const result = await run(request);
                 post({ id, type: 'done', result }, request.op === 'call' ? frameBuffers(result) : undefined);
             } catch (e) {

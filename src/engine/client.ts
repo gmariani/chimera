@@ -84,6 +84,8 @@ export class Engine {
     /** Keys the current worker has bytes for. */
     private known = new Set<number>();
     private readonly keys = new WeakMap<Uint8Array, number>();
+    /** The files the user gave, by the bytes read from them: sent to the worker as the File, not copied (see read). */
+    private readonly files = new WeakMap<Uint8Array, Blob>();
     /** Bytes that are part of other bytes, so they can be sent as a place in them. */
     private readonly origin = new WeakMap<Uint8Array, { parent: Uint8Array; offset: number }>();
     private readonly released = { keys: [] as number[], handles: [] as number[] };
@@ -230,6 +232,9 @@ export class Engine {
         this.known.add(key);
         const o = this.origin.get(data);
         if (o) return { key, parent: this.ref(o.parent), offset: o.offset, length: data.length };
+        // A file the user gave goes as the File: the worker reads it, and the page doesn't copy it on its own thread.
+        const file = this.files.get(data);
+        if (file) return { key, blob: file };
         // Only the bytes in view: a part of a bigger buffer would otherwise bring the whole buffer.
         return { key, data: whole(data) ? data : data.slice() };
     }
@@ -263,6 +268,17 @@ export class Engine {
     setNames(names: readonly string[]) {
         this.names = names;
         void this.request('Setting names', () => ({ op: 'names', names })).catch(() => {});
+    }
+
+    /**
+     * A file the user gave (opened, dropped, added), read. Its bytes are remembered with it, so the worker is sent the
+     * file to read for itself: sending the bytes would copy them on the page's thread, which for a big file (Red Alert
+     * 3's 670 MB of speech) stops the page for half a second.
+     */
+    async read(file: Blob): Promise<Uint8Array> {
+        const data = new Uint8Array(await file.arrayBuffer());
+        this.files.set(data, file);
+        return data;
     }
 
     async add(name: string, data: Uint8Array, how: SessionFile['how']): Promise<Results['add']> {
