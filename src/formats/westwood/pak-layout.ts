@@ -5,9 +5,10 @@ import { Bytes } from '../../core/bytes';
  * of Kyrandia, Lands of Lore). No signature and no count: just entries of a
  * 32-bit offset and a NUL-terminated 8.3 name, one after another, until:
  *
- * - version 1 (Eye of the Beholder): the header reaches the first file's
- *   offset; the last entry's offset is the end of the file (often garbage:
- *   the game kept its own table of sizes);
+ * - version 1 (Eye of the Beholder): an end offset alone, with no name,
+ *   takes the header to the first file's offset. It should be the size of the
+ *   archive, but in about half of Eye of the Beholder's it's garbage: the game
+ *   never reads it, and has a table of every file's size in EOB.EXE;
  * - version 2 (Dune II, Kyrandia 1): an offset of 0, and the last file runs to
  *   the end of the archive;
  * - version 3 (Kyrandia 2 and 3, Lands of Lore): an entry with an empty name
@@ -61,6 +62,12 @@ export function pakLayout(data: Uint8Array): PakLayout | null {
         if (first >= 0 && at === first) break;
         if (at + 4 > data.length || (first >= 0 && at > first)) return null;
         const offset = b.u32(at);
+        // Version 1: the end offset, with no name, is the header's last 4 bytes.
+        if (first >= 0 && at + 4 === first && offset !== 0) {
+            header.push({ at, length: 4, offset, name: '', kind: 'end' });
+            at += 4;
+            break;
+        }
         // Versions 2 and 3: an offset of 0 ends the list.
         if (offset === 0) {
             if (!header.length) return null;
@@ -85,10 +92,11 @@ export function pakLayout(data: Uint8Array): PakLayout | null {
     // The files start right where the header ends.
     if (first !== at) return null;
 
-    const listed = header.filter((e) => e.kind === 'file');
-    // Version 1 ends on the end marker; version 3 has one before its 0; version 2 has none.
+    if (!zero && header[header.length - 1].kind !== 'end') return null;
+    const listed = header.filter((e) => e.kind !== 'zero');
+    // Version 1 ends on its bare end offset; version 3 has an end entry (an empty name) before its 0; version 2 has none.
     const version: PakLayout['version'] = !zero ? 1 : listed[listed.length - 1].name === '' ? 3 : 2;
-    if (version !== 2) listed[listed.length - 1].kind = 'end';
+    if (version === 3) listed[listed.length - 1].kind = 'end';
     const files = listed.filter((e) => e.kind === 'file');
     if (!files.length || files.some((f) => f.name === '')) return null;
     for (let i = 0; i < files.length; i++) {

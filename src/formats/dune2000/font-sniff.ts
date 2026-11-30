@@ -37,3 +37,14 @@ export function sniffDune2000FontMap(data: Uint8Array): boolean {
     for (let i = 0; i < 256; i++) if (i <= 0x20 ? data[i] !== 0x20 : i < 0x7f ? data[i] !== i : data[i] < 0x20) return false;
     return true;
 }
+
+/**
+ * A font palette (FONTCOL.FPL): 256 colors of 4 bytes, blue, green, red and one unused, as 8-bit RGB. The game converts
+ * the first 16 (its colored font's pixels are 0 to 15), as OpenD2K found in its Graphlib_font_pal.
+ */
+export function fplPalette(data: Uint8Array): Uint8Array | null {
+    if (data.length !== 1024) return null;
+    const out = new Uint8Array(768);
+    for (let i = 0; i < 256; i++) out.set([data[i * 4 + 2], data[i * 4 + 1], data[i * 4]], i * 3);
+    return out;
+}

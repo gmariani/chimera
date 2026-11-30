@@ -13,6 +13,7 @@ export function sniffDune2000Map(data: Uint8Array): boolean {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const [width, height] = [view.getUint16(0, true), view.getUint16(2, true)];
     if (!width || !height || width > MOST_SIDE || height > MOST_SIDE || data.length !== 4 + width * height * 4) return false;
-    for (let at = 4; at < data.length; at += 4) if (view.getUint16(at, true) >= MOST_TILE) return false;
+    // The tile is the low 12 bits: the community patch's maps keep concrete and spice in the top 4.
+    for (let at = 4; at < data.length; at += 4) if ((view.getUint16(at, true) & 0xfff) >= MOST_TILE) return false;
     return true;
 }

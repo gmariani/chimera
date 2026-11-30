@@ -64,6 +64,31 @@ export function lcwLiterals(p: Uint8Array): number[] {
     return out;
 }
 
+/** LCW with runs: a byte repeated 4 times or more as a fill (0xFE, count, byte), the rest as literal copies, then the end marker. */
+export function lcwRuns(p: Uint8Array): number[] {
+    const out: number[] = [];
+    let literal: number[] = [];
+    const flush = () => {
+        for (let i = 0; i < literal.length; i += 63) {
+            const chunk = literal.slice(i, i + 63);
+            out.push(0x80 | chunk.length, ...chunk);
+        }
+        literal = [];
+    };
+    for (let i = 0; i < p.length;) {
+        let n = 1;
+        while (i + n < p.length && p[i + n] === p[i] && n < 0xffff) n++;
+        if (n >= 4) {
+            flush();
+            out.push(0xfe, n & 0xff, n >> 8, p[i]);
+            i += n;
+        } else literal.push(p[i++]);
+    }
+    flush();
+    out.push(0x80);
+    return out;
+}
+
 /** Dune II's text compression (dune2-text.ts): each pair of letters that has a code becomes that one byte (0x80 and up). */
 export function dune2Compress(text: string): number[] {
     const FIRST = ' etainosrlhcdupm';

@@ -17,8 +17,24 @@ import { sniffPdf } from './pdf/sniff';
 import { sniffDds } from './dds-sniff';
 import { sniffTga } from './tga-sniff';
 import { sniffDune2000Font, sniffDune2000FontMap } from './dune2000/font-sniff';
+import { sniffMission } from './dune2000/mission-sniff';
+import { sniffSoundRs } from './dune2000/sound-rs-sniff';
+import {
+    sniffArmour,
+    sniffBuildingExplosions,
+    sniffCampaign,
+    sniffCircles,
+    sniffPaletteRes,
+    sniffSpeed,
+    sniffTileAttributes,
+    sniffTileData,
+    sniffUiColours,
+    sniffUiMenus,
+} from './dune2000/tables-sniff';
+import { sniffTemplates } from './dune2000/templates-layout';
 import { sniffDune2000Graphics } from './dune2000/graphics-sniff';
 import { sniffDune2000Map } from './dune2000/map-sniff';
+import { sniffDecorations, sniffEobFont, sniffInf, sniffItems, sniffItemTypes, sniffLevelStates, sniffMaze, sniffSave, sniffVcn, sniffVmp } from './eob/sniff';
 import { sniffD2kLayout, sniffD2kStringTable } from './dune2000/strings-sniff';
 import { sniffWordFilter } from './dune2000/word-filter-sniff';
 import { sniffJascPalette } from './jasc-pal-sniff';
@@ -146,7 +162,8 @@ export const FORMATS: FormatDescriptor[] = [
     // Before CPS: an old CMP's RLE could look like a CPS header, but only a CMP decodes to exactly a picture.
     { id: 'cmp', name: 'Picture (CMP)', extensions: ['cmp'], sniff: sniffCmp, load: parserOf(() => import('./westwood/cmp')) },
     // Lands of Lore's .cmp sprites are CPS-style packed files.
-    { id: 'cps', name: 'Picture or packed file (CPS)', extensions: ['cps', 'cmp'], alsoNamed: LANGUAGES, sniff: sniffCps, load: parserOf(() => import('./westwood/cps')) },
+    // Eye of the Beholder packs its wall tiles this way, under their own names.
+    { id: 'cps', name: 'Picture or packed file (CPS)', extensions: ['cps', 'cmp'], alsoNamed: [...LANGUAGES, 'vcn', 'ecn'], sniff: sniffCps, load: parserOf(() => import('./westwood/cps')) },
     { id: 'vqa', name: 'Video (VQA)', extensions: ['vqa'], sniff: sniffVqa, load: parserOf(() => import('./westwood/vqa')) },
     { id: 'tmp', name: 'Isometric tiles (TS/RA2)', extensions: ['tmp', 'tem', 'sno', 'urb', 'des', 'lun', 'ubn'], sniff: sniffTmp, load: parserOf(() => import('./westwood/tmp')) },
     { id: 'vxl', name: 'Voxel model (TS/RA2)', extensions: ['vxl'], sniff: sniffVxl, companions: true, load: parserOf(() => import('./westwood/vxl')) },
@@ -189,9 +206,157 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'font-map-d2k', name: 'Character map (Dune 2000 FONT.BIN)', extensions: ['bin'], sniff: sniffDune2000FontMap, byNameAlone: false, load: parserOf(() => import('./dune2000/font-map')) },
     // Before text, which it also is: each byte shifted, so it can't be read as it is.
     { id: 'word-filter-d2k', name: 'Word filter (Dune 2000 NL.CFG)', extensions: ['cfg'], sniff: sniffWordFilter, byNameAlone: false, load: parserOf(() => import('./dune2000/word-filter')) },
+    { id: 'mission-d2k', name: 'Mission (Dune 2000)', extensions: ['mis'], sniff: sniffMission, byNameAlone: false, companions: true, load: parserOf(() => import('./dune2000/mission')) },
+    {
+        id: 'templates-d2k',
+        name: 'Rules (Dune 2000 Templates.bin)',
+        extensions: ['bin'],
+        fileNames: ['templates.bin'],
+        sniff: sniffTemplates,
+        byNameAlone: false,
+        load: parserOf(() => import('./dune2000/templates')),
+    },
+    { id: 'sound-rs', name: 'Sound effects (Dune 2000 SOUND.RS)', extensions: ['rs'], sniff: sniffSoundRs, byNameAlone: false, load: parserOf(() => import('./dune2000/sound-rs')) },
+    {
+        id: 'tileatr-d2k',
+        name: 'Tile attributes (Dune 2000 TILEATR)',
+        extensions: ['bin'],
+        fileNames: [1, 2, 3, 4, 5, 6, 7].map((n) => `tileatr${n}.bin`),
+        sniff: sniffTileAttributes,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./dune2000/tile-attributes')),
+    },
+    {
+        id: 'tiledata-d2k',
+        name: 'Special numbers (Dune 2000 TILEDATA.BIN)',
+        extensions: ['bin'],
+        fileNames: ['tiledata.bin'],
+        sniff: sniffTileData,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./dune2000/tile-data')),
+    },
+    { id: 'speed-d2k', name: 'Speeds (Dune 2000 SPEED.BIN)', extensions: ['bin'], fileNames: ['speed.bin'], sniff: sniffSpeed, byNameAlone: false, load: parserOf(() => import('./dune2000/speed')) },
+    {
+        id: 'armour-d2k',
+        name: 'Armor table (Dune 2000 ARMOUR.BIN)',
+        extensions: ['bin'],
+        fileNames: ['armour.bin'],
+        sniff: sniffArmour,
+        byNameAlone: false,
+        load: parserOf(() => import('./dune2000/armour')),
+    },
+    {
+        id: 'builexp-d2k',
+        name: 'Building explosions (Dune 2000 BUILEXP.BIN)',
+        extensions: ['bin'],
+        fileNames: ['builexp.bin'],
+        sniff: sniffBuildingExplosions,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./dune2000/building-explosions')),
+    },
+    {
+        id: 'circles-d2k',
+        name: 'Sight circles (Dune 2000 CIRCLES.BIN)',
+        extensions: ['bin'],
+        fileNames: ['circles.bin'],
+        sniff: sniffCircles,
+        byNameAlone: false,
+        load: parserOf(() => import('./dune2000/circles')),
+    },
+    // Known only by their names: nothing in their small numbers tells them from other bytes.
+    {
+        id: 'vars-d2k',
+        name: 'Game variables (Dune 2000 VARS.BIN)',
+        extensions: ['bin'],
+        fileNames: ['vars.bin'],
+        sniff: () => false,
+        byNameAlone: false,
+        load: parserOf(() => import('./dune2000/vars')),
+    },
+    {
+        id: 'techpos-d2k',
+        name: 'Starting units (Dune 2000 TECHPOS.BIN)',
+        extensions: ['bin'],
+        fileNames: ['techpos.bin'],
+        sniff: () => false,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./dune2000/techpos')),
+    },
+    {
+        id: 'house-colors-d2k',
+        name: 'House colors (Dune 2000 COLOURS.BIN)',
+        extensions: ['bin'],
+        fileNames: ['colours.bin'],
+        sniff: () => false,
+        byNameAlone: false,
+        load: parserOf(() => import('./dune2000/house-colors')),
+    },
+    {
+        id: 'shading-d2k',
+        name: 'Shading tables (Dune 2000 PALETTE.RES)',
+        extensions: ['res'],
+        fileNames: ['palette.res'],
+        sniff: sniffPaletteRes,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./dune2000/shading-tables')),
+    },
+    { id: 'fpl-d2k', name: 'Font palette (Dune 2000 FONTCOL.FPL)', extensions: ['fpl'], sniff: () => false, load: parserOf(() => import('./dune2000/font-palette')) },
+    { id: 'ui-colors-d2k', name: 'Menu colors (Dune 2000 COLOURS.UIB)', extensions: ['uib'], sniff: sniffUiColours, byNameAlone: false, load: parserOf(() => import('./dune2000/ui-colors')) },
+    { id: 'menus-d2k', name: 'Menus (Dune 2000 MENUS.UIB)', extensions: ['uib'], sniff: sniffUiMenus, byNameAlone: false, load: parserOf(() => import('./dune2000/menus')) },
+    {
+        id: 'campaign-d2k',
+        name: 'Campaign (Dune 2000 CAMPAIGN.UIB)',
+        extensions: ['uib'],
+        fileNames: ['campaign.uib'],
+        sniff: sniffCampaign,
+        byNameAlone: false,
+        load: parserOf(() => import('./dune2000/campaign')),
+    },
     // COLOURS.UIB, MENUS.UIB and CAMPAIGN.UIB are laid out otherwise: a .uib name alone doesn't make a string table.
     { id: 'uib', name: 'String table (Dune 2000 UIB)', extensions: ['uib'], sniff: sniffD2kStringTable, byNameAlone: false, load: parserOf(() => import('./dune2000/uib')) },
     { id: 'uil', name: 'Screen layout (Dune 2000 UIL)', extensions: ['uil'], sniff: sniffD2kLayout, byNameAlone: false, companions: true, load: parserOf(() => import('./dune2000/uil')) },
+    // Eye of the Beholder. Its .DAT, .INF, .MAZ and .SAV are names other files go by too: only what's in them counts.
+    { id: 'vcn-eob', name: 'Wall tiles (Eye of the Beholder VCN)', extensions: ['vcn', 'ecn'], sniff: sniffVcn, companions: true, load: parserOf(() => import('./eob/vcn')) },
+    { id: 'vmp-eob', name: 'View of the dungeon (Eye of the Beholder VMP)', extensions: ['vmp', 'emp'], sniff: sniffVmp, companions: true, load: parserOf(() => import('./eob/vmp')) },
+    { id: 'maz-eob', name: 'Maze (Eye of the Beholder MAZ)', extensions: ['maz'], sniff: sniffMaze, byNameAlone: false, companions: true, load: parserOf(() => import('./eob/maze')) },
+    { id: 'inf-eob', name: 'Level (Eye of the Beholder INF)', extensions: ['inf', 'dro', 'elo'], sniff: sniffInf, byNameAlone: false, load: parserOf(() => import('./eob/inf')) },
+    { id: 'dec-eob', name: 'Decorations (Eye of the Beholder DAT)', extensions: ['dat', 'dec'], sniff: sniffDecorations, byNameAlone: false, load: parserOf(() => import('./eob/decorations')) },
+    { id: 'items-eob', name: 'Items (Eye of the Beholder ITEM.DAT)', extensions: ['dat'], fileNames: ['item.dat'], sniff: sniffItems, byNameAlone: false, load: parserOf(() => import('./eob/items')) },
+    {
+        id: 'item-types-eob',
+        name: 'Item types (Eye of the Beholder ITEMTYPE.DAT)',
+        extensions: ['dat'],
+        fileNames: ['itemtype.dat'],
+        sniff: sniffItemTypes,
+        byNameAlone: false,
+        load: parserOf(() => import('./eob/item-types')),
+    },
+    {
+        id: 'save-eob',
+        name: 'Saved game (Eye of the Beholder)',
+        extensions: ['sav'],
+        fileNames: ['eobdata.sav'],
+        sniff: sniffSave,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./eob/save')),
+    },
+    {
+        id: 'levels-eob',
+        name: 'Levels as they stand (Eye of the Beholder LEVELS.TMP)',
+        extensions: ['tmp'],
+        fileNames: ['levels.tmp'],
+        sniff: sniffLevelStates,
+        byNameAlone: false,
+        load: parserOf(() => import('./eob/levels')),
+    },
+    // Before the other fonts: its size and 128 offsets must fit the file.
+    { id: 'fnt-eob', name: 'Font (Westwood v2: Eye of the Beholder)', extensions: ['fnt'], sniff: sniffEobFont, load: parserOf(() => import('./eob/font')) },
     // Before Westwood's fonts, whose header can look like its: its 256 characters must end the file exactly.
     { id: 'fnt-d2k', name: 'Font (Dune 2000)', extensions: ['fnt'], sniff: sniffDune2000Font, companions: true, load: parserOf(() => import('./dune2000/font')) },
     { id: 'fnt-ts', name: 'Font (1-bit: TS, RA2, Nox)', extensions: ['fnt'], sniff: sniffUnicodeFont, byNameAlone: false, load: parserOf(() => import('./westwood/font-ts')) },
@@ -222,6 +387,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },
+    { id: 'gzip', name: 'gzip-compressed file', extensions: ['gz', 'tgz', 'gzip'], sniff: (d) => d[0] === 0x1f && d[1] === 0x8b && d[2] === 8, load: parserOf(() => import('./gzip')) },
     { id: 'cab', name: 'Microsoft cabinet (CAB)', extensions: ['cab'], sniff: sniffCab, load: parserOf(() => import('./cab')) },
     // Word opens RTF under .doc, and readmes ship that way (Counterstrike's README.DOC is RTF): the name alone doesn't make a file a compound file.
     {
@@ -341,6 +507,23 @@ export function extensionOf(format: FormatDescriptor): string {
     return format.extensions[0];
 }
 
+/** The file name without its folders, in lower case: what `fileNames` are matched against. */
+export function baseName(name: string | null): string | null {
+    return name ? name.replace(/^.*[\\/]/, '').toLowerCase() : null;
+}
+
+/** Whether the name is one of the format's: its extension, or a whole name it goes by. */
+export function namedFor(format: FormatDescriptor, name: string | null): boolean {
+    const ext = extension(name);
+    return (ext !== null && format.extensions.includes(ext)) || namedByFile(format, name);
+}
+
+/** Whether it's one of the whole names the format goes by: enough on its own, unlike a shared extension. */
+export function namedByFile(format: FormatDescriptor, name: string | null): boolean {
+    const base = baseName(name);
+    return base !== null && !!format.fileNames?.includes(base);
+}
+
 export function extension(name: string | null): string | null {
     const match = name?.match(/\.([^./\\]+)$/);
     return match ? match[1].toLowerCase() : null;
@@ -351,8 +534,7 @@ export function extension(name: string | null): string | null {
  * both match (or when none do).
  */
 export function detect(data: Uint8Array, name: string | null): FormatDescriptor {
-    const ext = extension(name);
-    const byName = (f: FormatDescriptor) => ext !== null && f.extensions.includes(ext);
+    const byName = (f: FormatDescriptor) => namedFor(f, name);
     const sniffed = FORMATS.filter((f) => {
         try {
             return f.sniff(data);
@@ -360,5 +542,5 @@ export function detect(data: Uint8Array, name: string | null): FormatDescriptor 
             return false;
         }
     });
-    return sniffed.find(byName) ?? sniffed[0] ?? FORMATS.find((f) => f.byNameAlone !== false && byName(f)) ?? RAW;
+    return sniffed.find(byName) ?? sniffed[0] ?? FORMATS.find((f) => namedByFile(f, name)) ?? FORMATS.find((f) => f.byNameAlone !== false && byName(f)) ?? RAW;
 }

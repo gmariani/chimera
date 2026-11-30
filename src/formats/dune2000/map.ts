@@ -5,23 +5,27 @@ import { drawLabel, nearest } from '../westwood/map-labels';
 import { expandPalette } from '../westwood/vga';
 import { r8Frames } from './graphics-sniff';
 import { d2kStrings } from './strings-sniff';
+import { templateNames, titleCase, type TemplateNames } from './templates-layout';
 
 /**
  * Dune 2000's maps (.MAP, made by Intelligent Games): the campaign's, each beside its mission (_A1V1.MIS beside
  * A1V1.MAP), and the multiplayer ones, which have none. A 16-bit width and height, then 4 bytes a cell, row by row: a
- * tile number (one of the 800 32 × 32 tiles of a tile set, BLOX*.R8) and a special number, which puts something on the
- * cell when the map starts. 1 and 2 are thin and thick spice, 23 where a player starts and 41 to 45 spice blooms; the
- * rest are TILEDATA.BIN's, a 4-byte entry for each of 1,000 numbers: the unit (or with its top bit set, the building),
- * its side, and two bytes more. A number with no entry places nothing.
+ * tile word (the tile, one of the 800 32 × 32 tiles of a tile set, BLOX*.R8) and a special number, which puts something
+ * on the cell when the map starts. 1 and 2 are thin and thick spice, 23 where a player starts and 41 to 45 spice blooms;
+ * the rest are TILEDATA.BIN's, a 4-byte entry for each of 1,000 numbers: a 16-bit index (of a unit or building group),
+ * its side and its kind. A number with no entry places nothing. The community patch (D2kEditor 3 and its game) adds
+ * numbers from 0x1000 up that say what they place themselves, and concrete and spice in the tile word's top 4 bits.
  *
  * The map doesn't name its tile set: its mission does (a 200-byte name at 66,968 in the 68,066-byte .MIS), and maps
  * without one use BLOXBGBS, as all of the game's multiplayer maps do.
  *
  * The layout as OpenRA reads it (D2kMapImporter.cs in its D2k mod, GPL 3; facts only, no code taken), with its table
  * of what each number places, checked against TILEDATA.BIN (which corrects it at 720, the Mercenaries' engineer, and
- * adds 218, 418 and 665); the special numbers built into the game, the tile set's place in the mission and BLOXBGBS
- * for the multiplayer maps as the Dune 2000 community's forums (forum.dune2k.com) describe them. Names are the game's
- * own, from its TEXT.UIB. Checked against all 69 of Dune 2000's maps.
+ * adds 218, 418 and 665); TILEDATA.BIN's kinds, the patch's numbers and tile bits, and the blooms' bursts as D2kEditor
+ * reads them (_structures.pas, _renderer.pas, misc_objects.ini; MIT) and OpenD2K documents them (docs/formats.md, GPL 3;
+ * facts only); the special numbers built into the game, the tile set's place in the mission and BLOXBGBS for the
+ * multiplayer maps as the Dune 2000 community's forums (forum.dune2k.com) describe them. Names are the game's own, from
+ * its TEXT.UIB, or Templates.bin's when it's among the files in use. Checked against all 69 of Dune 2000's maps.
  */
 
 const TILE = 32;
@@ -47,6 +51,8 @@ const SIDE_COLORS: [number, number, number][] = [
 /** Buildings and units by their number in TILEDATA.BIN, as TEXT.UIB names them. */
 const BUILDINGS: Record<number, string> = {
     0: 'Construction Yard',
+    1: 'Concrete',
+    2: 'Concrete (second kind)',
     3: 'Wind Trap',
     4: 'Barracks',
     5: 'Sietch',
@@ -67,8 +73,8 @@ const BUILDINGS: Record<number, string> = {
     20: 'Harkonnen Palace',
     21: 'Ordos Palace',
     22: 'Emperor’s Palace',
-    // A second kind of outpost: the Harkonnen's, Ordos' and Smugglers' have it as well as the usual one.
-    23: 'Outpost',
+    // SP_OUTPOST: the Harkonnen's, Ordos' and Smugglers' special outposts, as well as their usual ones.
+    23: 'Modified Outpost',
 };
 const UNITS: Record<number, string> = {
     0: 'Light Infantry',
@@ -86,11 +92,15 @@ const UNITS: Record<number, string> = {
     13: 'Siege Tank',
     14: 'Sonic Tank',
     15: 'Devastator',
+    3: 'Thumper Infantry',
     16: 'Carryall',
+    17: 'Ornithopter',
     18: 'Fremen',
     19: 'Fremen',
     20: 'Saboteur',
+    21: 'Death Hand Missile',
     22: 'Sandworm',
+    23: 'Frigate',
 };
 
 /** What the shipped TILEDATA.BIN places for each number, a side at a time: [number, building or unit, its number]. */
@@ -135,16 +145,43 @@ const SHIPPED: [number, 'b' | 'u', number][][] = [
     [[20, 'u', 22]],
 ];
 
-/** What a special number places: spice, a start, a bloom, or a building or unit of a side. */
-type Special = { kind: 'thin' | 'thick' | 'start' | 'bloom' } | { kind: 'object'; building: boolean; number: number; side: number } | { kind: 'nothing' };
+/** How many times each spice bloom bursts, as D2kEditor's misc_objects.ini has them. */
+const BLOOMS: Record<number, string> = { 41: '5 times', 42: '10 times', 43: '25 times', 44: '50 times', 45: 'without end' };
 
-function objectName(o: { building: boolean; number: number; side: number }): string {
-    const name = (o.building ? BUILDINGS : UNITS)[o.number] ?? `${o.building ? 'building' : 'unit'} ${o.number}`;
-    if (o.side === 7) return name;
-    return `${SIDES[o.side] ?? `side ${o.side}`} ${name}`;
+/** What a special number places: spice, a start, a bloom, a building or unit of a side, a misc object or an explosion. */
+type Special =
+    | { kind: 'thin' | 'thick' | 'start' }
+    | { kind: 'bloom'; times: string }
+    | { kind: 'object'; building: boolean; number: number; side: number; template?: boolean; stealth?: boolean }
+    | { kind: 'misc'; number: number }
+    | { kind: 'explosion'; number: number; side: number }
+    | { kind: 'nothing' };
+
+/** Names from Templates.bin, when it's among the files in use. */
+type Templates = TemplateNames | null;
+
+function objectKind(o: { building: boolean; number: number; side: number; template?: boolean; stealth?: boolean }, t: Templates): string {
+    // The community patch names a template, not a group: its name is in Templates.bin.
+    const name = o.template
+        ? (o.building ? t?.buildings : t?.units)?.[o.number]
+            ? titleCase((o.building ? t!.buildings : t!.units)[o.number])
+            : `${o.building ? 'building' : 'unit'} template ${o.number}`
+        : ((o.building ? BUILDINGS : UNITS)[o.number] ?? (t && titleCase((o.building ? t.buildingGroups : t.unitGroups)[o.number] ?? ''))) || `${o.building ? 'building' : 'unit'} group ${o.number}`;
+    return `${name}${o.stealth ? ', stealthed' : ''}`;
 }
 
-/** What a special number places: those built into the game, then TILEDATA.BIN's (the one in use, or the shipped one's). */
+function objectName(o: { building: boolean; number: number; side: number; template?: boolean; stealth?: boolean }, t: Templates): string {
+    const kind = objectKind(o, t);
+    return o.side === 7 ? kind : `${SIDES[o.side] ?? `side ${o.side}`} ${kind}`;
+}
+
+/**
+ * What a special number places. Those built into the game first (spice, starts, blooms); then, from 0x1000 up, the
+ * community patch's numbers, which say what they place themselves (0x8000 a misc object; 0x4000 a unit, its template in
+ * the low 6 bits and its side in the 3 above, 0x1000 making it stealthed; 0x2000 a building, its template in the low 7
+ * and its side above; 0x1000 an explosion); the rest TILEDATA.BIN's (the one in use, or the shipped one's): a 16-bit
+ * index, a side, and its kind (0 a unit group, 128 a building group, 1 a misc object, 2 an explosion, 255 nothing).
+ */
 function specials(tileData: Uint8Array | null): (n: number) => Special {
     const shipped = new Map<number, Special>();
     SHIPPED.forEach((list, side) => list.forEach(([n, kind, number]) => shipped.set(n, { kind: 'object', building: kind === 'b', number, side })));
@@ -152,16 +189,23 @@ function specials(tileData: Uint8Array | null): (n: number) => Special {
         if (n === 1) return { kind: 'thin' };
         if (n === 2) return { kind: 'thick' };
         if (n === 23) return { kind: 'start' };
-        if (n >= 41 && n <= 45) return { kind: 'bloom' };
+        if (BLOOMS[n]) return { kind: 'bloom', times: BLOOMS[n] };
+        if (n & 0x8000) return { kind: 'misc', number: n & 0x7fff };
+        if (n & 0x4000) return { kind: 'object', building: false, number: n & 63, side: (n >> 6) & 7, template: true, stealth: (n & 0x1000) !== 0 };
+        if (n & 0x2000) return { kind: 'object', building: true, number: n & 127, side: (n >> 7) & 7, template: true };
+        if (n & 0x1000) return { kind: 'explosion', number: n & 127, side: (n >> 7) & 7 };
         if (!tileData) return shipped.get(n) ?? { kind: 'nothing' };
         if (n * 4 + 4 > tileData.length) return { kind: 'nothing' };
-        const [number, , side, flags] = tileData.subarray(n * 4, n * 4 + 4);
-        if (number === 0xff && side === 0xff) return { kind: 'nothing' };
-        return { kind: 'object', building: (flags & 0x80) !== 0, number, side };
+        const index = tileData[n * 4] | (tileData[n * 4 + 1] << 8);
+        const [side, type] = [tileData[n * 4 + 2], tileData[n * 4 + 3]];
+        if (type === 0 || type === 128) return { kind: 'object', building: type === 128, number: index, side };
+        if (type === 1) return { kind: 'misc', number: index };
+        if (type === 2) return { kind: 'explosion', number: index, side };
+        return { kind: 'nothing' };
     };
 }
 
-const describe = (s: Special): string =>
+const describe = (s: Special, t: Templates): string =>
     s.kind === 'thin'
         ? 'thin spice'
         : s.kind === 'thick'
@@ -169,10 +213,14 @@ const describe = (s: Special): string =>
           : s.kind === 'start'
             ? 'where a player starts'
             : s.kind === 'bloom'
-              ? 'a spice bloom'
+              ? `a spice bloom, bursting ${s.times}`
               : s.kind === 'object'
-                ? objectName(s)
-                : '';
+                ? objectName(s, t)
+                : s.kind === 'misc'
+                  ? `misc object ${s.number}`
+                  : s.kind === 'explosion'
+                    ? `explosion ${s.number}${t?.explosions[s.number] ? ` (${t.explosions[s.number]})` : ''}`
+                    : '';
 
 /** The tile set a mission names, when it's laid out as the game's are and the name is one. */
 function missionTileSet(mission: Uint8Array): string | null {
@@ -193,7 +241,10 @@ const parser: FormatParser = {
                 `This isn’t a Dune 2000 map: it says it’s ${width} × ${height} cells, which would take ${(4 + width * height * 4).toLocaleString('en-US')} bytes, but it has ${data.length.toLocaleString('en-US')}.`
             );
         const cells = width * height;
-        const tileAt = (i: number) => view.getUint16(4 + i * 4, true);
+        // The tile word: the tile in the low 12 bits. The community patch's maps use the top 4: bit 12 concrete, owned by
+        // the side in bits 13 to 15; without it, those bits are how much spice (1 and 2 thin, 3 and up thick).
+        const wordAt = (i: number) => view.getUint16(4 + i * 4, true);
+        const tileAt = (i: number) => wordAt(i) & 0xfff;
         const specialAt = (i: number) => view.getUint16(6 + i * 4, true);
         const warnings: string[] = [];
         const links: Link[] = [];
@@ -204,12 +255,20 @@ const parser: FormatParser = {
         const tileDataFile = context.find?.('TILEDATA.BIN').find((c) => c.data.length === 4000);
         if (context.find) links.push({ name: 'TILEDATA.BIN', role: 'What each special number places', source: tileDataFile?.source });
         const special = specials(tileDataFile?.data ?? null);
+        // Templates.bin, for the names of what the community patch's numbers place (and groups past the shipped game's).
+        const templatesFile = context.find?.('TEMPLATES.BIN')[0];
+        const templates = templatesFile ? templateNames(templatesFile.data) : null;
+        if (templatesFile) links.push({ name: 'TEMPLATES.BIN', role: 'The names of units and buildings', source: templatesFile.source });
 
         // Each kind of special, counted; and what's past the tile set's tiles.
         const counts = new Map<number, number>();
         let pastTiles = 0;
+        let concreteCells = 0;
+        let spiceCells = 0;
         for (let i = 0; i < cells; i++) {
             if (tileAt(i) >= TILES) pastTiles++;
+            if (wordAt(i) & 0x1000) concreteCells++;
+            else if (wordAt(i) >> 13) spiceCells++;
             const s = specialAt(i);
             if (s) counts.set(s, (counts.get(s) ?? 0) + 1);
         }
@@ -269,10 +328,18 @@ const parser: FormatParser = {
         };
         let starts = 0;
         for (let i = 0; i < cells; i++) {
+            const [x0, y0] = [(i % width) * scale, Math.floor(i / width) * scale];
+            const word = wordAt(i);
+            if (word & 0x1000) {
+                // The patch's concrete: diagonal lines in its owner's color.
+                for (let y = 0; y < scale; y++) for (let x = 0; x < scale; x++) if ((x + y) % 4 === 0) put(x0 + x, y0 + y, sideColor[word >> 13] ?? odd);
+            } else if (word >> 13) {
+                const color = word >> 13 >= 3 ? thick : thin;
+                for (let y = 0; y < scale; y += 2) for (let x = (y / 2) % 2; x < scale; x += 2) put(x0 + x, y0 + y, color);
+            }
             const n = specialAt(i);
             if (!n) continue;
             const s = special(n);
-            const [x0, y0] = [(i % width) * scale, Math.floor(i / width) * scale];
             if (s.kind === 'thin' || s.kind === 'thick') {
                 // Spice as dots: thin every other pixel of every other row, thick every other pixel of every row.
                 const step = s.kind === 'thin' ? 2 : 1;
@@ -304,6 +371,10 @@ const parser: FormatParser = {
                 for (let y = inset; y < scale - inset; y++)
                     for (let x = inset; x < scale - inset; x++)
                         put(x0 + x, y0 + y, y === inset || x === inset || y === scale - inset - 1 || x === scale - inset - 1 ? dark : (sideColor[s.side] ?? odd));
+            } else if (s.kind === 'misc' || s.kind === 'explosion') {
+                // A diamond: light for a misc object, spice-colored for an explosion.
+                for (let y = 0; y < scale; y++)
+                    for (let x = 0; x < scale; x++) if (Math.abs(x + 0.5 - scale / 2) + Math.abs(y + 0.5 - scale / 2) <= scale / 3) put(x0 + x, y0 + y, s.kind === 'misc' ? light : thick);
             } else {
                 // What places nothing: outlined, so it can be found.
                 for (let k = 0; k < scale; k++)
@@ -323,11 +394,15 @@ const parser: FormatParser = {
         if (total('thick')) legend.push({ label: `Thick spice (${cellCount(total('thick'))})`, index: thick });
         if (starts) legend.push({ label: `Where players start, numbered in the map’s order (${starts})`, index: light });
         if (total('bloom')) legend.push({ label: `Spice blooms (${total('bloom')})`, index: thick });
+        if (total('misc')) legend.push({ label: `Misc objects (${total('misc')}), the community patch’s crates and mines`, index: light });
+        if (total('explosion')) legend.push({ label: `Explosions (${total('explosion')})`, index: thick });
+        if (spiceCells) legend.push({ label: `Spice in the tile word, the community patch’s (${cellCount(spiceCells)})`, index: thin });
+        if (concreteCells) legend.push({ label: `Concrete in the tile word, the community patch’s (${cellCount(concreteCells)}): lines in its owner’s color`, index: light });
         const bySide = new Map<number, Map<string, number>>();
         for (const [n, c] of objects) {
             const s = special(n) as Extract<Special, { kind: 'object' }>;
             const names = bySide.get(s.side) ?? new Map<string, number>();
-            const name = (s.building ? BUILDINGS : UNITS)[s.number] ?? `${s.building ? 'building' : 'unit'} ${s.number}`;
+            const name = objectKind(s, templates);
             names.set(name, (names.get(name) ?? 0) + c);
             bySide.set(s.side, names);
         }
@@ -356,8 +431,10 @@ const parser: FormatParser = {
             for (let x = 0; x < width; x++) {
                 const i = y * width + x;
                 const n = specialAt(i);
-                const said = n ? describe(special(n)) || `special ${n}: places nothing` : '';
-                children.push(field(`(${x}, ${y})`, 4 + i * 4, 4, `tile ${tileAt(i)}${said ? `, ${said}` : ''}`));
+                const said = n ? describe(special(n), templates) || `special ${n}: places nothing` : '';
+                const word = wordAt(i);
+                const extra = word & 0x1000 ? `, concrete (${SIDES[word >> 13]}’s)` : word >> 13 ? `, spice ${word >> 13} (${word >> 13 >= 3 ? 'thick' : 'thin'})` : '';
+                children.push(field(`(${x}, ${y})`, 4 + i * 4, 4, `tile ${tileAt(i)}${extra}${said ? `, ${said}` : ''}`));
             }
             fields.push({ name: `Row ${y}`, offset: 4 + y * width * 4, length: width * 4, children });
         }
@@ -381,6 +458,14 @@ const parser: FormatParser = {
                             : `${tileSetName}, as maps without a mission use (_${stem}.MIS isn’t among the files in use)`,
                 ],
                 ['Spice', total('thin') + total('thick') ? `${plural(total('thin'), 'cell', 'cells')} thin, ${total('thick').toLocaleString('en-US')} thick` : 'none'],
+                ...(concreteCells + spiceCells
+                    ? [
+                          [
+                              'The community patch’s',
+                              `${[concreteCells ? `${plural(concreteCells, 'cell', 'cells')} of concrete` : '', spiceCells ? `${plural(spiceCells, 'cell', 'cells')} of spice` : ''].filter(Boolean).join(', ')} in the tile word: the original game reads those bits as part of the tile`,
+                          ] as [string, string],
+                      ]
+                    : []),
                 ...(starts ? [['Players start', `at ${plural(starts, 'place', 'places')}`] as [string, string]] : []),
                 ...(buildings + units
                     ? [

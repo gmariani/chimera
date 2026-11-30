@@ -38,6 +38,14 @@ export const GAMES = {
         repoGuesses: ['samples/westwood/dune II', 'samples/westwood/Dune II'],
         steamGuesses: [],
     },
+    eyeOfTheBeholder: {
+        name: 'Eye of the Beholder',
+        env: 'CHIMERA_EOB',
+        marker: ['EOBDATA1.PAK'],
+        hint: 'the folder with EOBDATA1.PAK to EOBDATA6.PAK',
+        repoGuesses: ['samples/westwood/eye-of-beholder'],
+        steamGuesses: [],
+    },
     cncRemastered: {
         name: 'C&C Remastered Collection',
         env: 'CHIMERA_CNC_REMASTERED',

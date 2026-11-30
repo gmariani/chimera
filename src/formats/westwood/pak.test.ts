@@ -13,7 +13,8 @@ const u32 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 
 /** A PAK of these files, as each version writes it. `end` overrides the end offset (versions 1 and 3). */
 function build(version: 1 | 2 | 3, files: [string, Uint8Array][], { end, after = [] }: { end?: number; after?: number[] } = {}): Uint8Array {
     const names = files.map(([name]) => [...enc.encode(name), 0]);
-    const marker = version === 2 ? 0 : 5; // version 1 and 3's end entry: an offset and an empty name
+    // Version 1's end offset stands alone; version 3's has an empty name after it.
+    const marker = version === 2 ? 0 : version === 1 ? 4 : 5;
     const terminator = version === 1 ? 0 : 4;
     const headerSize = names.reduce((n, name) => n + 4 + name.length, 0) + marker + terminator;
     const header: number[] = [];
@@ -22,7 +23,7 @@ function build(version: 1 | 2 | 3, files: [string, Uint8Array][], { end, after =
         header.push(...u32(at), ...names[i]);
         at += data.length;
     }
-    if (version !== 2) header.push(...u32(end ?? at), 0);
+    if (version !== 2) header.push(...u32(end ?? at), ...(version === 3 ? [0] : []));
     if (version !== 1) header.push(...u32(0));
     return Uint8Array.from([...header, ...files.flatMap(([, data]) => [...data]), ...after]);
 }
@@ -48,10 +49,11 @@ describe('Westwood PAK', () => {
         expect(r.fields[0].length + r.fields[1].length).toBe(data.length);
     });
 
-    it("takes the archive's end when version 1's end offset is garbage, and says so", () => {
+    it("takes the archive's end when version 1's end offset is garbage, as Eye of the Beholder's often is, and only notes it", () => {
         const r = parse(build(1, files, { end: 0x7fffffff }));
         expect(r.entries!.at(-1)!.data).toEqual(enc.encode('the end'));
-        expect(r.warnings.join()).toMatch(/end offset \(2,147,483,647\) can't be where the last file ends/);
+        expect(r.warnings).toEqual(['1 file is empty (0 bytes).']);
+        expect(r.fields[0].children!.at(-1)!.value).toBe('2,147,483,647: garbage, not used');
     });
 
     it('flags data hidden after the last file of a version 3 archive', async () => {

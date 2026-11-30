@@ -153,7 +153,7 @@ export function signature(data: Uint8Array): Signature | null {
         };
     if (ascii(data, 0, 'Rar!\x1a\x07')) return { name: 'RAR archive', ext: 'rar', length: 6 };
     if (bytes(data, 0, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) return { name: '7-Zip archive', ext: '7z', length: 6 };
-    if (bytes(data, 0, [0x1f, 0x8b, 0x08])) return { name: 'gzip-compressed data', ext: 'gz', length: 3 };
+    if (bytes(data, 0, [0x1f, 0x8b, 0x08])) return { name: 'gzip-compressed data', ext: 'gz', exts: ['gz', 'tgz', 'gzip'], format: 'gzip', length: 3 };
     if (ascii(data, 0, 'BZh') && data[3] >= 0x31 && data[3] <= 0x39) return { name: 'bzip2-compressed data', ext: 'bz2', length: 4 };
     if (bytes(data, 0, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])) return { name: 'xz-compressed data', ext: 'xz', length: 6 };
     if (bytes(data, 0, [0x28, 0xb5, 0x2f, 0xfd])) return { name: 'Zstandard-compressed data', ext: 'zst', length: 4 };

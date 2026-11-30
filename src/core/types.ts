@@ -405,6 +405,11 @@ export interface FormatDescriptor {
     sniff(data: Uint8Array): boolean;
     /** False when the extension is shared by other files too (.dat, .bin), so it only counts alongside a sniff. */
     byNameAlone?: boolean;
+    /**
+     * Whole file names that say what it is, as a game looks for them (Dune 2000's VARS.BIN): a file by one of these
+     * names is taken for it as one with its extension would be, though the extension alone doesn't suggest it.
+     */
+    fileNames?: string[];
     /** Other extensions its files go by, which don't by themselves suggest it (TD's sprites named for a theater: .tem, .sno). Only used to tell a misnamed file from one named the way the games name them. */
     alsoNamed?: string[];
     /** The parser uses `find`, so its result can change when the user opens more files. */

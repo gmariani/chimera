@@ -1,6 +1,6 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { Field, FormatParser, IndexedImage, Link } from '../../core/types';
-import { D2K_FONT_GLYPHS, d2kFontGlyphs } from './font-sniff';
+import { D2K_FONT_GLYPHS, d2kFontGlyphs, fplPalette } from './font-sniff';
 
 /**
  * Dune 2000's fonts (FONT.FNT, and FONTCOL.FNT in color), made by Intelligent Games rather than Westwood, in a format
@@ -14,8 +14,8 @@ import { D2K_FONT_GLYPHS, d2kFontGlyphs } from './font-sniff';
  * among the files in use, each character is named by the letters drawn with it.
  *
  * As ModdingWiki's "Dune 2000 Font" describes it (https://moddingwiki.shikadi.net/wiki/Dune_2000_Font), after Roman
- * "Siberian GRemlin" Lotchenov's research. FONTCOL.FNT's pixels are 0 to 14: drawn here as shades, since the palette
- * they're shown in (FONTCOL.FPL, presumably) isn't documented.
+ * "Siberian GRemlin" Lotchenov's research. FONTCOL.FNT's pixels are 0 to 15, colors of FONTCOL.FPL (as OpenD2K found in
+ * the game; docs/formats.md, GPL 3, facts only): drawn in them when it's among the files in use, and as shades without.
  */
 
 const cp1252 = new TextDecoder('windows-1252');
@@ -73,6 +73,11 @@ const parser: FormatParser = {
         const colors = new Set<number>();
         for (const g of glyphs) for (let k = 0; k < g.width * g.height; k++) colors.add(data[g.at + 8 + k]);
         const drawn = glyphs.filter((g, i) => i < 255 && g.width * g.height).length;
+        // A colored font (FONTCOL.FNT) is drawn in FONTCOL.FPL's colors, when it's among the files in use.
+        const colored = colors.size > 2;
+        const fpl = colored ? context.find?.('FONTCOL.FPL').find((c) => c.data.length === 1024) : undefined;
+        if (colored && context.find) links.push({ name: 'FONTCOL.FPL', role: 'Its colors', source: fpl?.source });
+        const palette = (fpl && fplPalette(fpl.data)) || shades();
 
         return {
             title: 'Font (Dune 2000)',
@@ -100,8 +105,14 @@ const parser: FormatParser = {
                 field('Leftover addresses', 8, D2K_FONT_GLYPHS - 8, '256 of them', 'Memory addresses left over from saving the font: they mean nothing.'),
                 { name: 'Characters', offset: D2K_FONT_GLYPHS, length: data.length - D2K_FONT_GLYPHS, value: `${drawn} drawn`, children: fields },
             ],
-            preview: { kind: 'images', frames, palette: shades(), transparentIndex: 0 },
-            wanted: map || !context.find ? undefined : 'Open FONT.BIN (in the game’s DATA\\BIN) as well, to see which letters each character is.',
+            preview: { kind: 'images', frames, palette, transparentIndex: 0 },
+            wanted:
+                [
+                    map || !context.find ? '' : 'Open FONT.BIN (in the game’s DATA\\BIN) as well, to see which letters each character is.',
+                    !colored || fpl || !context.find ? '' : 'Open FONTCOL.FPL (in the game’s DATA) as well, to draw it in its colors.',
+                ]
+                    .filter(Boolean)
+                    .join(' ') || undefined,
             links,
             warnings,
         };

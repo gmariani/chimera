@@ -2,7 +2,7 @@ import { Bytes, bytesLabel, field } from '../../core/bytes';
 import { checkBytes } from '../../core/limits';
 import type { Field, FormatParser, IndexedImage, Preview } from '../../core/types';
 import { type DecodeInfo, lcw, westwoodLzw, westwoodRle } from './compression';
-import { detect, extensionOf } from '../index';
+import { detect, extensionOf, namedFor } from '../index';
 import { cpsKind } from './sniff';
 import { expandPalette } from './vga';
 
@@ -133,9 +133,11 @@ const parser: FormatParser = {
         // Not a picture: a whole file packed in a picture's wrapping (Lands of Lore's sprites). What's inside is a file of its own.
         if (packed) {
             const inner = decoded.subarray(0, written);
-            const format = detect(inner, null);
+            // Packed under the name of what it holds (Eye of the Beholder's BRICK.VCN, LEVEL1.INF): that name is the inner file's.
+            const format = detect(inner, context.name);
             const stem = (context.name ?? 'packed').replace(/\.[^.]*$/, '');
-            const name = `${stem}.${format.id === 'raw' ? 'bin' : extensionOf(format)}`;
+            const keepsName = !!context.name && format.id !== 'raw' && namedFor(format, context.name);
+            const name = keepsName ? context.name!.split(/[\\/]/).at(-1)! : `${stem}.${format.id === 'raw' ? 'bin' : extensionOf(format)}`;
             return {
                 title: 'Packed file (CPS-style)',
                 summary: [

@@ -10,11 +10,9 @@ const parser: FormatParser = {
         const layout = pakLayout(data);
         if (!layout) throw new Error("This isn't a Westwood PAK: its offsets and names don't make a list of files that fits the archive.");
         const { version, headerEnd, header, files, end, badEnd } = layout;
+        // Version 1's end offset is garbage in about half of Eye of the Beholder's own archives: the game never reads it
+        // (EOB.EXE has a table of every file's size), so it isn't warned about. The field says so, and the archive's end is used.
         const warnings: string[] = [];
-        if (badEnd !== null)
-            warnings.push(
-                `The end offset (${badEnd.toLocaleString('en-US')}) can't be where the last file ends, so the archive's own end is used. Eye of the Beholder's archives often have this: the game kept its own table of sizes.`
-            );
 
         const entries: Entry[] = files.map((f, i) => {
             const next = i + 1 < files.length ? files[i + 1].offset : end;
@@ -37,14 +35,18 @@ const parser: FormatParser = {
         const headerFields: Field[] = header.map((e, i) => {
             if (e.kind === 'zero') return field('End of the list', e.at, 4, '0');
             const isEnd = e.kind === 'end';
+            const garbage = isEnd && badEnd !== null;
+            const endNote = garbage
+                ? `Where the last file ends, but this is past the archive or before that file: it's garbage, as in about half of Eye of the Beholder's own archives. The game never reads it (EOB.EXE has a table of every file's size), so the last file is taken to run to the end of the archive.`
+                : 'Where the last file ends.';
             return {
                 name: isEnd ? 'End marker' : `Entry ${i + 1}`,
                 offset: e.at,
                 length: e.length,
-                value: isEnd ? `the last file ends at ${e.offset.toLocaleString('en-US')}` : e.name,
+                value: garbage ? `${e.offset.toLocaleString('en-US')}: garbage, not used` : isEnd ? `the last file ends at ${e.offset.toLocaleString('en-US')}` : e.name,
                 children: [
-                    field('Offset', e.at, 4, e.offset, isEnd ? 'Where the last file ends.' : 'Where the file starts.'),
-                    field('Name', e.at + 4, e.length - 4, isEnd ? '(empty)' : JSON.stringify(e.name), 'NUL-terminated.'),
+                    field('Offset', e.at, 4, e.offset, isEnd ? endNote : 'Where the file starts.'),
+                    ...(e.length > 4 ? [field('Name', e.at + 4, e.length - 4, isEnd ? '(empty)' : JSON.stringify(e.name), 'NUL-terminated.')] : []),
                 ],
             };
         });

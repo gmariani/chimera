@@ -2,7 +2,7 @@ import { TooBig } from '../core/limits';
 import { bytesLabel } from '../core/bytes';
 import type { Entry, FormatDescriptor, ParseContext, Parsed } from '../core/types';
 import { entropy, namedAs, signature, type Signature } from './identify';
-import { FORMATS, RAW, extension, extensionOf } from './index';
+import { FORMATS, RAW, extension, extensionOf, namedByFile, namedFor } from './index';
 import { sniffText } from './westwood/sniff';
 
 /**
@@ -72,11 +72,12 @@ function quoted(data: Uint8Array, length: number): string {
 const a = (name: string) => (/^[aeiou]/i.test(name) ? `an ${name}` : `a ${name}`);
 
 /** Sniffed formats, those the name points to first, then formats named alone. `fits` also has the formats that go by the name without it suggesting them. */
-function candidates(data: Uint8Array, ext: string | null): { sniffed: FormatDescriptor[]; named: FormatDescriptor[]; fits: FormatDescriptor[]; order: FormatDescriptor[] } {
+function candidates(data: Uint8Array, name: string | null): { sniffed: FormatDescriptor[]; named: FormatDescriptor[]; fits: FormatDescriptor[]; order: FormatDescriptor[] } {
+    const ext = extension(name);
     const sniffed = FORMATS.filter((f) => sniffs(f, data));
-    const named = ext ? FORMATS.filter((f) => f.extensions.includes(ext)) : [];
-    const fits = ext ? FORMATS.filter((f) => f.extensions.includes(ext) || f.alsoNamed?.includes(ext)) : [];
-    const order = unique([...sniffed.filter((f) => named.includes(f)), ...sniffed, ...named.filter((f) => f.byNameAlone !== false)]);
+    const named = FORMATS.filter((f) => namedFor(f, name));
+    const fits = FORMATS.filter((f) => namedFor(f, name) || (ext !== null && !!f.alsoNamed?.includes(ext)));
+    const order = unique([...sniffed.filter((f) => named.includes(f)), ...sniffed, ...named.filter((f) => namedByFile(f, name)), ...named.filter((f) => f.byNameAlone !== false)]);
     return { sniffed, named, fits, order };
 }
 
@@ -89,7 +90,7 @@ function candidates(data: Uint8Array, ext: string | null): { sniffed: FormatDesc
 export async function inspect(data: Uint8Array, context: ParseContext, { as, hint, shownName }: { as?: string; hint?: string; shownName?: string } = {}): Promise<Inspection> {
     const ext = extension(context.name ?? shownName ?? null);
     if (!context.name && shownName && !context.label) context = { ...context, label: shownName };
-    const { sniffed, named, fits, order: found } = candidates(data, ext);
+    const { sniffed, named, fits, order: found } = candidates(data, context.name ?? shownName ?? null);
     const forced = as ? (FORMATS.find((f) => f.id === as) ?? null) : null;
     // What the file it came from says it is goes first; if it can't be read that way, the rest are tried as usual.
     const hinted = !forced && hint ? (FORMATS.find((f) => f.id === hint) ?? null) : null;
@@ -122,7 +123,7 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
 
     // What the name and signature claim, and what reading it as that says.
     const textual = sniffText(data);
-    const claimed = named.filter((f) => f.byNameAlone !== false);
+    const claimed = named.filter((f) => f.byNameAlone !== false || namedByFile(f, context.name ?? shownName ?? null));
     const nameHolds = !ext || !claimed.length || fits.includes(format) || (textual && claimed.some((f) => f.id === 'text'));
     const signatureHolds = !signed || signed === format;
     const readsAlso: FormatDescriptor[] = [];

@@ -2,6 +2,7 @@ import { Bytes, bytesLabel, field } from '../../core/bytes';
 import type { Field, FormatParser } from '../../core/types';
 import { type DecodeInfo, westwoodLzw, westwoodRle } from './compression';
 import { CMP_TYPES } from './sniff';
+import { egaPalette } from './vga';
 
 /**
  * The CMP pictures that came before CPS (A Nightmare on Elm Street,
@@ -16,31 +17,6 @@ import { CMP_TYPES } from './sniff';
 
 const WIDTH = 320;
 const HEIGHT = 200;
-
-/** The EGA's 16 default colors, as 8-bit RGB (the rest of the 256 black). */
-const EGA = [
-    [0, 0, 0],
-    [0, 0, 170],
-    [0, 170, 0],
-    [0, 170, 170],
-    [170, 0, 0],
-    [170, 0, 170],
-    [170, 85, 0],
-    [170, 170, 170],
-    [85, 85, 85],
-    [85, 85, 255],
-    [85, 255, 85],
-    [85, 255, 255],
-    [255, 85, 85],
-    [255, 85, 255],
-    [255, 255, 85],
-    [255, 255, 255],
-];
-function egaPalette(): Uint8Array {
-    const out = new Uint8Array(768);
-    EGA.forEach((c, i) => out.set(c, i * 3));
-    return out;
-}
 
 const METHOD = { rle: 'RLE', lzw12: 'LZW, 12-bit', lzw14: 'LZW, 14-bit' } as const;
 

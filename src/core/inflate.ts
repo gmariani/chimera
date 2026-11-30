@@ -42,13 +42,14 @@ const FIXED_DISTANCES = huffman(new Array(30).fill(5));
  * (MSZIP's blocks each carry on from the 32 KB before them); it isn't returned.
  * With `partial`, data that's damaged or cut short gives what was decoded up to
  * there, and `partial.problem` says what was wrong (PDF readers show what they
- * can of a damaged stream); a size past `limit` still throws.
+ * can of a damaged stream); a size past `limit` still throws. `ends`, when given, is told where the stream ended in
+ * `input` (gzip's CRC and size follow it), once the last block is read.
  */
 export function inflate(
     input: Uint8Array,
     expected = 0,
     limit = MAX_BYTES,
-    { raw = false, dictionary, partial }: { raw?: boolean; dictionary?: Uint8Array; partial?: { problem?: string } } = {}
+    { raw = false, dictionary, partial, ends }: { raw?: boolean; dictionary?: Uint8Array; partial?: { problem?: string }; ends?: { at?: number } } = {}
 ): Uint8Array {
     // A zlib header: CM 8 (deflate) and a check that makes the first two bytes a multiple of 31.
     let pos = !raw && (input[0] & 0x0f) === 8 && ((input[0] << 8) | input[1]) % 31 === 0 ? 2 : 0;
@@ -97,6 +98,8 @@ export function inflate(
 
     try {
         blocks();
+        // Bytes are read only as bits are needed, so the stream ends with the byte last read.
+        if (ends) ends.at = pos;
     } catch (e) {
         if (!partial || e instanceof TooBig) throw e;
         partial.problem = e instanceof Error ? e.message : String(e);

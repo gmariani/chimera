@@ -76,7 +76,7 @@ describe('Dune 2000 graphics', () => {
         expect(r.links).toEqual([{ name: 'PALETTE.BIN', role: 'The game’s palette', source: 'DATA\\BIN' }]);
         expect(r.summary).toEqual(
             expect.arrayContaining([
-                ['Frames', '4'],
+                ['Frames', '6, 2 of them empty'],
                 ['Sizes', '4 × 4'],
                 ['Colors', '8-bit, and 1 frame 16-bit'],
                 ['Palettes', '1 frame brings its own'],
@@ -103,7 +103,9 @@ describe('Dune 2000 graphics', () => {
         ]);
         // Frame 3 has no palette: the game's, index 32.
         expect(px(rgba, width, 18, 0)).toEqual([...[0, 1, 2].map((k) => (pal[96 + k] << 2) | (pal[96 + k] >> 4)), 255]);
-        expect(r.fields[1]).toMatchObject({ name: 'Zeros', offset: 29 + 16 + 520, length: 2 });
+        // The two zeros before the next frame are empty entries: frames 1 and 2.
+        expect(r.fields[1]).toMatchObject({ name: 'Frames 1–2', offset: 29 + 16 + 520, length: 2, value: '2 empty' });
+        expect(r.fields[2].name).toBe('Frame 3');
     });
 
     it('shows frames in the game’s palette as sprites, and says when it needs PALETTE.BIN or no palette at all', () => {
@@ -146,16 +148,16 @@ describe('Dune 2000 graphics placed on the screen, and the screen’s backdrop',
         expect(r.fields[0]).toMatchObject({ name: 'Position', offset: 0, length: 8, value: '600, 380' });
         // The 8 zeros before the last frame are its position, (0, 0), not padding.
         expect(r.fields.filter((f) => f.name === 'Position').map((f) => f.value)).toEqual(['600, 380', '0, 0']);
-        expect(r.fields.some((f) => f.name === 'Zeros')).toBe(false);
+        expect(r.fields.some((f) => /empty/.test(f.value ?? ''))).toBe(false);
         if (r.preview?.kind !== 'stack') throw new Error('no screen');
         const shown = r.preview.items[0].preview;
         if (shown.kind !== 'picture') throw new Error('no picture');
-        // Frame 0 at (600, 380), its first pixel index 32; the second frame (no position of its own) isn't drawn;
-        // the last at (0, 0); the backdrop everywhere else.
+        // Frame 0 at (600, 380), its first pixel index 32; the second and third (the button pressed, and what's behind
+        // it) aren't drawn; frame 3 at (0, 0); the backdrop everywhere else.
         expect([at(shown.rgba, 600, 380), at(shown.rgba, 1, 1), at(shown.rgba, 300, 200)]).toEqual([color(32), color(43), color(5)]);
     });
 
-    it('takes 8 zeros as padding in a file with no positions', () => {
+    it('takes each zero byte between frames for an empty entry, which keeps the frames after it numbered', () => {
         const r = graphics.parse(
             dune2000Graphics([
                 { width: 1, height: 1, pixels: [2] },
@@ -163,7 +165,8 @@ describe('Dune 2000 graphics placed on the screen, and the screen’s backdrop',
             ]),
             { name: 'x.r8', names: [] }
         );
-        expect(r.fields.map((f) => f.name)).toEqual(['Frame 0', 'Zeros', 'Frame 1']);
+        expect(r.fields.map((f) => f.name)).toEqual(['Frame 0', 'Frames 1–8', 'Frame 9']);
+        expect(r.summary).toContainEqual(['Frames', '10, 8 of them empty']);
     });
 
     it('reads the backdrop, 640 × 400 at 8 or 16 bits, and refuses any other length', () => {

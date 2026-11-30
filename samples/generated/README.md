@@ -54,9 +54,32 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `font-dune2000.fnt` | Dune 2000 font: the letters of CHIMERA at their own codes, the leftover addresses as zeros | 3,325 bytes |
 | `graphics-dune2000.r8` | Dune 2000 graphics: frames with their own palette, the last one’s, 16-bit colors and the game’s palette | 718 bytes |
 | `map-dune2000.map` | Dune 2000 map: 4 × 3 cells with spice, a start, a bloom, a building, units and a special number that places nothing | 52 bytes |
-| `graphics-dune2000-placed.r8` | Dune 2000 graphics with positions on the screen, as the sidebar’s labeled parts (UI_ENG.R8) have | 139 bytes |
+| `graphics-dune2000-placed.r8` | Dune 2000 graphics with positions on the screen before every third entry, as the sidebar’s labeled parts (UI_ENG.R8) have: two buttons of three frames, the second at (0, 0) | 250 bytes |
 | `font-map-dune2000.bin` | Dune 2000 character map (FONT.BIN): ASCII as itself, é and É moved, the rest the space | 256 bytes |
 | `word-filter-dune2000.cfg` | Dune 2000 word filter (NL.CFG), of harmless words, each byte raised by 10 | 37 bytes |
+| `sound-dune2000.rs` | Dune 2000 SOUND.RS: two WAV files | 628 bytes |
+| `tileatr-dune2000.bin` | Dune 2000 tile attributes: crossing, building and ground varying with the tile, one hint | 6,400 bytes |
+| `tiledata-dune2000.bin` | Dune 2000 TILEDATA.BIN: a wall, light infantry, a sandworm and a misc object | 4,000 bytes |
+| `speed-dune2000.bin` | Dune 2000 SPEED.BIN: 8 grounds slowing infantry, tracked and wheeled units, not aircraft | 384 bytes |
+| `armour-dune2000.bin` | Dune 2000 ARMOUR.BIN: 2 warheads against 2 armor types | 2,702 bytes |
+| `builexp-dune2000.bin` | Dune 2000 BUILEXP.BIN: building 0 blows up twice | 3,300 bytes |
+| `circles-dune2000.bin` | Dune 2000 CIRCLES.BIN: sight circles of radius 0 to 7 | 680 bytes |
+| `shading-dune2000.res` | Dune 2000 PALETTE.RES’s layout: three tables, the first changing nothing | 768 bytes |
+| `font-palette-dune2000.fpl` | Dune 2000 FONTCOL.FPL: see-through, black, then reds | 1,024 bytes |
+| `colors-dune2000.uib` | Dune 2000 COLOURS.UIB: three named colors | 45 bytes |
+| `menus-dune2000.uib` | Dune 2000 MENUS.UIB: two menus and their layouts | 64 bytes |
+| `campaign-dune2000.uib` | Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2 | 7,800 bytes |
+| `file.txt.gz` | gzip: a short text, its name and time kept, one back-reference | 41 bytes |
+| `font-eob.fnt` | Westwood font v2 (Eye of the Beholder): 6 × 7, E, O and B drawn, the rest sharing a blank | 288 bytes |
+| `level1-eob.maz` | Eye of the Beholder maze: a corridor, a door, stairs down and a lever | 4,102 bytes |
+| `tiles-eob.vcn` | Eye of the Beholder wall tiles: bricks and a floor, unpacked | 162 bytes |
+| `tiles-eob.vmp` | Eye of the Beholder view: one kind of wall, of bricks | 1,524 bytes |
+| `brick-eob.dat` | Eye of the Beholder decorations: a mirrored lever, then a plaque | 132 bytes |
+| `item.dat` | Eye of the Beholder ITEM.DAT: a sword, a potion and a key in a niche | 256 bytes |
+| `itemtype.dat` | Eye of the Beholder ITEMTYPE.DAT: an axe, a potion and a ring | 50 bytes |
+| `level1-eob.inf` | Eye of the Beholder level, unpacked: two monsters, a lever, a message, two cells that run the script | 568 bytes |
+| `levels.tmp` | Eye of the Beholder LEVELS.TMP: level 1 with its door opened, the rest not visited | 24,480 bytes |
+| `eobdata.sav` | Eye of the Beholder saved game: two characters on level 1, its door opened | 33,101 bytes |
 | `strings-dune2000.uib` | Dune 2000 string table: a few texts, a map’s name, and a key used twice as the credits use theirs | 149 bytes |
 | `layout-dune2000.uil` | Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB | 198 bytes |
 | `palette-jasc.pal` | JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp | 2,997 bytes |
@@ -104,7 +127,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `bmp-4.bmp` | Windows bitmap: 16 colors, two pixels a byte | 318 bytes |
 | `bmp-24.bmp` | Windows bitmap: 24-bit, top row first (a negative height) | 1,054 bytes |
 | `png-rgb.png` | PNG picture: RGB, a color wheel of sorts | 12,420 bytes |
-| `pak-v1.pak` | Westwood PAK, version 1 (Eye of the Beholder), holding three of these | 66,753 bytes |
+| `pak-v1.pak` | Westwood PAK, version 1 (Eye of the Beholder), holding three of these | 66,752 bytes |
 | `pak-v2.pak` | Westwood PAK, version 2 (Dune II), holding three of these | 66,752 bytes |
 | `pak-v3.pak` | Westwood PAK, version 3 (Kyrandia 2 and 3), holding three of these | 66,757 bytes |
 | `installshield.z` | InstallShield 3 archive: two directories, two files imploded and one stored, three of these | 2,504 bytes |

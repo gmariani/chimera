@@ -11,7 +11,7 @@
  */
 import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
-import { dune2Compress, lcwLiterals, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
+import { dune2Compress, lcwLiterals, lcwRuns, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
 import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
@@ -786,14 +786,15 @@ function wsa(layout: 'cnc' | 'dune2-100' | 'dune2-107'): Uint8Array {
 /** A Westwood PAK of these files, as its version writes the header. */
 function pak(version: 1 | 2 | 3, files: [string, Uint8Array][]): Uint8Array {
     const names = files.map(([n]) => [...text(n), 0]);
-    const headerSize = names.reduce((n, name) => n + 4 + name.length, 0) + (version === 2 ? 0 : 5) + (version === 1 ? 0 : 4);
+    // Version 1's end offset stands alone; version 3's has an empty name after it; versions 2 and 3 end on a 0.
+    const headerSize = names.reduce((n, name) => n + 4 + name.length, 0) + (version === 2 ? 0 : version === 1 ? 4 : 5) + (version === 1 ? 0 : 4);
     const header: number[] = [];
     let at = headerSize;
     for (const [i, [, data]] of files.entries()) {
         header.push(...u32(at), ...names[i]);
         at += data.length;
     }
-    if (version !== 2) header.push(...u32(at), 0);
+    if (version !== 2) header.push(...u32(at), ...(version === 3 ? [0] : []));
     if (version !== 1) header.push(...u32(0));
     return bytes(header, ...files.map(([, d]) => d));
 }
@@ -3051,6 +3052,296 @@ const D2K_LAYOUT = [
     'END_TEXTBOX',
 ];
 
+/** A fixed-width name, NUL-padded, as Dune 2000's tables have them. */
+const padded = (name: string, width: number) => [...text(name), ...new Array(width - name.length).fill(0)];
+const f32 = (v: number) => Array.from(new Uint8Array(Float32Array.of(v).buffer));
+
+/** Dune 2000's SOUND.RS: two WAV files, the list's size, then each name, offset and size. */
+export function dune2000SoundRs(
+    files: [string, Uint8Array][] = [
+        ['TONE1.WAV', wav(11025, tone8(200))],
+        ['TONE2.WAV', wav(22050, tone8(300, 10))],
+    ]
+): Uint8Array {
+    const listSize = files.reduce((n, [name]) => n + name.length + 9, 0);
+    let at = 4 + listSize;
+    const list = files.flatMap(([name, data]) => {
+        const entry = [...text(name), 0, ...u32(at), ...u32(data.length)];
+        at += data.length;
+        return entry;
+    });
+    return bytes(u32(listSize), list, ...files.map(([, d]) => d));
+}
+
+/** A tile set's attributes (TILEATR*.BIN): crossing, building and ground varying with the tile; tile 5 with hint 229. */
+export function dune2000TileAttributes(): Uint8Array {
+    const flags = Array.from({ length: 800 }, (_, i) => (i % 4 === 3 ? 0 : 0x6000) | (i % 3 === 0 ? 0x8000 : 0) | (i % 5 === 0 ? 0x10000 : 0) | ((i % 3) << 29));
+    const hints = Array.from({ length: 800 }, (_, i) => (i === 5 ? 229 : -1));
+    return bytes(...flags.map((v) => u32(v >>> 0)), ...hints.map((v) => u32(v >>> 0)));
+}
+
+/** TILEDATA.BIN: nothing but an Atreides wall (4), an Atreides light infantry (180), a sandworm (20) and a misc object (100). */
+export function dune2000TileData(): Uint8Array {
+    const out = new Uint8Array(4000).fill(0xff);
+    out.set([6, 0, 0, 128], 4 * 4);
+    out.set([0, 0, 0, 0], 180 * 4);
+    out.set([22, 0, 7, 0], 20 * 4);
+    out.set([3, 0, 0, 1], 100 * 4);
+    return out;
+}
+
+/** SPEED.BIN: 8 grounds × infantry, tracked, wheeled, flying, the names, 128 zeros. */
+export function dune2000Speed(): Uint8Array {
+    const speeds = Array.from({ length: 32 }, (_, i) => (i % 4 === 3 ? 1 : 1 - Math.floor(i / 4) / 10));
+    return bytes(...speeds.map(f32), ...['Infantry', 'Tracked', 'Wheeled', 'Flying'].map((n) => padded(n, 32)), new Array(128).fill(0));
+}
+
+/** ARMOUR.BIN: 2 warheads against 2 armor types, then their names and counts. */
+export function dune2000Armour(): Uint8Array {
+    const warheads = Array.from({ length: 30 }, (_, w) => (w < 2 ? [...[100, 50, ...new Array(10).fill(0)].map((v) => (w ? 100 - v : v)), ...u32(w + 1), ...u32(w)] : new Array(20).fill(0)));
+    const warheadNames = Array.from({ length: 30 }, (_, i) => padded(['BULLET', 'ROCKET'][i] ?? '', 50));
+    const armourNames = Array.from({ length: 12 }, (_, i) => padded(['NONE', 'HEAVY'][i] ?? '', 50));
+    return bytes(...warheads, ...warheadNames, ...armourNames, [2, 2]);
+}
+
+/** BUILEXP.BIN: building 0 blows up twice, the rest not at all. */
+export function dune2000BuildingExplosions(): Uint8Array {
+    const out = new Uint8Array(3300);
+    out.set([2, 0, 16, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0], 0);
+    return out;
+}
+
+/** CIRCLES.BIN: for each radius 0 to 7, a square, 0 inside the circle (x² + y² ≤ r²) and 0xFF outside. */
+export function dune2000Circles(): Uint8Array {
+    const out: number[] = [];
+    for (let r = 0; r < 8; r++) for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) out.push(x * x + y * y <= r * r ? 0 : 0xff);
+    return Uint8Array.from(out);
+}
+
+/** PALETTE.RES's layout: a table that changes nothing, one halving each index, one reversing them. */
+export function dune2000ShadingTables(): Uint8Array {
+    return bytes(
+        Array.from({ length: 256 }, (_, i) => i),
+        Array.from({ length: 256 }, (_, i) => i >> 1),
+        Array.from({ length: 256 }, (_, i) => 255 - i)
+    );
+}
+
+/** FONTCOL.FPL: see-through, a black outline, then 14 reds; the rest black. Blue, green, red and an unused byte each. */
+export function dune2000FontPalette(): Uint8Array {
+    const out = new Uint8Array(1024);
+    for (let i = 2; i < 16; i++) out.set([0, 0, 80 + i * 12, 0], i * 4);
+    return out;
+}
+
+/** COLOURS.UIB: three named colors as 0x00RRGGBB. */
+export function dune2000UiColors(
+    colors: [string, number][] = [
+        ['Transparent', 0],
+        ['Red', 0x5a0010],
+        ['Yellow', 0xffff00],
+    ]
+): Uint8Array {
+    return bytes(u32(colors.length), ...colors.map(([name, rgb]) => [...d2kString(name), ...u32(rgb)]));
+}
+
+/** MENUS.UIB: two menus, each its name, its layout file and two numbers. */
+export function dune2000Menus(): Uint8Array {
+    return bytes(u32(2), [...d2kString('MAINMENU'), ...d2kString('mainmenu.uid'), ...u32(0), ...u32(1)], [...d2kString('HELP'), ...d2kString('help.uid'), ...u32(3), ...u32(3)]);
+}
+
+/** CAMPAIGN.UIB: 3 houses × 10 records of 260 bytes; the Atreides' first mission two territories, a1v1 or a1v2. */
+export function dune2000Campaign(): Uint8Array {
+    const out = new Uint8Array(30 * 260);
+    const p = 260;
+    out.set([4, 5, ...text('a1v1'), 0, ...text('a1v2'), 0], p);
+    out.set(f32(1), p + 0x30);
+    out.set(text('ATREGAIN'), p + 0xf4);
+    out.set(u32(1), p + 0x100);
+    return out;
+}
+
+/** A gzip file holding “CHIMERA CHIMERA” (fixed Huffman codes, one back-reference), its name and modification time. */
+export function gzipFile(contents = 'CHIMERA CHIMERA'): Uint8Array {
+    const raw = text(contents);
+    const ops: (number | [number, number])[] = contents === 'CHIMERA CHIMERA' ? [...raw.slice(0, 8), [7, 8]] : raw;
+    return bytes([0x1f, 0x8b, 8, 8], u32(1_000_000_000), [0, 3], text('chimera.txt'), [0], fixedDeflate(ops), u32(crc32(Uint8Array.from(raw))), u32(raw.length));
+}
+
+// Eye of the Beholder
+
+/** Font v2: 6 × 7 characters, a bit a pixel; every character shares one blank block but E, O and B. */
+export function eobFont(): Uint8Array {
+    const height = 7;
+    const glyphs: Record<string, number[]> = {
+        E: [0xf8, 0x80, 0x80, 0xf0, 0x80, 0x80, 0xf8],
+        O: [0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70],
+        B: [0xf0, 0x88, 0x88, 0xf0, 0x88, 0x88, 0xf0],
+    };
+    const blank = 0x104;
+    const at: Record<string, number> = {};
+    Object.keys(glyphs).forEach((c, i) => (at[c] = blank + height * (i + 1)));
+    const offsets = Array.from({ length: 128 }, (_, c) => at[String.fromCharCode(c)] ?? blank);
+    const body = [...new Array(height).fill(0), ...Object.values(glyphs).flat()];
+    // The size of the rest: the offsets, height, width and rows.
+    return bytes(u16(0x102 + body.length), offsets.flatMap(u16), [height, 6], body);
+}
+
+/** A maze: rock everywhere but a corridor along row 5 from x 2 to 9, a door at its east end and stairs down at its west. */
+export function eobMazeWalls(): Uint8Array {
+    const walls = new Uint8Array(32 * 32 * 4).fill(1);
+    for (let x = 2; x <= 9; x++) walls.fill(0, (5 * 32 + x) * 4, (5 * 32 + x) * 4 + 4);
+    // A door cell: closed on its west and east sides.
+    walls.set([0, 3, 0, 3], (5 * 32 + 10) * 4);
+    // Stairs down on the east face of the rock west of the corridor.
+    walls[(5 * 32 + 1) * 4 + 1] = 24;
+    // A wall the level's .INF sets up: a lever on the north face of the rock south of (4, 5).
+    walls[(6 * 32 + 4) * 4] = 40;
+    return walls;
+}
+export const eobMaze = (): Uint8Array => bytes(u16(32), u16(32), u16(4), eobMazeWalls());
+
+/** Wall tiles: 4 tiles (the first empty), bricks in two shades, through two tables of 16 colors. */
+export function eobTiles(): Uint8Array {
+    const back = Array.from({ length: 16 }, (_, i) => 16 + i);
+    const wall = Array.from({ length: 16 }, (_, i) => 32 + i);
+    const tile = (f: (x: number, y: number) => number) => Array.from({ length: 32 }, (_, i) => (f((i % 4) * 2, i >> 2) << 4) | f((i % 4) * 2 + 1, i >> 2));
+    const bricks = (x: number, y: number) => (y === 3 || y === 7 || x === (y < 4 ? 0 : 4) ? 1 : 9);
+    return bytes(
+        u16(4),
+        back,
+        wall,
+        new Array(32).fill(0),
+        tile(bricks),
+        tile((x, y) => 2 + ((x + y) & 3)),
+        tile((x, y) => (x === 7 - y ? 12 : 0))
+    );
+}
+
+/** The view for those tiles: floor and ceiling of tile 2, one kind of wall made of tile 1. */
+export function eobView(): Uint8Array {
+    const numbers = [...new Array(330).fill(2), ...Array.from({ length: 431 }, (_, i) => (i % 3 === 2 ? 0x4001 : 1))];
+    return bytes(u16(numbers.length), numbers.flatMap(u16));
+}
+
+/** Decorations: a lever drawn at the near places (rectangle 0, or its mirrored half), then a plaque, with three rectangles. */
+export function eobDecorations(): Uint8Array {
+    const decoration = (rects: number[], next: number, flags: number, x: number[], y: number[]) => [...rects, next, flags, ...x.flatMap(u16), ...y.flatMap(u16)];
+    const none = new Array(10).fill(0xff);
+    return bytes(
+        u16(2),
+        decoration([0, 1, 2, ...none.slice(3)], 1, 1, [80, 72, 64, 0, 0, 0, 0, 0, 0, 0], [40, 44, 48, 0, 0, 0, 0, 0, 0, 0]),
+        decoration([0xff, 2, ...none.slice(2)], 0, 0, [0, 60, 0, 0, 0, 0, 0, 0, 0, 0], [0, 30, 0, 0, 0, 0, 0, 0, 0, 0]),
+        u16(3),
+        [...[0, 0, 2, 16], ...[2, 0, 1, 12], ...[4, 20, 3, 24]].flatMap(u16)
+    );
+}
+
+/** An item: names, flags, picture, type, place, cell, next, previous, level, value. */
+const eobItem = (unid: number, id: number, flags: number, picture: number, type: number, place: number, cell: number, level: number, value = 0) => [
+    unid,
+    id,
+    flags,
+    picture,
+    type,
+    place,
+    ...u16(cell),
+    ...u16(0),
+    ...u16(0),
+    level,
+    value & 0xff,
+];
+
+/** ITEM.DAT: a sword at the start (nowhere yet), a potion on level 1 and a key in a niche, then their names. */
+export function eobItems(): Uint8Array {
+    const names = ['Mouse Pointer', '', 'Long Sword', 'Potion', 'Healing Potion', 'Key'];
+    return bytes(
+        u16(3),
+        eobItem(2, 1, 0x40, 31, 1, 0, 0, 0),
+        eobItem(3, 4, 0x80, 38, 6, 2, 5 * 32 + 4, 1, 1),
+        eobItem(5, 1, 0, 50, 38, 8, 6 * 32 + 4, 1, 2),
+        u16(names.length),
+        names.flatMap((n) => padded(n, 35))
+    );
+}
+
+/** ITEMTYPE.DAT: an axe, a potion and a ring. */
+export function eobItemTypes(): Uint8Array {
+    const type = (slots: number, hands: number, ac: number, classes: number, needs: number, small: number[], large: number[], extra = 0) => [
+        ...u16(slots),
+        ...u16(hands),
+        ac & 0xff,
+        classes,
+        needs,
+        ...small,
+        ...large,
+        0,
+        ...u16(extra),
+    ];
+    return bytes(u16(3), type(0x08, 0x08, 0, 0x09, 1, [1, 6, 0], [1, 4, 0]), type(0x08, 0, 0, 0x0f, 0, [0, 0, 0], [0, 0, 0]), type(0x100, 0, 1, 0x0f, 0, [0, 0, 0], [0, 0, 0], 1));
+}
+
+/** A level (.INF, unpacked): its files, doors, timers, two monsters, its walls and decorations, a short script and two cells that run it. */
+export function eobLevel(): Uint8Array {
+    const name = (s: string) => padded(s, 12);
+    const monster = (slot: number, cell: number, facing: number, type: number) => [slot, 0, ...u16(cell), 4, facing, type, 0, 0, 0, ...u16(0), ...u16(slot === 1 ? 2 : 0)];
+    const header = [...name('level1.maz'), ...name('brick'), ...name('brick'), 0, 3, 0xff, 0, 0, ...u16(0), ...u16(0), 1, ...name('kobold'), 0xff, ...name('')];
+    const timers = [0, 25, 1, 35, 0xff];
+    const monsters = [...monster(1, 5 * 32 + 7, 3, 4), ...monster(2, 5 * 32 + 8, 3, 4), ...new Array(28 * 14).fill(0)];
+    const commands = [0xec, ...name('brick1.cps'), ...name('brick.dat'), 0xfb, 40, 1, 0, 6, 4, 0xfb, 41, 0, 1, 0, 3];
+    // The script: a message (0xF8, the text, then its color), and its end (0xF1); then a second part that only ends.
+    const script = [0xf8, ...text('going down...'), 0, 5, 0, 0xf1, 0xf1];
+    const before = 2 + header.length + timers.length + monsters.length + 2 + commands.length;
+    const triggersAt = before + script.length;
+    const trigger = (cell: number, events: number, at: number) => [...u16(cell), events, ...u16(at)];
+    return bytes(u16(triggersAt), header, timers, monsters, u16(3), commands, script, u16(2), trigger(5 * 32 + 2, 0x08, before), trigger(6 * 32 + 4, 0x20, before + script.length - 1));
+}
+
+/** A level as the game leaves it: the maze packed into 1,200 bytes, then 30 monsters of 28 bytes (one there, one killed). */
+function eobLevelState(walls: Uint8Array): number[] {
+    const packed = lcwRuns(walls);
+    const monster = (cell: number, hp: number) => [4, 0, ...u16(cell), 4, 3, 0, 0, 0, 0, 0, 0, ...u16(8), ...u16(hp & 0xffff), ...u16(cell), ...u16(0), ...u16(0), 0x40, 0x21, 5, 0, 0, 0];
+    const empty = [...new Array(23).fill(0), 0x11, 0, 0, 0, 0];
+    return [...packed, ...new Array(1200 - packed.length).fill(0), ...monster(5 * 32 + 7, 8), ...monster(0, -3), ...Array.from({ length: 28 }, () => empty).flat()];
+}
+
+/** The maze with its door opened (3, closed, to 7, open). */
+function eobOpenedWalls(): Uint8Array {
+    const walls = eobMazeWalls();
+    walls.set([0, 7, 0, 7], (5 * 32 + 10) * 4);
+    return walls;
+}
+
+/** LEVELS.TMP: level 1 as the party left it (its door open), the other 11 not visited. */
+export const eobLevels = (): Uint8Array => bytes(eobLevelState(eobOpenedWalls()), new Array(11 * 2040).fill(0));
+
+/** A saved game: two characters, the party on level 1, an item, level 1 kept, the hand spells' types. */
+export function eobSave(): Uint8Array {
+    const character = (n: number, name: string, race: number, cls: number, hp: number) => {
+        const c = new Array(243).fill(0);
+        c.splice(0, 13, n, 1, ...padded(name, 11));
+        c.splice(13, 14, ...[18, 18, 50, 50, 10, 10, 12, 12, 14, 14, 16, 16, 9, 9]);
+        c.splice(27, 12, hp, hp, 5, 0, race, cls, 0, n, 80, 3, 0, 0);
+        c.splice(39, 4, ...u32(5000));
+        c.splice(119, 2, ...u16(1));
+        return c;
+    };
+    const items = [...eobItem(2, 1, 0x40, 31, 1, 0, 0, 0), ...eobItem(2, 1, 0x40, 31, 1, 0, 0, 0), ...new Array(498 * 14).fill(0)];
+    const types = Array.from({ length: 6 }, () => [...u16(0), ...u16(0), 0, 0x0f, 0, 1, 4, 0, 1, 4, 0, 0, ...u16(0)]).flat();
+    return bytes(
+        character(0, 'ANYA', 2, 0, 12),
+        character(1, 'BRAM', 6, 4, 9),
+        ...Array.from({ length: 4 }, () => new Array(243).fill(0)),
+        [...u16(1), ...u16(5 * 32 + 3), ...u16(1), ...u16(0), ...u16(1), ...u16(0)],
+        new Array(13 * 4).fill(0),
+        items,
+        eobLevelState(eobOpenedWalls()),
+        new Array(11 * 2040).fill(0),
+        [0, 0, 0],
+        types
+    );
+}
+
 /** A JASC palette, as Paint Shop Pro writes one: the EGA colors and a gray ramp of palette6, at 8 bits a channel. */
 function jascPalette(): Uint8Array {
     const pal = palette6();
@@ -3202,15 +3493,41 @@ export function samples(): Sample[] {
         {
             name: 'graphics-dune2000-placed.r8',
             format: 'r8',
-            about: 'Dune 2000 graphics with positions on the screen, as the sidebar’s labeled parts (UI_ENG.R8) have',
+            about: 'Dune 2000 graphics with positions on the screen before every third entry, as the sidebar’s labeled parts (UI_ENG.R8) have: two buttons of three frames, the second at (0, 0)',
             data: dune2000Graphics([
                 { width: 4, height: 4, pixels: indexes16(32), position: [600, 380] },
                 { width: 4, height: 4, pixels: indexes16(48) },
+                { width: 4, height: 4, pixels: indexes16(64) },
                 { width: 2, height: 2, pixels: [40, 41, 42, 43], position: [0, 0] },
+                { width: 2, height: 2, pixels: [44, 45, 46, 47] },
+                { width: 2, height: 2, pixels: [48, 49, 50, 51] },
             ]),
         },
         { name: 'font-map-dune2000.bin', format: 'font-map-d2k', about: 'Dune 2000 character map (FONT.BIN): ASCII as itself, é and É moved, the rest the space', data: dune2000FontMap() },
         { name: 'word-filter-dune2000.cfg', format: 'word-filter-d2k', about: 'Dune 2000 word filter (NL.CFG), of harmless words, each byte raised by 10', data: dune2000WordFilter() },
+        { name: 'sound-dune2000.rs', format: 'sound-rs', about: 'Dune 2000 SOUND.RS: two WAV files', data: dune2000SoundRs() },
+        { name: 'tileatr-dune2000.bin', format: 'tileatr-d2k', about: 'Dune 2000 tile attributes: crossing, building and ground varying with the tile, one hint', data: dune2000TileAttributes() },
+        { name: 'tiledata-dune2000.bin', format: 'tiledata-d2k', about: 'Dune 2000 TILEDATA.BIN: a wall, light infantry, a sandworm and a misc object', data: dune2000TileData() },
+        { name: 'speed-dune2000.bin', format: 'speed-d2k', about: 'Dune 2000 SPEED.BIN: 8 grounds slowing infantry, tracked and wheeled units, not aircraft', data: dune2000Speed() },
+        { name: 'armour-dune2000.bin', format: 'armour-d2k', about: 'Dune 2000 ARMOUR.BIN: 2 warheads against 2 armor types', data: dune2000Armour() },
+        { name: 'builexp-dune2000.bin', format: 'builexp-d2k', about: 'Dune 2000 BUILEXP.BIN: building 0 blows up twice', data: dune2000BuildingExplosions() },
+        { name: 'circles-dune2000.bin', format: 'circles-d2k', about: 'Dune 2000 CIRCLES.BIN: sight circles of radius 0 to 7', data: dune2000Circles() },
+        { name: 'shading-dune2000.res', format: 'shading-d2k', about: 'Dune 2000 PALETTE.RES’s layout: three tables, the first changing nothing', data: dune2000ShadingTables() },
+        { name: 'font-palette-dune2000.fpl', format: 'fpl-d2k', about: 'Dune 2000 FONTCOL.FPL: see-through, black, then reds', data: dune2000FontPalette() },
+        { name: 'colors-dune2000.uib', format: 'ui-colors-d2k', about: 'Dune 2000 COLOURS.UIB: three named colors', data: dune2000UiColors() },
+        { name: 'menus-dune2000.uib', format: 'menus-d2k', about: 'Dune 2000 MENUS.UIB: two menus and their layouts', data: dune2000Menus() },
+        { name: 'campaign-dune2000.uib', format: 'campaign-d2k', about: 'Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2', data: dune2000Campaign() },
+        { name: 'file.txt.gz', format: 'gzip', about: 'gzip: a short text, its name and time kept, one back-reference', data: gzipFile() },
+        { name: 'font-eob.fnt', format: 'fnt-eob', about: 'Westwood font v2 (Eye of the Beholder): 6 × 7, E, O and B drawn, the rest sharing a blank', data: eobFont() },
+        { name: 'level1-eob.maz', format: 'maz-eob', about: 'Eye of the Beholder maze: a corridor, a door, stairs down and a lever', data: eobMaze() },
+        { name: 'tiles-eob.vcn', format: 'vcn-eob', about: 'Eye of the Beholder wall tiles: bricks and a floor, unpacked', data: eobTiles() },
+        { name: 'tiles-eob.vmp', format: 'vmp-eob', about: 'Eye of the Beholder view: one kind of wall, of bricks', data: eobView() },
+        { name: 'brick-eob.dat', format: 'dec-eob', about: 'Eye of the Beholder decorations: a mirrored lever, then a plaque', data: eobDecorations() },
+        { name: 'item.dat', format: 'items-eob', about: 'Eye of the Beholder ITEM.DAT: a sword, a potion and a key in a niche', data: eobItems() },
+        { name: 'itemtype.dat', format: 'item-types-eob', about: 'Eye of the Beholder ITEMTYPE.DAT: an axe, a potion and a ring', data: eobItemTypes() },
+        { name: 'level1-eob.inf', format: 'inf-eob', about: 'Eye of the Beholder level, unpacked: two monsters, a lever, a message, two cells that run the script', data: eobLevel() },
+        { name: 'levels.tmp', format: 'levels-eob', about: 'Eye of the Beholder LEVELS.TMP: level 1 with its door opened, the rest not visited', data: eobLevels() },
+        { name: 'eobdata.sav', format: 'save-eob', about: 'Eye of the Beholder saved game: two characters on level 1, its door opened', data: eobSave() },
         { name: 'strings-dune2000.uib', format: 'uib', about: 'Dune 2000 string table: a few texts, a map’s name, and a key used twice as the credits use theirs', data: d2kStringTable() },
         { name: 'layout-dune2000.uil', format: 'uil', about: 'Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB', data: d2kLayout() },
         { name: 'palette-jasc.pal', format: 'jasc-pal', about: 'JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp', data: jascPalette() },
