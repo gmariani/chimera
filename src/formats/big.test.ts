@@ -143,6 +143,13 @@ describe('EA BIG', () => {
         ]);
     });
 
+    it('takes another game’s .big (Relic’s “_ARCHIVE”) for nothing it claims to be', async () => {
+        const relic = text('_ARCHIVE\x02\x00\x00\x00 and the rest of a Homeworld 2 archive');
+        const r = await inspect(relic, { name: 'English.big', names: [] });
+        expect(r.format.id).not.toBe('big');
+        expect(r.checks.filter((c) => c.level === 'danger')).toEqual([]);
+    });
+
     it('refuses what isn’t one', () => {
         expect(() => parseBig(text('BIGX and then some bytes'))).toThrow(/^This isn’t an EA BIG archive/);
         // A path that never ends.

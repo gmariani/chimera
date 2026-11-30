@@ -389,7 +389,8 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },
-    { id: 'big', name: 'EA BIG archive (Generals, Red Alert 3)', extensions: ['big'], sniff: sniffBig, load: parserOf(() => import('./big')) },
+    // Other games' archives are named .big too (Relic's Homeworld 2, “_ARCHIVE”): only the signature counts.
+    { id: 'big', name: 'EA BIG archive (Generals, Red Alert 3)', extensions: ['big'], sniff: sniffBig, byNameAlone: false, load: parserOf(() => import('./big')) },
     // Under the name of what it holds: only its header tells it.
     { id: 'refpack', name: 'RefPack-packed file (EA)', extensions: ['refpack'], sniff: sniffRefPack, byNameAlone: false, wraps: true, load: parserOf(() => import('./refpack')) },
     { id: 'gzip', name: 'gzip-compressed file', extensions: ['gz', 'tgz', 'gzip'], sniff: (d) => d[0] === 0x1f && d[1] === 0x8b && d[2] === 8, load: parserOf(() => import('./gzip')) },
