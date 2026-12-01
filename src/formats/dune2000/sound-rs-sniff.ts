@@ -32,7 +32,7 @@ export function soundRsEntries(data: Uint8Array): { listEnd: number; entries: So
         if (end === at || end + 9 > listEnd) return null;
         const [offset, size] = [view.getUint32(end + 1, true), view.getUint32(end + 5, true)];
         if (offset < listEnd || offset + size > data.length) return null;
-        entries.push({ at, length: end + 9 - at, name: String.fromCharCode(...data.subarray(at, end)), offset, size });
+        entries.push({ at, length: end + 9 - at, name: new TextDecoder('latin1').decode(data.subarray(at, end)), offset, size });
         at = end + 9;
     }
     return at === listEnd && entries.length ? { listEnd, entries } : null;

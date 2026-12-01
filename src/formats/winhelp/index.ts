@@ -303,7 +303,7 @@ const parser: FormatParser = {
         }
 
         // What leads where: topics in order of where they start, and the topic an offset is in.
-        const sorted = [...topics].sort((x, y) => x.offset - y.offset);
+        const sorted = topics.toSorted((x, y) => x.offset - y.offset);
         const topicAt = (offset: number) => {
             let lo = 0;
             let hi = sorted.length - 1;

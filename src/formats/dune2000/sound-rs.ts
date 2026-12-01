@@ -22,7 +22,7 @@ const parser: FormatParser = {
         const entries: Entry[] = listed.map((e) => ({ name: e.name, label: e.name, offset: e.offset, size: e.size, data: data.subarray(e.offset, e.offset + e.size) }));
 
         // Files that overlap, or a name listed twice: the archive's own aren't.
-        const sorted = [...listed].sort((a, b) => a.offset - b.offset);
+        const sorted = listed.toSorted((a, b) => a.offset - b.offset);
         const overlaps = sorted.filter((e, i) => i && e.offset < sorted[i - 1].offset + sorted[i - 1].size).length;
         if (overlaps) warnings.push(`${overlaps} ${overlaps === 1 ? 'file starts' : 'files start'} inside another.`);
         const names = new Map<string, number>();

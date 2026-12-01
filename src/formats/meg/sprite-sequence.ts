@@ -3,6 +3,7 @@ import { pixelBuffer } from '../../core/limits';
 import tga from '../tga';
 import { readSpriteMeta, type SpriteMeta } from './sniff';
 import { pictureOf, placeFrame, placementProblems } from './sprite-meta';
+import { maxOf } from '../../core/math';
 
 /**
  * A sprite's frames, as the C&C Remastered Collection keeps them: a ZIP of TGAs named in order (veh-hit3-0000.tga,
@@ -49,8 +50,9 @@ export function spriteSequence(entries: Entry[]): Sequence | null {
     }
     // Without any placements, it's only an animation if every frame is the same size.
     if (!metas.size && frames.some((f) => f.width !== frames[0].width || f.height !== frames[0].height)) return null;
-    const width = Math.max(...frames.map((f) => f.meta.size[0]));
-    const height = Math.max(...frames.map((f) => f.meta.size[1]));
+    // maxOf, not Math.max(...), for a list the file decides the length of (AGENTS.md).
+    const width = maxOf(frames.map((f) => f.meta.size[0]));
+    const height = maxOf(frames.map((f) => f.meta.size[1]));
     if (!width || !height) return null;
     pixelBuffer(width, height, 4, 'A frame');
     const sizes = new Set(frames.map((f) => f.meta.size.join(' × ')));

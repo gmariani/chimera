@@ -150,7 +150,7 @@ export class Library {
         // The same archive first, then others under the same file opened from disk, then the rest.
         const root = rootOf(near);
         const rank = (c: Companion) => (c.source === near ? 0 : rootOf(c.source) === root ? 1 : 2);
-        return [...list].sort((a, b) => rank(a) - rank(b));
+        return list.toSorted((a, b) => rank(a) - rank(b));
     }
 
     /** The id of the session file with these bytes, if it's in. */

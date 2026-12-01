@@ -245,6 +245,9 @@ describe('Dune 2000 SOUND.RS', () => {
         const bad = dune2000SoundRs();
         bad[0] += 1;
         expect(() => soundRs.parse(bad, ctx('SOUND.RS'))).toThrow(/^This isn’t Dune 2000’s SOUND\.RS/);
+        // A name as long as a file can make it (300,000 letters): read, not a crash.
+        const long = soundRs.parse(dune2000SoundRs([[`${'A'.repeat(300_000)}.WAV`, tone]]), ctx('SOUND.RS'));
+        expect(long.entries![0].name).toHaveLength(300_004);
     });
 });
 

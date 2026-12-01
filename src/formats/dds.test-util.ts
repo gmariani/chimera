@@ -22,7 +22,7 @@ function block(rgba: Uint8Array, width: number, height: number, bx: number, by: 
 /** A BC1 color block in its four-color mode (the first endpoint above the second), as 8 bytes. */
 function colorBlock(pixels: number[][]): number[] {
     const luma = (p: number[]) => p[0] * 3 + p[1] * 6 + p[2];
-    const sorted = [...pixels].sort((a, b) => luma(a) - luma(b));
+    const sorted = pixels.toSorted((a, b) => luma(a) - luma(b));
     let c0 = rgb565(sorted[15][0], sorted[15][1], sorted[15][2]);
     let c1 = rgb565(sorted[0][0], sorted[0][1], sorted[0][2]);
     if (c0 < c1) [c0, c1] = [c1, c0];

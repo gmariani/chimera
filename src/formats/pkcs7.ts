@@ -432,7 +432,7 @@ const parser: FormatParser = {
         try {
             info = readSignature(data, 0, data.length);
         } catch (e) {
-            throw new Error(`This isn’t a signature or a certificate: ${e instanceof Error ? e.message : String(e)}.`);
+            throw new Error(`This isn’t a signature or a certificate: ${e instanceof Error ? e.message : String(e)}.`, { cause: e });
         }
         const signer = info.signers[0];
         const fields = [...info.fields];

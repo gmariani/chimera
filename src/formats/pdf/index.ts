@@ -593,7 +593,7 @@ const parser: FormatParser = {
         if (doc.pictures.length) summary.push(['Pictures', n(doc.pictures.length)]);
         if (doc.outlines) summary.push(['Bookmarks', n(doc.outlines)]);
 
-        const last = [...file.pieces].reverse().find((p) => p.kind !== 'junk');
+        const last = file.pieces.findLast((p) => p.kind !== 'junk');
         const end = last ? (last.kind === 'object' ? last.object.end : last.kind === 'xref' ? last.section.end : last.end) : file.headerEnd;
         const fields = fileFields(file, revisionOf, revisions, (o) => {
             const kind = kindOf(o.value);

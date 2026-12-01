@@ -223,7 +223,7 @@ const parser: FormatParser = {
         if (headerSize >= 0x40 && (!relocations || relocationsAt >= 0x40) && lfanew && !(made && 0x1c + made.length > 0x3c))
             fields.push(field('Newer header at', 0x3c, 4, lfanew, 'Where a Windows or OS/2 program’s own header would be. There’s none there: this one is for DOS alone.'));
         // The rest of the header: zeros, or bytes that nothing points to (DOS doesn't load them).
-        const headerFields = fields.slice().sort((x, y) => x.offset - y.offset);
+        const headerFields = fields.toSorted((x, y) => x.offset - y.offset);
         const header: Field[] = [];
         let covered = 0;
         const gap = (from: number, to: number) => {
@@ -333,7 +333,7 @@ const parser: FormatParser = {
                 },
             ];
             let covered = fbov + 16;
-            for (const o of [...overlays].sort((x, y) => x.codeAt - y.codeAt)) {
+            for (const o of overlays.toSorted((x, y) => x.codeAt - y.codeAt)) {
                 if (o.codeAt > covered) {
                     const zeros = data.subarray(covered, o.codeAt).every((v) => v === 0);
                     parts.push(

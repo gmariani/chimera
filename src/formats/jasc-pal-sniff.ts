@@ -23,7 +23,8 @@ export function readJascPalette(data: Uint8Array): JascPalette | null {
         let end = at;
         while (end < data.length && data[end] !== 10) end++;
         const length = end < data.length ? end + 1 - at : end - at;
-        const text = String.fromCharCode(...data.subarray(at, end)).replace(/\r$/, '');
+        // Decoded, not spread into fromCharCode: a line can be as long as the file, too many arguments for a call.
+        const text = new TextDecoder('latin1').decode(data.subarray(at, end)).replace(/\r$/, '');
         lines.push({ at, length, text });
         at += length;
     }

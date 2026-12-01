@@ -172,7 +172,7 @@ export function readPropertySets(data: Uint8Array): PropertySets {
         // The user-defined set names its own properties, in a dictionary (property 0).
         const dictionary = new Map<number, string>();
         const values: Field[] = [];
-        for (const p of [...index].sort((x, y) => x.offset - y.offset)) {
+        for (const p of index.toSorted((x, y) => x.offset - y.offset)) {
             const o = at + p.offset;
             if (p.offset < 8 + n * 8 || o + 4 > setEnd) {
                 problems.push(`Property ${p.id} of its ${setName(id)} is said to be at ${p.offset.toLocaleString('en-US')}, ${o + 4 > setEnd ? 'past the set’s end' : 'inside the set’s own list'}.`);

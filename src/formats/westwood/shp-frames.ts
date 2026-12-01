@@ -3,6 +3,7 @@ import type { IndexedImage } from '../../core/types';
 import { format40, lcw } from './compression';
 import { SHP_FORMAT_LCW, SHP_FORMAT_XOR_LCW } from './sniff';
 import { Budget, checkCount, pixelBuffer } from '../../core/limits';
+import { append } from '../../core/math';
 
 /**
  * Decoding TD/RA sprites, shared by the SHP parser and the map renderer (which
@@ -69,6 +70,9 @@ export function decodeShp(data: Uint8Array): Shp {
         headers.push({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, keyframe });
         frames.push({ width, height, pixels });
     }
-    headers.push(...raw.slice(count).map((h) => ({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, keyframe: -1 })));
+    append(
+        headers,
+        raw.slice(count).map((h) => ({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, keyframe: -1 }))
+    );
     return { width, height, headers, palette, frames, warnings };
 }

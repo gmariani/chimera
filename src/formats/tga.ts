@@ -295,7 +295,7 @@ const parser: FormatParser = {
             warnings.push(
                 `${n(crossed)} run-length ${crossed === 1 ? 'packet runs' : 'packets run'} from one row into the next, which TGA 2.0 doesn’t allow (older writers did, and readers take it).`
             );
-        const areas = [...extras].sort((a, b) => a.offset - b.offset);
+        const areas = extras.toSorted((a, b) => a.offset - b.offset);
         // What's between the pixels and the footer that nothing points to.
         let covered = pixelsEnd;
         for (const a of areas) {

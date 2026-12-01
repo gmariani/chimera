@@ -1,6 +1,7 @@
 import { field } from '../../core/bytes';
 import type { Field, FormatParser } from '../../core/types';
 import { creditStrings, MOST, type CreditString } from './dune2-credits-layout';
+import { maxOf } from '../../core/math';
 
 /**
  * Dune II's credits, which scroll up the screen when the game is won (and
@@ -93,7 +94,8 @@ const parser: FormatParser = {
 
         // As the game lays them out: roles ending at the middle, names starting there, everything else centered on it.
         const centered = strings.filter((s) => s.style < 3).map((s) => s.text.trim().length);
-        const middle = Math.max(...strings.filter((s) => s.style === 3).map((s) => s.text.trim().length + 1), ...centered.map((n) => Math.ceil(n / 2)), 1);
+        // maxOf, not Math.max(...), for a list the file decides the length of (AGENTS.md).
+        const middle = Math.max(maxOf(strings.filter((s) => s.style === 3).map((s) => s.text.trim().length + 1)), maxOf(centered.map((n) => Math.ceil(n / 2))), 1);
         const lines = rows.map((row) =>
             row
                 .reduce((line, s) => {

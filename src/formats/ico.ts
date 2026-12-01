@@ -144,7 +144,7 @@ const parser: FormatParser = {
         fields.splice(1, 0, { name: 'Entries', offset: 6, length: count * 16, children: entryFields });
 
         // Images that overlap, and bytes between them nothing points to.
-        const sorted = [...images].sort((x, y) => x.at - y.at);
+        const sorted = images.toSorted((x, y) => x.at - y.at);
         let covered = 6 + count * 16;
         let stray = 0;
         for (const img of sorted) {

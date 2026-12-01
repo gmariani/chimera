@@ -354,5 +354,8 @@ describe('JASC palettes', () => {
         expect(jasc.parse(latin1('JASC-PAL\r\n0100\r\n3\r\n1 2 3\r\n4 5 6\r\n'), { name: 'x.pal', names: [] }).warnings).toEqual(['It says it has 3 colors, but 2 are in it.']);
         expect(jasc.parse(latin1('JASC-PAL\n0100\n1\n1 2 300\n'), { name: 'x.pal', names: [] }).warnings).toEqual(['Its color 0 has a value over 255 (1 2 300).']);
         expect(() => jasc.parse(latin1('JASC-PAL\n0100\nmany\n'), { name: 'x.pal', names: [] })).toThrow(/^This isn’t a JASC palette/);
+        // A line as long as the file (here 2 MB, with no line break): refused as a palette, not a crash.
+        const long = new Uint8Array([...latin1('JASC-PAL\r\n0100\r\n'), ...new Uint8Array(2_000_000).fill(0x31)]);
+        expect(() => jasc.parse(long, { name: 'x.pal', names: [] })).toThrow(/^This isn’t a JASC palette/);
     });
 });

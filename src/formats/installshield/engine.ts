@@ -140,7 +140,7 @@ const parser: FormatParser = {
         const dataFields: Field[] = [];
         let covered = entriesEnd;
         let stray = 0;
-        for (const f of [...inside].sort((a, b) => a.at - b.at)) {
+        for (const f of inside.toSorted((a, b) => a.at - b.at)) {
             if (f.at < covered) warnings.push(`${f.name}'s data overlaps the data before it.`);
             else if (f.at > covered) {
                 stray += f.at - covered;
