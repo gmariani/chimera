@@ -3388,6 +3388,158 @@ export const bigGenerals = (): Uint8Array =>
 /** Red Alert 3's BIG: its INI packed with RefPack, starting at multiples of 64. */
 export const bigRedAlert3 = (): Uint8Array => bigArchive('BIG4', [['data\\ini\\gamedata.ini', refPackedIni()]], { mark: 'L280', align: 64 });
 
+// Disc images
+
+/**
+ * An ISO 9660 image, 32 sectors: the primary descriptor, El Torito's boot record, Joliet's descriptor and the
+ * terminator; each tree's path tables (L and M) and two directories (the root, holding README.TXT and DATA, which holds
+ * HELLO.TXT); the boot catalog and a 2 KB boot image; then the two files. Joliet names them “Read me.txt”, “Data”,
+ * “Hello.txt”.
+ */
+export function isoImage(): Uint8Array {
+    const SECTOR = 2048;
+    const out = new Uint8Array(32 * SECTOR);
+    const both16 = (v: number) => [...u16(v), (v >> 8) & 255, v & 255];
+    const both32 = (v: number) => [...u32(v), ...be32(v)];
+    const put = (sector: number, offset: number, bytes: ArrayLike<number>) => out.set(bytes, sector * SECTOR + offset);
+    const padded = (s: string, n: number, fill = 0x20) => [...text(s), ...new Array(n - s.length).fill(fill)];
+    const ucs2 = (s: string) => [...s].flatMap((c) => [0, c.charCodeAt(0)]);
+    const date7 = [126, 11, 30, 12, 0, 0, 0];
+    const date17 = [...text('2026113012000000'), 0];
+    const record = (extent: number, size: number, flags: number, name: number[]) => {
+        const length = 33 + name.length + (name.length % 2 === 0 ? 1 : 0);
+        return [length, 0, ...both32(extent), ...both32(size), ...date7, flags, 0, 0, ...both16(1), name.length, ...name, ...(name.length % 2 === 0 ? [0] : [])];
+    };
+    const readme = text('This is a disc image Chimera made for its tests.\r\n');
+    const hello = text('Hello from the DATA folder.\r\n');
+    // Each tree: its directories' sectors, its names, and its path tables'.
+    const trees = [
+        { root: 24, data: 25, tableL: 20, tableM: 21, names: { readme: text('README.TXT;1'), data: text('DATA'), hello: text('HELLO.TXT;1') } },
+        { root: 26, data: 27, tableL: 22, tableM: 23, names: { readme: ucs2('Read me.txt'), data: ucs2('Data'), hello: ucs2('Hello.txt') } },
+    ];
+    const tableSizes: number[] = [];
+    for (const t of trees) {
+        put(t.root, 0, [...record(t.root, SECTOR, 2, [0]), ...record(t.root, SECTOR, 2, [1]), ...record(30, readme.length, 0, t.names.readme), ...record(t.data, SECTOR, 2, t.names.data)]);
+        put(t.data, 0, [...record(t.data, SECTOR, 2, [0]), ...record(t.root, SECTOR, 2, [1]), ...record(31, hello.length, 0, t.names.hello)]);
+        const n = t.names.data.length;
+        const entry = (extent: (v: number) => number[], parent: (v: number) => number[]) => [
+            1,
+            0,
+            ...extent(t.root),
+            ...parent(1),
+            0,
+            0,
+            n,
+            0,
+            ...extent(t.data),
+            ...parent(1),
+            ...t.names.data,
+            ...(n % 2 ? [0] : []),
+        ];
+        const big16 = (v: number) => [(v >> 8) & 255, v & 255];
+        put(t.tableL, 0, entry(u32, u16));
+        put(t.tableM, 0, entry(be32, big16));
+        tableSizes.push(10 + 8 + n + (n % 2));
+    }
+    const volume = (sector: number, type: number, tree: (typeof trees)[number], tableSize: number, name: number[], escape: number[]) => {
+        put(sector, 0, [type, ...text('CD001'), 1, 0, ...padded('CHIMERA', 32)]);
+        put(sector, 40, name);
+        put(sector, 80, both32(32));
+        put(sector, 88, escape);
+        put(sector, 120, [...both16(1), ...both16(1), ...both16(SECTOR), ...both32(tableSize), ...u32(tree.tableL), ...u32(0), ...be32(tree.tableM), ...be32(0)]);
+        put(sector, 156, record(tree.root, SECTOR, 2, [0]));
+        for (const [at, n] of [
+            [190, 128],
+            [318, 128],
+            [446, 128],
+            [574, 128],
+            [702, 37],
+            [739, 37],
+            [776, 37],
+        ])
+            put(sector, at, new Array(n).fill(0x20));
+        put(sector, 813, [...date17, ...date17]);
+        put(sector, 847, [...text('0000000000000000'), 0, ...text('0000000000000000'), 0]);
+        put(sector, 881, [1]);
+    };
+    volume(16, 1, trees[0], tableSizes[0], padded('CHIMERA_SAMPLE', 32), []);
+    put(17, 0, [0, ...text('CD001'), 1, ...padded('EL TORITO SPECIFICATION', 32, 0)]);
+    put(17, 0x47, u32(28));
+    volume(18, 2, trees[1], tableSizes[1], ucs2('Chimera'.padEnd(16)), text('%/E'));
+    put(19, 0, [255, ...text('CD001'), 1]);
+    // The boot catalog: a validation entry whose 16 words add up to 0, then the default entry: 4 virtual sectors at 29.
+    const validation = [1, 0, 0, 0, ...padded('CHIMERA', 24, 0), 0, 0, 0x55, 0xaa];
+    let sum = 0;
+    for (let i = 0; i < 32; i += 2) sum = (sum + validation[i] + (validation[i + 1] << 8)) & 0xffff;
+    validation.splice(28, 2, ...u16((0x10000 - sum) & 0xffff));
+    put(28, 0, [...validation, 0x88, 0, ...u16(0), 0, 0, ...u16(4), ...u32(29)]);
+    put(29, 0, [0xfa, 0xf4, ...text(' boot image: CLI, HLT'), ...new Array(486).fill(0), 0x55, 0xaa]);
+    put(30, 0, readme);
+    put(31, 0, hello);
+    return out;
+}
+
+// Windows shortcuts
+
+/**
+ * A Windows shortcut (.lnk) to a file under C:\, as Explorer writes one: the header, the target's ID list (This PC, the
+ * drive, each folder, the file), the link info (a fixed drive and the full path), Unicode strings, and a tracker block
+ * naming the machine (chimera-pc) with an object ID made from a network card (00:11:22:33:44:55). By default, Notepad
+ * opening readme.txt; the options make the shortcuts malware sends.
+ */
+export function windowsShortcut({
+    path = 'C:\\Windows\\System32\\notepad.exe',
+    args = 'readme.txt',
+    icon = 'C:\\Windows\\System32\\notepad.exe',
+    description = 'Read me',
+    show = 1,
+}: { path?: string; args?: string; icon?: string; description?: string; show?: number } = {}): Uint8Array {
+    const utf16 = (s: string) => [...s].flatMap((c) => u16(c.charCodeAt(0)));
+    const ansi = (s: string) => [...text(s), 0];
+    const [drive, ...parts] = path.split('\\');
+    // The shell items: This PC (a root folder), the drive, then each folder and the file, by their names.
+    const item = (body: number[]) => [...u16(body.length + 2), ...body];
+    const items = [
+        item([0x1f, 0x50, 0xe0, 0x4f, 0xd0, 0x20, 0xea, 0x3a, 0x69, 0x10, 0xa2, 0xd8, 0x08, 0x00, 0x2b, 0x30, 0x30, 0x9d]),
+        item([0x2f, ...ansi(`${drive}\\`), ...new Array(19 - drive.length).fill(0)]),
+        ...parts.map((name, i) => item([i < parts.length - 1 ? 0x31 : 0x32, 0, ...u32(0), ...u32(0), ...u16(i < parts.length - 1 ? 0x10 : 0x20), ...ansi(name), ...(name.length % 2 ? [] : [0])])),
+    ];
+    const idList = [...u16(items.reduce((n, i) => n + i.length, 0) + 2), ...items.flat(), 0, 0];
+    // The link info: its header (0x1C), the volume ID (a fixed drive, serial 1234ABCD, no label), the path, the suffix.
+    const volume = [...u32(17), ...u32(3), ...u32(0x1234abcd), ...u32(16), 0];
+    const base = ansi(path);
+    const infoSize = 28 + volume.length + base.length + 1;
+    const linkInfo = [...u32(infoSize), ...u32(28), ...u32(1), ...u32(28), ...u32(28 + volume.length), ...u32(0), ...u32(28 + volume.length + base.length), ...volume, ...base, 0];
+    const string = (s: string) => [...u16(s.length), ...utf16(s)];
+    // Flags: an ID list, link info, a name, a working folder, arguments, an icon, Unicode.
+    const flags = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x40 | 0x80;
+    const folder = path.slice(0, path.lastIndexOf('\\'));
+    const tracker = [...u32(0x60), ...u32(0xa0000003), ...u32(0x58), ...u32(0), ...padded('chimera-pc', 16)];
+    // Droid: a volume ID and an object ID, then the same two at birth; the object ID a time-based (version 1) GUID, its last 6 bytes the card.
+    const objectId = [1, 2, 3, 4, 5, 6, 0x07, 0x11, 0x80, 0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+    const droid = [...new Array(16).fill(0x77), ...objectId];
+    return bytes(
+        [...u32(0x4c), 0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46],
+        u32(flags),
+        u32(0x20),
+        new Array(24).fill(0),
+        u32(0),
+        u32(0),
+        u32(show),
+        new Array(12).fill(0),
+        idList,
+        linkInfo,
+        string(description),
+        string(folder),
+        string(args),
+        string(icon),
+        tracker,
+        droid,
+        droid,
+        u32(0)
+    );
+}
+
 /** A JASC palette, as Paint Shop Pro writes one: the EGA colors and a gray ramp of palette6, at 8 bits a channel. */
 function jascPalette(): Uint8Array {
     const pal = palette6();
@@ -3564,6 +3716,8 @@ export function samples(): Sample[] {
         { name: 'menus-dune2000.uib', format: 'menus-d2k', about: 'Dune 2000 MENUS.UIB: two menus and their layouts', data: dune2000Menus() },
         { name: 'campaign-dune2000.uib', format: 'campaign-d2k', about: 'Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2', data: dune2000Campaign() },
         { name: 'file.txt.gz', format: 'gzip', about: 'gzip: a short text, its name and time kept, one back-reference', data: gzipFile() },
+        { name: 'shortcut.lnk', format: 'lnk', about: 'Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings and a tracker block', data: windowsShortcut() },
+        { name: 'disc.iso', format: 'iso', about: 'ISO 9660 disc image: Joliet names, a folder, two files, and an El Torito boot image', data: isoImage() },
         { name: 'generals.big', format: 'big', about: 'EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark', data: bigGenerals() },
         { name: 'redalert3.big', format: 'big', about: 'EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64', data: bigRedAlert3() },
         { name: 'refpack-packed.ini', format: 'refpack', about: 'An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them', data: refPackedIni() },

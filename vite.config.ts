@@ -1,12 +1,11 @@
 /// <reference types="vitest/config" />
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, runnerImport, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { packagesOf } from './scripts/licenses.ts';
 import { APP_COLOR, appManifest, openableExtensions } from './src/lib/app-manifest.ts';
-import { FORMATS } from './src/formats/index.ts';
 
 /**
  * Writes licenses.json beside the site: every npm package whose code is in the bundle, with its license, for the
@@ -92,8 +91,11 @@ function installableApp(): Plugin {
             { tag: 'link', attrs: { rel: 'manifest', href: './manifest.webmanifest' }, injectTo: 'head' },
             { tag: 'meta', attrs: { name: 'theme-color', content: APP_COLOR }, injectTo: 'head' },
         ],
-        generateBundle() {
-            this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: `${JSON.stringify(appManifest(openableExtensions(FORMATS)), null, 4)}\n` });
+        // The registry through Vite's own loader, as the app imports it (folders by their index, no extensions), rather
+        // than by this file's import: Vite's coming native config loader won't take those.
+        async generateBundle() {
+            const { module } = await runnerImport<typeof import('./src/formats/index.ts')>('./src/formats/index.ts', { configFile: false, logLevel: 'error' });
+            this.emitFile({ type: 'asset', fileName: 'manifest.webmanifest', source: `${JSON.stringify(appManifest(openableExtensions(module.FORMATS)), null, 4)}\n` });
         },
         // Once everything is written, public/ included: the worker, listing it all.
         closeBundle() {

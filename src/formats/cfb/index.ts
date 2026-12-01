@@ -1,4 +1,4 @@
-import { Bytes, bytesLabel, field, fileTime, hex } from '../../core/bytes';
+import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { readPropertySets } from './properties';
@@ -56,12 +56,7 @@ interface DirEntry {
 /** Control characters at the start of a name (\x01CompObj, \x05SummaryInformation) as 7-Zip shows them: [1]CompObj. */
 const shown = (name: string) => Array.from(name, (c) => (c < ' ' ? `[${c.charCodeAt(0)}]` : c)).join('');
 
-const guidText = (data: Uint8Array, at: number) => {
-    const b = new Bytes(data);
-    const h = (v: number, n: number) => hex(v, n);
-    const tail = Array.from(data.subarray(at + 8, at + 16), (v) => v.toString(16).padStart(2, '0').toUpperCase()).join('');
-    return `{${h(b.u32(at), 8)}-${h(b.u16(at + 4), 4)}-${h(b.u16(at + 6), 4)}-${tail.slice(0, 4)}-${tail.slice(4)}}`;
-};
+const guidText = guid;
 const NO_CLASS = '{00000000-0000-0000-0000-000000000000}';
 /** Class IDs some programs give the root, saying what the file is. */
 const CLASSES: Record<string, string> = {

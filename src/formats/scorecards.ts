@@ -150,6 +150,20 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'sound-rs': { depth: 'thorough', checked: 'real files', reads: 'the list and every WAV file', against: 'Dune 2000’s 57 sound effects' },
     'tileatr-d2k': { depth: 'thorough', checked: 'real files', reads: 'every tile’s bits, what can cross it, its ground (a row of SPEED.BIN) and its hint', against: 'all 6 of Dune 2000’s' },
     'tiledata-d2k': { depth: 'thorough', checked: 'real files', reads: 'what each special number places', against: 'Dune 2000’s, and OpenRA’s table' },
+    lnk: {
+        depth: 'solid',
+        checked: 'reference',
+        reads: 'the header, the ID list’s shell items, the link info, the strings, and the extra data blocks (the tracker’s machine and network card, environment paths, known folders)',
+        missing: 'the console and property store blocks’ insides, and the rarer kinds of shell item',
+        against: 'LnkParse3, on real shortcuts from GOG’s installer and Wine',
+    },
+    iso: {
+        depth: 'solid',
+        checked: 'reference',
+        reads: 'every descriptor, both path tables, every directory and file, Joliet’s and Rock Ridge’s names, El Torito’s boot images',
+        missing: 'UDF’s own structures (a DVD is read by its ISO 9660 side), and raw CD images (.bin, 2,352-byte sectors)',
+        against: 'isoinfo and 7-Zip, on images genisoimage made and on a PlayStation 2 disc',
+    },
     big: { depth: 'thorough', checked: 'real files', reads: 'the header, every record, the tool’s mark and the gaps', against: 'Generals’ 18 archives and Red Alert 3’s 43' },
     refpack: {
         depth: 'thorough',

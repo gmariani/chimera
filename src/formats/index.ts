@@ -35,6 +35,8 @@ import { sniffTemplates } from './dune2000/templates-layout';
 import { sniffDune2000Graphics } from './dune2000/graphics-sniff';
 import { sniffDune2000Map } from './dune2000/map-sniff';
 import { sniffBig } from './big-layout';
+import { sniffIso } from './iso/layout';
+import { sniffLnk } from './lnk-sniff';
 import { sniffRefPack } from './refpack-sniff';
 import { sniffDecorations, sniffEobFont, sniffInf, sniffItems, sniffItemTypes, sniffLevelStates, sniffMaze, sniffSave, sniffVcn, sniffVmp } from './eob/sniff';
 import { sniffD2kLayout, sniffD2kStringTable } from './dune2000/strings-sniff';
@@ -390,6 +392,9 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },
     // Other games' archives are named .big too (Relic's Homeworld 2, “_ARCHIVE”): only the signature counts.
+    { id: 'lnk', name: 'Windows shortcut (.lnk)', extensions: ['lnk'], sniff: sniffLnk, load: parserOf(() => import('./lnk')) },
+    // Console discs are named .iso too (GameCube's aren't ISO 9660): only what's in it counts.
+    { id: 'iso', name: 'Disc image (ISO 9660)', extensions: ['iso'], sniff: sniffIso, byNameAlone: false, load: parserOf(() => import('./iso')) },
     { id: 'big', name: 'EA BIG archive (Generals, Red Alert 3)', extensions: ['big'], sniff: sniffBig, byNameAlone: false, load: parserOf(() => import('./big')) },
     // Under the name of what it holds: only its header tells it.
     { id: 'refpack', name: 'RefPack-packed file (EA)', extensions: ['refpack'], sniff: sniffRefPack, byNameAlone: false, wraps: true, load: parserOf(() => import('./refpack')) },

@@ -109,7 +109,7 @@ function files(path: string): string[] {
 }
 
 /**
- * The samples, and up to three small files of each format found in the archives (MIX, MEG, PAK, BIG) under the given
+ * The samples, and up to three small files of each format found in the archives (MIX, MEG, PAK, BIG, ISO) under the given
  * folders, and the archives themselves when they're small; only those of
  * the wanted formats, when some are named.
  */
@@ -135,7 +135,7 @@ async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise
         }
         for (const e of entries) {
             const id = detect(e.data, e.name ?? e.label).id;
-            if (id === 'mix' || id === 'meg' || id === 'pak' || id === 'big') {
+            if (id === 'mix' || id === 'meg' || id === 'pak' || id === 'big' || id === 'iso') {
                 if (depth < 2) await visit(e.name ?? e.label, `${from} › ${e.label}`, e.data, depth + 1);
                 continue;
             }
@@ -147,7 +147,7 @@ async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise
     for (const root of roots) {
         for (const path of files(root)) {
             if (enough()) return seeds;
-            if (!/\.(mix|meg|pak|big)$/i.test(path) || statSync(path).size > 600 << 20) continue;
+            if (!/\.(mix|meg|pak|big|iso)$/i.test(path) || statSync(path).size > 600 << 20) continue;
             const data = new Uint8Array(readFileSync(path));
             // A small archive is a seed itself, as well as where its files come from.
             const id = detect(data, basename(path)).id;

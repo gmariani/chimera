@@ -125,3 +125,10 @@ export function dosDateTime(date: number, time: number): string {
     const pad = (n: number) => String(n).padStart(2, '0');
     return `${1980 + (date >> 9)}-${pad((date >> 5) & 15)}-${pad(date & 31)} ${pad(time >> 11)}:${pad((time >> 5) & 63)}:${pad((time & 31) * 2)}`;
 }
+
+/** A GUID as Windows writes it, {00021401-0000-0000-C000-000000000046}: its first three parts little-endian. */
+export function guid(data: Uint8Array, at: number): string {
+    const b = new Bytes(data);
+    const tail = Array.from(data.subarray(at + 8, at + 16), (v) => v.toString(16).padStart(2, '0').toUpperCase()).join('');
+    return `{${hex(b.u32(at), 8)}-${hex(b.u16(at + 4), 4)}-${hex(b.u16(at + 6), 4)}-${tail.slice(0, 4)}-${tail.slice(4)}}`;
+}

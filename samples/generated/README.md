@@ -70,6 +70,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `menus-dune2000.uib` | Dune 2000 MENUS.UIB: two menus and their layouts | 64 bytes |
 | `campaign-dune2000.uib` | Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2 | 7,800 bytes |
 | `file.txt.gz` | gzip: a short text, its name and time kept, one back-reference | 41 bytes |
+| `shortcut.lnk` | Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings and a tracker block | 516 bytes |
+| `disc.iso` | ISO 9660 disc image: Joliet names, a folder, two files, and an El Torito boot image | 65,536 bytes |
 | `generals.big` | EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark | 255 bytes |
 | `redalert3.big` | EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64 | 158 bytes |
 | `refpack-packed.ini` | An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them | 94 bytes |
