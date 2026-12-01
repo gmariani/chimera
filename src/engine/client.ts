@@ -3,6 +3,7 @@ import { FORMATS, RAW } from '../formats';
 import type { Check } from '../formats/inspect';
 import type { NamedPalette } from '../lib/palettes';
 import type { SessionFile } from './library';
+import { readBlob } from './read-blob';
 import type { Thumbnail } from './thumbnail';
 import type { DataRef, FromPage, FromWorker, Request, Results, WireEntry, WireInspection, WirePreview } from './protocol';
 
@@ -276,7 +277,7 @@ export class Engine {
      * 3's 670 MB of speech) stops the page for half a second.
      */
     async read(file: Blob): Promise<Uint8Array> {
-        const data = new Uint8Array(await file.arrayBuffer());
+        const data = await readBlob(file);
         this.files.set(data, file);
         return data;
     }

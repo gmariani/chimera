@@ -732,14 +732,15 @@ export function walkTdRecording(data: Uint8Array, visit?: (frame: RecordedFrame)
         const count = v.getInt32(at + 4, true);
         const sum = v.getUint32(at + 8, true);
         if (count < 0 || at + 12 + count * 2 > data.length) return stop(`says ${count.toLocaleString('en-US')} objects are selected, more than the rest of the file holds.`);
-        const selected: number[] = [];
+        // A selection lists each object once, by its 16-bit TARGET: there can't be more of them than that. (Checked
+        // before they're added up, which in a big file that isn't a recording would mean reading most of it.)
+        if (count > 0x10000) return stop(`says ${count.toLocaleString('en-US')} objects are selected, more than the 65,536 a 16-bit TARGET can tell apart.`);
         let total = 0;
-        for (let i = 0; i < count; i++) {
-            const target = v.getUint16(at + 12 + i * 2, true);
-            selected.push(target);
-            total = (total + target) >>> 0;
-        }
+        for (let i = 0; i < count; i++) total = (total + v.getUint16(at + 12 + i * 2, true)) >>> 0;
         if (total !== sum) return stop(`has ${count.toLocaleString('en-US')} selected objects that add up to ${total}, not the ${sum} stored with them.`);
+        // Listed only for a reader that wants each frame, and once they're known to add up: a sniffer walking a big file
+        // that isn't one would otherwise build a list as long as the count it claims.
+        const selected = visit ? Array.from({ length: count }, (_, i) => v.getUint16(at + 12 + i * 2, true)) : [];
         let end = at + 12 + count * 2;
         let eventsAt = -1;
         let n = 0;

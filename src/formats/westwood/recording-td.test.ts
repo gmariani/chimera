@@ -51,6 +51,13 @@ describe('TD recorded games', () => {
         expect(() => recording.parse(data, context)).toThrow(/^Not a TD recording: Frame 0 \(at byte 101\) says -1 objects are selected/);
     });
 
+    it('refuses a selection longer than TARGETs can tell apart, before adding it up', () => {
+        // 65,537 zeros, which would add up to the check of 0: refused for its count alone.
+        const data = new Uint8Array(101 + 12 + 0x10001 * 2);
+        data.set([1, 0, 1, 0], 101 + 4);
+        expect(() => recording.parse(data, context)).toThrow(/^Not a TD recording: Frame 0 \(at byte 101\) says 65,537 objects are selected, more than the 65,536 a 16-bit TARGET/);
+    });
+
     it('says when nothing was done', () => {
         // The header and three frames with no events: it fits, but isn't taken for a recording by its bytes alone.
         const data = new Uint8Array(101 + 12 + 16 + 16);

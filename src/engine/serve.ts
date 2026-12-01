@@ -5,6 +5,7 @@ import { readNameList } from '../formats/mix/names';
 import { expandPalette } from '../formats/westwood/vga';
 import type { NamedPalette } from '../lib/palettes';
 import { ARCHIVES, Library } from './library';
+import { readBlob } from './read-blob';
 import { sound, thumbnail } from './thumbnail';
 import { readJascPalette } from '../formats/jasc-pal-sniff';
 import type { DataRef, FromPage, FromWorker, Request, Results, WireEntry, WireInspection, WirePreview } from './protocol';
@@ -39,7 +40,7 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
     /** Reads the files a request sends as Files (see DataRef), so resolve finds their bytes. Here, off the page's thread. */
     const readAhead = async (ref: DataRef | undefined): Promise<void> => {
         if (!ref || store.has(ref.key)) return;
-        if ('blob' in ref) store.set(ref.key, new Uint8Array(await ref.blob.arrayBuffer()));
+        if ('blob' in ref) store.set(ref.key, await readBlob(ref.blob));
         else if ('parent' in ref) await readAhead(ref.parent);
     };
     const refsOf = (r: Request): (DataRef | undefined)[] => ['data' in r ? r.data : undefined, ...('beside' in r ? (r.beside ?? []).map((b) => b.data) : [])];
