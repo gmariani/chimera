@@ -1,9 +1,9 @@
 /// <reference types="vitest/config" />
-import { defineConfig, runnerImport, type Plugin } from 'vite';
+import { defineConfig, runnerImport, type Connect, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { packagesOf } from './scripts/licenses.ts';
 import { APP_COLOR, appManifest, openableExtensions } from './src/lib/app-manifest.ts';
 
@@ -26,13 +26,14 @@ function licenses(): Plugin {
                           .map(([id]) => id)
                     : []
             );
-            this.emitFile({ type: 'asset', fileName: 'licenses.json', source: JSON.stringify(packagesOf(ids)) });
+            // Ruffle too, which isn't bundled: the Flash player's frame loads it as it comes (see flashPlayer).
+            this.emitFile({ type: 'asset', fileName: 'licenses.json', source: JSON.stringify(packagesOf([...ids, join(RUFFLE, 'ruffle.js')])) });
         },
     };
 }
 
 /**
- * The Content Security Policy the built site carries, as a <meta> tag: Chimera opens hostile files, and never needs the
+ * The Content Security Policy the built site carries, as a <meta> tag: .chimera opens hostile files, and never needs the
  * network, so the page may load only its own scripts, styles, icon font and licenses.json; sound plays from blob: URLs;
  * the one data: URL is a switch's knob in styles.css. Nothing else: no outside requests, plug-ins, frames, forms or
  * <base>. Trusted Types are required, so raw HTML can't be put into the page at all (none is: React builds every
@@ -51,6 +52,8 @@ export const CONTENT_SECURITY_POLICY = [
     'media-src blob:',
     "connect-src 'self'",
     "worker-src 'self'",
+    // The Flash player's page (flash/index.html), the one frame: sandboxed, with a policy of its own.
+    "frame-src 'self'",
     "base-uri 'none'",
     "form-action 'none'",
     "require-trusted-types-for 'script'",
@@ -63,6 +66,55 @@ function securityPolicy(): Plugin {
         name: 'chimera-security-policy',
         apply: 'build',
         transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CONTENT_SECURITY_POLICY }, injectTo: 'head-prepend' }],
+    };
+}
+
+/** Ruffle's files, as its npm package has them: ruffle.js and its WebAssembly (one build for newer browsers, one for older). */
+const RUFFLE = resolve('node_modules/@ruffle-rs/ruffle');
+
+/** The Flash player's files, by their place under flash/, and where each comes from. */
+function flashFiles(): Map<string, string> {
+    const files = new Map<string, string>([
+        ['index.html', 'src/flash/index.html'],
+        ['frame.js', 'src/flash/frame.js'],
+        ['.htaccess', 'src/flash/.htaccess'],
+        ['ruffle.js', join(RUFFLE, 'ruffle.js')],
+    ]);
+    for (const f of readdirSync(RUFFLE)) if (f.endsWith('.wasm')) files.set(f, join(RUFFLE, f));
+    return files;
+}
+
+const FLASH_TYPES: Record<string, string> = { html: 'text/html', js: 'text/javascript', wasm: 'application/wasm' };
+
+/** Serves the Flash player's files from where they are, with the headers flash/.htaccess gives them on the built site. */
+function serveFlash(): Connect.NextHandleFunction {
+    const files = flashFiles();
+    const policy = /Content-Security-Policy "([^"]+)"/.exec(readFileSync('src/flash/.htaccess', 'utf8'))![1];
+    return (req, res, next) => {
+        const match = /^\/flash\/([\w.-]+)$/.exec((req.url ?? '').split('?')[0]);
+        const source = match && match[1] !== '.htaccess' ? files.get(match[1]) : undefined;
+        if (!source) return next();
+        res.setHeader('Content-Type', FLASH_TYPES[source.split('.').pop()!] ?? 'application/octet-stream');
+        res.setHeader('Content-Security-Policy', policy);
+        if (source.endsWith('.wasm')) res.setHeader('Access-Control-Allow-Origin', '*');
+        res.end(readFileSync(source));
+    };
+}
+
+/**
+ * The Flash player: Ruffle's files and the page that runs it (src/flash), under flash/, as they are: not bundled, as
+ * the page is framed with an origin of its own and ruffle.js finds its WebAssembly beside itself. Served from where
+ * they are on the dev server, with the headers the built site's flash/.htaccess gives them; written into the build.
+ */
+function flashPlayer(): Plugin {
+    return {
+        name: 'chimera-flash-player',
+        // The dev server and `vite preview` (whose static files have no such headers) alike.
+        configureServer: (server) => void server.middlewares.use(serveFlash()),
+        configurePreviewServer: (server) => void server.middlewares.use(serveFlash()),
+        generateBundle() {
+            for (const [name, source] of flashFiles()) this.emitFile({ type: 'asset', fileName: `flash/${name}`, source: readFileSync(source) });
+        },
     };
 }
 
@@ -100,7 +152,9 @@ function installableApp(): Plugin {
         // Once everything is written, public/ included: the worker, listing it all.
         closeBundle() {
             const files = filesUnder(outDir)
-                .filter((f) => f !== 'sw.js' && f !== '.htaccess')
+                // Not the Flash player (29 MB of Ruffle, for the few who open a movie): its sandboxed frame has an origin of
+                // its own, which the service worker doesn't serve, so it would never be read from here anyway.
+                .filter((f) => f !== 'sw.js' && f !== '.htaccess' && !f.startsWith('flash/'))
                 .sort();
             const version = createHash('sha256');
             for (const f of files) version.update(f).update(readFileSync(join(outDir, f)));
@@ -116,7 +170,7 @@ const built = new Date();
 const BUILD_DATE = `${built.getDate()}-${built.toLocaleString('en-US', { month: 'long' })}-${built.getFullYear()}`;
 
 export default defineConfig({
-    plugins: [react(), licenses(), securityPolicy(), installableApp()],
+    plugins: [react(), licenses(), securityPolicy(), flashPlayer(), installableApp()],
     define: {
         __BUILD_DATE__: JSON.stringify(BUILD_DATE),
         __BUILD_YEAR__: JSON.stringify(String(built.getFullYear())),

@@ -2,7 +2,7 @@
  * A small, plain PKWARE implode encoder, to test explode.ts against: greedy matches found by searching back, written
  * with blast.c's fixed codes. Not how PKWARE's compresses, only a valid stream.
  *
- * The encoder is Chimera's own; its code tables (LITERALS, LENGTHS, DISTANCES and the base and extra-bit tables) are
+ * The encoder is .chimera's own; its code tables (LITERALS, LENGTHS, DISTANCES and the base and extra-bit tables) are
  * copied from Mark Adler's blast.c (zlib's contrib/blast, version 1.3), which carries this notice, in blast.h:
  *
  *   Copyright (C) 2003, 2012, 2013 Mark Adler

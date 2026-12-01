@@ -24,6 +24,7 @@
         "fuzz:repro": "rolldown fuzz/fuzz.ts fuzz/repro.ts --dir fuzz/build --platform node --format esm --log-level warn && node fuzz/build/repro.js"
     },
     "dependencies": {
+        "@ruffle-rs/ruffle": "0.8.0",
         "bootstrap": "^5.3.8",
         "bootstrap-icons": "^1.13.2",
         "react": "^19.3.0",

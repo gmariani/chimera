@@ -1,19 +1,19 @@
 # Sources
 
-Chimera's readers and decoders are written here, but not from nothing. This is everything they were made from: the code taken from other projects, which stays under its authors' notices, and the specifications, wikis and programs the rest was written from. Each reader's opening comment says the same for that reader; this gathers it in one place. The app shows this list, with the licenses, under Credits.
+.chimera's readers and decoders are written here, but not from nothing. This is everything they were made from: the code taken from other projects, which stays under its authors' notices, and the specifications, wikis and programs the rest was written from. Each reader's opening comment says the same for that reader; this gathers it in one place. The app shows this list, with the licenses, under Credits.
 
-Chimera is licensed under the GNU GPL, version 3. Code is only taken from a project whose license allows it in a GPL 3 program. Where a license doesn't (a project under the GPL 2 only, one with no license, one whose terms forbid it), only facts about the format are taken from it, never code.
+.chimera is licensed under the GNU GPL, version 3. Code is only taken from a project whose license allows it in a GPL 3 program. Where a license doesn't (a project under the GPL 2 only, one with no license, one whose terms forbid it), only facts about the format are taken from it, never code.
 
-Much of Chimera was written with an AI assistant. Some readers were first written from its general knowledge of a format, then checked field by field against the published sources cited for them, and their code compared with the best-known open implementations of those formats, to be sure none was reproduced. Only one was: Westwood's ADPCM decoder, which follows FFmpeg's and is listed with the code taken from other projects.
+Much of .chimera was written with an AI assistant. Some readers were first written from its general knowledge of a format, then checked field by field against the published sources cited for them, and their code compared with the best-known open implementations of those formats, to be sure none was reproduced. Only one was: Westwood's ADPCM decoder, which follows FFmpeg's and is listed with the code taken from other projects.
 
 ## Code from other projects
 
 Each of these files carries its source's notice word for word and says what was changed.
 
-| In Chimera | Taken from | By | License | Changed |
+| In .chimera | Taken from | By | License | Changed |
 | --- | --- | --- | --- | --- |
 | `src/core/explode.ts` | blast.c 1.3 (zlib's contrib/blast) | Mark Adler | zlib | Translated to TypeScript; writes into the whole output rather than a 4 KB window; size checks added |
-| `src/core/implode.test-util.ts` | blast.c 1.3 (its code tables only; the encoder is Chimera's) | Mark Adler | zlib | The tables copied as they are |
+| `src/core/implode.test-util.ts` | blast.c 1.3 (its code tables only; the encoder is .chimera's) | Mark Adler | zlib | The tables copied as they are |
 | `src/core/opl2.ts` | DBOPL (dbopl.cpp), as kept in ScummVM | The DOSBox Team | GPL 2 or later | Translated to TypeScript; the OPL2 half only |
 | `src/formats/westwood/adl-player.ts` | The Kyrandia AdLib driver (engines/kyra/sound/drivers/adlib.cpp), as AdPlug carries it (src/adl.cpp) | Torbjorn Andersson and Johannes Schickel (ScummVM); adapted by Simon Peter (AdPlug) | GPL 2 or later, or LGPL 2.1 or later | Translated to TypeScript; versions 2 and 3 only; an instrument missing from the file's table is set up as ALFX.DRV does |
 | `src/formats/westwood/adpcm.ts` | FFmpeg's Westwood SND1 decoder (libavcodec/ws-snd1.c; `decodeWestwood` only) | Konstantin Shishkov | LGPL 2.1 or later | Translated to TypeScript |
@@ -27,15 +27,17 @@ Each of these files carries its source's notice word for word and says what was 
 
 ## Data from other projects
 
-| In Chimera | Taken from | License |
+| In .chimera | Taken from | License |
 | --- | --- | --- |
 | `src/formats/westwood/voxel-normals.ts` | voxel_normal_tables.bin, from the source of the FinalSun / FinalAlert 2 mission editor Electronic Arts released | GPL 3 |
 | `src/formats/westwood/templates.ts`, `td-types.ts`, and the layouts in `recording-td.ts`, `blend-table.ts`, `mrf.ts`, `sos.ts`; in `map.ts`, that a template beside a map is used over the one in an archive | The Tiberian Dawn and Red Alert source Electronic Arts released with the Remastered Collection (https://github.com/electronicarts/CnC_Remastered_Collection): DEFINES.H, CDATA.CPP, BDATA.CPP, UDATA.CPP, IDATA.CPP, AADATA.CPP, CONQUER.CPP, QUEUE.CPP, INTERPAL.CPP, DISPLAY.CPP, SOS.H, CCFILE.CPP | GPL 3 |
 | `src/formats/mix/key.ts` | Westwood's public RSA key, as XHP's MIX format document gives it | A fact of the games |
 
-## Libraries Chimera runs on
+## Libraries .chimera runs on
 
 React, React-Bootstrap, Bootstrap and the packages they bring with them. Which ones end up in the built site, with each one's license, is worked out when the site is built (`scripts/licenses.ts`) and shown under Credits.
+
+Flash movies play in [Ruffle](https://ruffle.rs) (`@ruffle-rs/ruffle`, 0.8.0, MIT or Apache 2.0, by the Ruffle LLC and its contributors), used as its npm package ships it: `ruffle.js` and its WebAssembly, unchanged, copied into the build's `flash/` folder by `vite.config.ts`, and run in a sandboxed frame of .chimera's own (`src/flash`). It isn't bundled, so `vite.config.ts` adds it to the Credits list by name, with both its licenses. Ruffle is built from Rust crates of other projects under their own licenses, which Ruffle lists in its repository.
 
 ## What the readers were written from
 
@@ -57,7 +59,7 @@ No code is taken from any of these: they're where the facts about each format co
 - **Paint Shop Pro's JASC palettes** have no published description: their reader follows the files (Dune 2000's PAL.PAL), whose layout is plain to read.
 - **The Reverse Engineering Wiki's BIG page** (https://rewiki.miraheze.org/wiki/EA_BIG_BIGF_Archive): EA's BIG archives. **EA's released Command & Conquer Generals Zero Hour source** (https://github.com/electronicarts/CnC_Generals_Zero_Hour, GPL 3): what the game reads of a BIG and that a path listed twice is the last one's (Win32BIGFileSystem.cpp, ArchiveFile.cpp), and Generals' compression tags, “EAR” among them (CompressionManager.cpp); its RefPack decoder is ported (above). That the header's last number is where the records and the tool's 8-byte mark end, the marks themselves, and the “Buy ERTS” Red Alert 3's world builder archives leave between files were worked out from Generals' and Red Alert 3's 61 archives.
 - **ModdingWiki's Eye of the Beholder pages** (https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder): the second Westwood font format (Westwood_Font_Format_v2), the palettes, ITEM.DAT, ITEMTYPE.DAT, the decorations, the level files (Maze Information), the mazes, the wall tiles (VCN) and the view (VMP), with its table of where each wall in view goes, and the save game's characters (by TheAlmightyGuru); that a version 1 PAK's end offset stands alone and is often garbage. That the wiki's table gives each wall's height before its width, that the PC version's cells that run the script take 5 bytes (the wiki's Amiga dump has 6), that the level palettes store each value with bit 5 copied into the top two bits, and that LEVELS.TMP is the save's 12 levels on their own were worked out from the game's files.
-- **ScummVM's Eye of the Beholder engine** (https://github.com/scummvm/scummvm, engines/kyra, GPL 3 or later), facts only (no code taken): the level file's header and timers, the monsters' and the cells' fields, what makes a cell run its script, that the game flips a wall's bit 2 as it loads it and sets up only 1 to 24 itself (scene_eob.cpp, sprites_eob.cpp, script_eob.cpp, timer_eob.cpp, gui_eob.cpp); how the view's tiles are put together and colored (scene_rpg.cpp); the order of an item's and an item type's fields (items_eob.cpp); and the whole save game past its characters, with each level's state (saveload_eob.cpp). Its LCW decoder (screen.cpp) was compared with Chimera's on EOBTITLE.CMP, which both read the same way.
+- **ScummVM's Eye of the Beholder engine** (https://github.com/scummvm/scummvm, engines/kyra, GPL 3 or later), facts only (no code taken): the level file's header and timers, the monsters' and the cells' fields, what makes a cell run its script, that the game flips a wall's bit 2 as it loads it and sets up only 1 to 24 itself (scene_eob.cpp, sprites_eob.cpp, script_eob.cpp, timer_eob.cpp, gui_eob.cpp); how the view's tiles are put together and colored (scene_rpg.cpp); the order of an item's and an item type's fields (items_eob.cpp); and the whole save game past its characters, with each level's state (saveload_eob.cpp). Its LCW decoder (screen.cpp) was compared with .chimera's on EOBTITLE.CMP, which both read the same way.
 - **XCC** (Olaf van der Spek, https://github.com/OlafvdSpek/xcc, GPL 3): the formats of its file name databases, and RA2's sound bank index (cc_structures.h).
 - **ccmaps-net** (zzattack's CNCMaps renderer, https://github.com/zzattack/ccmaps-net, GPL 3): how RA2 limits map lighting, the extra light units get, and colors 240 to 254 left unlit (`map-iso.ts`).
 - **OpenDUNE** (https://github.com/OpenDUNE/OpenDUNE, GPL 2 only, so facts only): Dune II's scripts (EMC), tiles (ICN, ICON.MAP), mentat screens, gray remap table, text compression, DUNE.CFG, credits, and which music plays where.

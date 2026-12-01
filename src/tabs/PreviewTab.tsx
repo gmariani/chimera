@@ -8,6 +8,7 @@ import { PaletteSelect, usePalettes } from '../lib/palettes';
 import { zip } from '../lib/zip';
 import { DialogPreview } from './DialogPreview';
 import { DocumentPreview } from './DocumentPreview';
+import { FlashPreview } from './FlashPreview';
 import { TablePreview } from './TablePreview';
 import { VoxelViewer } from './VoxelViewer';
 import { TeamColorSelect, useTeamColor } from '../components/TeamColor';
@@ -49,10 +50,13 @@ function OffNote({ waiting, error }: { waiting: boolean; error: string | null })
 export function PreviewTab({
     preview,
     fileName,
+    data,
     onOpenName,
 }: {
     preview: UiPreview;
     fileName: string;
+    /** The file's bytes: what a Flash movie's preview plays. */
+    data: Uint8Array;
     /** Opens the first of these files found among the files in use; false if none is. */ onOpenName?: (names: string[]) => Promise<boolean>;
 }) {
     switch (preview.kind) {
@@ -80,6 +84,8 @@ export function PreviewTab({
             return <MusicPreview preview={preview} fileName={fileName} />;
         case 'video':
             return <VideoPreview preview={preview} fileName={fileName} />;
+        case 'flash':
+            return <FlashPreview width={preview.width} height={preview.height} data={data} />;
         case 'table':
             return <TablePreview columns={preview.columns} groups={preview.groups} rows={preview.rows} onOpenName={onOpenName} />;
         case 'dialog':
@@ -100,7 +106,7 @@ export function PreviewTab({
                     {preview.items.map((item, i) => (
                         <section key={i} className='mb-5'>
                             <SectionTitle className='mb-3'>{item.title}</SectionTitle>
-                            <PreviewTab preview={item.preview} fileName={fileName} onOpenName={onOpenName} />
+                            <PreviewTab preview={item.preview} fileName={fileName} data={data} onOpenName={onOpenName} />
                         </section>
                     ))}
                 </>

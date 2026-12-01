@@ -5,7 +5,7 @@ import { songPreview } from './song-preview';
 
 /**
  * Standard MIDI files (.mid): see smf.ts. Shown as its chunks, a summary of
- * its tracks, a piano roll, and a rendering by Chimera's small synthesizer.
+ * its tracks, a piano roll, and a rendering by .chimera's small synthesizer.
  */
 
 const FORMATS = ['0: one track', '1: tracks played together', '2: tracks played apart'];

@@ -1,13 +1,14 @@
 /* global PRECACHE, VERSION */
 /**
- * Chimera's service worker (built as sw.js beside index.html): it keeps the whole site, so the app opens and reads
+ * .chimera's service worker (built as sw.js beside index.html): it keeps the whole site, so the app opens and reads
  * files with no network. The build puts two constants before this: PRECACHE, every file the build wrote (relative to
  * the site), and VERSION, which changes with them, so a new build is a new worker.
  *
  * A new version takes over as soon as it has kept every file, and the next page load is the new version. The version
  * before it is kept too, and files are looked for in both: a window still open on the old version finds the old
  * version's files when it loads a reader it hadn't yet. Older versions are deleted. Only the site's own GET requests
- * are answered; Chimera makes no others.
+ * are answered; .chimera makes no others. The Flash player (flash/: Ruffle, 29 MB) isn't kept: it's fetched when a movie
+ * is played, and its page is its own.
  */
 
 const CACHE = `chimera-${VERSION}`;
@@ -36,7 +37,10 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
     const request = event.request;
-    if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+    // The Flash player (flash/), from the server: it isn't kept, and its page is its own, not the app's.
+    if (url.href.startsWith(new URL('./flash/', self.registration.scope).href)) return;
     event.respondWith(
         (async () => {
             // The page, however it's asked for (./, ./index.html, a launch with files): this version's.

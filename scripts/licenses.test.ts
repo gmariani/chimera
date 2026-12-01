@@ -22,4 +22,10 @@ describe('the libraries in a build', () => {
         expect(react.license).toBe('MIT');
         expect(react.text).toMatch(/^MIT License\s+Copyright \(c\) Meta Platforms/);
     });
+
+    it('gives both licenses of a package under two (Ruffle’s LICENSE_APACHE and LICENSE_MIT)', () => {
+        const [ruffle] = packagesOf([nm('@ruffle-rs/ruffle/ruffle.js')]);
+        expect(ruffle.license).toBe('(MIT OR Apache-2.0)');
+        expect(ruffle.text).toMatch(/Apache License[\s\S]+Permission is hereby granted, free of charge/);
+    });
 });

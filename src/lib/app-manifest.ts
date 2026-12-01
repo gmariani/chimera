@@ -1,5 +1,5 @@
 /**
- * The web app manifest the build writes (manifest.webmanifest), which makes Chimera installable as an app: its name,
+ * The web app manifest the build writes (manifest.webmanifest), which makes .chimera installable as an app: its name,
  * colors and icons, and the files it can open from the desktop ("Open with" in the system's file manager), which are
  * all the extensions the readers know. A file opened that way goes to the window that's open already
  * (launch_handler's focus-existing), handed over by the Launch Queue (LaunchHandler.tsx).
@@ -30,7 +30,7 @@ export function openableExtensions(formats: readonly { extensions: string[]; als
 export function appManifest(extensions: string[]) {
     return {
         name: '.chimera',
-        short_name: 'Chimera',
+        short_name: '.chimera',
         description: 'Open a file to see how it’s put together, what each part means, and pull out what’s inside. Everything runs in your browser.',
         id: './',
         start_url: './',

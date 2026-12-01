@@ -16,7 +16,7 @@ import { sniffInstallShieldScript } from './sniff';
  * after it, and the word for each string variable is 512 for the system's and, for the script's own, what looks like
  * the size each is declared with (65,535 when none is given).
  *
- * The code isn't taken apart: Chimera explains files, and isn't a decompiler. What the script calls in DLLs is listed,
+ * The code isn't taken apart: .chimera explains files, and isn't a decompiler. What the script calls in DLLs is listed,
  * since that's what it can do beyond InstallShield's own functions.
  */
 
@@ -346,7 +346,7 @@ const parser: FormatParser = {
 
         if (codeStart >= 0) {
             if (codeStart > codeEnd) warnings.push('The tables run into where the compiler’s version is, at the end.');
-            else fields.push(field('Code', codeStart, codeEnd - codeStart, bytesLabel(codeEnd - codeStart), 'The script’s instructions, which Chimera doesn’t take apart.'));
+            else fields.push(field('Code', codeStart, codeEnd - codeStart, bytesLabel(codeEnd - codeStart), 'The script’s instructions, which .chimera doesn’t take apart.'));
         }
         if (versioned) fields.push(field('Compiler', codeEnd, length, compiler, 'The version of InstallShield’s compiler that made it.'), field('Compiler length', data.length - 1, 1, length));
 

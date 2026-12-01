@@ -9,7 +9,7 @@ import { PORTED_SOURCES } from '../lib/notices';
 import type { PackageLicense } from '../../scripts/licenses';
 
 /**
- * Credits and licenses: Chimera's own, what it was made from (SOURCES.md), the notices of the code it carries from
+ * Credits and licenses: .chimera's own, what it was made from (SOURCES.md), the notices of the code it carries from
  * other projects (read from the files that carry them), FFmpeg's in the Bink module, and every npm package in the
  * built site with its license (licenses.json, written when the site is built). Loaded only when it's opened.
  */
@@ -48,9 +48,9 @@ export function CreditsModal({ show, onHide }: { show: boolean; onHide: () => vo
             </Modal.Header>
             <Modal.Body className='credits'>
                 <section>
-                    <h3>Chimera</h3>
+                    <h3>.chimera</h3>
                     <p>
-                        © {__BUILD_YEAR__} Gabriel Mariani. Chimera is free software: you can share it and change it under the terms of the GNU General Public License, version 3, and it comes with no
+                        © {__BUILD_YEAR__} Gabriel Mariani. .chimera is free software: you can share it and change it under the terms of the GNU General Public License, version 3, and it comes with no
                         warranty. Its source carries the notices below.
                     </p>
                     <Text summary='The GNU General Public License, version 3'>{license}</Text>
@@ -93,7 +93,7 @@ export function CreditsModal({ show, onHide }: { show: boolean; onHide: () => vo
 
                 <section>
                     <h3>Sources</h3>
-                    <Markdown text={sectionsWithout(sources, ['Code from other projects', 'Libraries Chimera runs on', 'Adding to this list'])} level={4} />
+                    <Markdown text={sectionsWithout(sources, ['Code from other projects', 'Libraries .chimera runs on', 'Adding to this list'])} level={4} />
                 </section>
             </Modal.Body>
         </Modal>

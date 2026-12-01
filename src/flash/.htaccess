@@ -1,0 +1,18 @@
+# The Flash player's folder (src/flash, built as flash/ beside index.html): Ruffle, in a frame .chimera sandboxes. Its
+# page has the same policy as its <meta> tag, which the build checks they keep in step, and only .chimera's page may
+# frame it.
+
+<IfModule mod_headers.c>
+    Header always set Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+
+    # The sandboxed frame has an origin of its own, opaque, so Ruffle's request for its WebAssembly comes from
+    # elsewhere as far as the server can tell: it's allowed, as anyone may fetch these files anyway.
+    <FilesMatch "\.wasm$">
+        Header always set Access-Control-Allow-Origin "*"
+    </FilesMatch>
+</IfModule>
+
+# WebAssembly's own type, which older Apache configurations don't know (Ruffle needs it to compile as it downloads).
+<IfModule mod_mime.c>
+    AddType application/wasm .wasm
+</IfModule>

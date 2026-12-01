@@ -140,10 +140,12 @@ const parser: FormatParser = {
             ...assets.entries,
         ];
 
-        const items: { title: string; preview: Preview }[] = assets.texts.map((t) => ({ title: t.title, preview: { kind: 'text', text: t.text } }));
+        const px = (t: number) => +(t / 20).toFixed(2);
+        // The movie itself first, to play on request; then its texts.
+        const movie: Preview = { kind: 'flash', width: px(size.xMax - size.xMin), height: px(size.yMax - size.yMin) };
+        const items: { title: string; preview: Preview }[] = [{ title: 'Movie', preview: movie }, ...assets.texts.map((t) => ({ title: t.title, preview: { kind: 'text', text: t.text } as Preview }))];
         const total = [...counts.values()].reduce((a, b) => a + b, 0);
         const count = (codes: number[]) => codes.reduce((n, c) => n + (counts.get(c) ?? 0), 0);
-        const px = (t: number) => +(t / 20).toFixed(2);
         return {
             title: `Flash movie (SWF ${version}${signature === 'CWS' ? ', compressed' : ''})`,
             summary: [
@@ -161,7 +163,7 @@ const parser: FormatParser = {
             ],
             fields,
             entries: entries.length ? entries : undefined,
-            preview: items.length === 1 ? items[0].preview : items.length ? { kind: 'stack', items } : undefined,
+            preview: items.length === 1 ? movie : { kind: 'stack', items },
             // In a compressed movie the bytes after the End tag are in the uncompressed one, which gets its own checks.
             end: signature === 'CWS' ? undefined : end,
             warnings,

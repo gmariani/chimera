@@ -9,7 +9,7 @@ import { checkBytes, MAX_BYTES } from './limits';
  *
  * Ported from Mark Adler's blast.c (zlib's contrib/blast, version 1.3, https://github.com/madler/zlib/tree/develop/
  * contrib/blast). This is an altered version, not the original: blast.c translated to TypeScript, with checks of
- * Chimera's own added (sizes against what's expected, a limit on what it may write), and one change: it writes into
+ * .chimera's own added (sizes against what's expected, a limit on what it may write), and one change: it writes into
  * the whole output, not a 4 KB window, which comes to the same, since a distance blast takes never reaches before
  * what's been written. blast.c's notice, from blast.h:
  *

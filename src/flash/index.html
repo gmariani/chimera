@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <!--
+            .chimera's Flash player: Ruffle, in a frame of its own. .chimera opens it in an <iframe sandbox="allow-scripts">,
+            so it runs with an origin of its own, opaque: a movie can't reach .chimera's page, its storage or its files,
+            even through a flaw in Ruffle. It may load only Ruffle's own files: no other requests, no plug-ins, no
+            frames. (Ruffle builds its controls with innerHTML and inline styles, which .chimera's own page doesn't allow.)
+            The server's headers say the same, and add that only .chimera may frame it (src/flash/.htaccess).
+        -->
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'" />
+        <meta charset="utf-8" />
+        <title>Flash player</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                height: 100%;
+                overflow: hidden;
+                background: #000;
+            }
+            ruffle-player {
+                display: block;
+                width: 100%;
+                height: 100%;
+            }
+        </style>
+        <script src="frame.js"></script>
+        <script src="ruffle.js"></script>
+    </head>
+    <body></body>
+</html>

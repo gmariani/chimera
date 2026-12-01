@@ -1,9 +1,9 @@
 ---
 name: run-chimera
-description: Run, start, drive and screenshot Chimera in a browser. Use when asked to open a file in the running app, check a preview or other UI change in the real app, click through it, take screenshots, or look for errors in the browser console.
+description: Run, start, drive and screenshot .chimera in a browser. Use when asked to open a file in the running app, check a preview or other UI change in the real app, click through it, take screenshots, or look for errors in the browser console.
 ---
 
-Chimera is a browser app (Vite, React). To check it as a user would, start the dev server and drive headless Chromium
+.chimera is a browser app (Vite, React). To check it as a user would, start the dev server and drive headless Chromium
 with `.claude/skills/run-chimera/driver.mjs`, which reads one command a line from stdin. Paths below are relative to the
 repo root.
 

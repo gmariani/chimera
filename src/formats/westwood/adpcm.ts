@@ -25,7 +25,7 @@
  *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
  *   Lesser General Public License for more details.
  *
- * Chimera takes it under version 3 of the GPL, as the LGPL allows.
+ * .chimera takes it under version 3 of the GPL, as the LGPL allows.
  */
 
 export const IMA_STEPS = [

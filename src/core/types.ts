@@ -168,6 +168,11 @@ export type Preview =
           toggle?: { label: string; off(): Uint8Array };
       }
     | ({ kind: 'audio' } & AudioClip)
+    /**
+     * A Flash movie, the file itself, to play in Ruffle on request (it runs the movie's scripts, in a sandboxed frame):
+     * the stage's size in pixels, to frame it.
+     */
+    | { kind: 'flash'; width: number; height: number }
     | {
           kind: 'video';
           width: number;

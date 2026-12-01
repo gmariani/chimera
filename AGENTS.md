@@ -1,14 +1,14 @@
 # AGENTS.md
 
-Notes for anyone, human or agent, changing Chimera. The README covers what the app does and how to add a format; this file covers how to work on it well.
+Notes for anyone, human or agent, changing .chimera. The README covers what the app does and how to add a format; this file covers how to work on it well.
 
-## What Chimera is for
+## What .chimera is for
 
-Chimera opens a file and explains it: what it is, how it's put together, and what's inside, down to the byte. It's three tools in one:
+.chimera opens a file and explains it: what it is, how it's put together, and what's inside, down to the byte. It's three tools in one:
 
 - **A way to learn.** Every part of a file is named and explained, so someone curious about a format can see how it works.
 - **A way to explore.** Archives open into their files, pictures and sounds play, and anything can be pulled out and saved.
-- **A way to investigate.** Files aren't always what they claim. Chimera is used on malware and on files built to crash the programs that read them, so it says when something doesn't fit, and never trusts a file to be honest about itself.
+- **A way to investigate.** Files aren't always what they claim. .chimera is used on malware and on files built to crash the programs that read them, so it says when something doesn't fit, and never trusts a file to be honest about itself.
 
 Each reader should **explain as much about the file as it can**. Name every field, say what its value means, call out what's unusual, and mark every byte. Be detailed, but **never at the expense of readability**: the person reading may be new to the format, or tired, in the middle of an investigation. A clear sentence beats a complete but dense one.
 
@@ -90,13 +90,13 @@ Report what didn't pass, with the output. Don't round "mostly works" up to "work
 - `src/testing/`: where the installed games are (`game-data.ts`), the walk through their archives that `test:game-data` and `test:formats` share (`game-archives.ts`), and the sample generator (`samples.ts`).
 - `scripts/`: `npm run test:setup` and `npm run samples`.
 - `fuzz/`: the fuzzer.
-- `SOURCES.md`, `src/components/Credits.tsx`: what Chimera is made from, and the Credits list in the app's footer, which shows it with every license. The notices come from the files that carry them (`src/lib/notices.ts` names them; a test checks it against SOURCES.md), and the npm packages in a build from `scripts/licenses.ts`, run by `vite.config.ts`.
+- `SOURCES.md`, `src/components/Credits.tsx`: what .chimera is made from, and the Credits list in the app's footer, which shows it with every license. The notices come from the files that carry them (`src/lib/notices.ts` names them; a test checks it against SOURCES.md), and the npm packages in a build from `scripts/licenses.ts`, run by `vite.config.ts`.
 
 ## References
 
 Specs come first from the [ModdingWiki](https://moddingwiki.shikadi.net/) for game formats, and from the format's own specification otherwise. Where a spec is vague, a reference implementation (FFmpeg, the game's released source code) is the tiebreaker. Cite whichever was used.
 
-Nothing is claimed as Chimera's own that isn't. `SOURCES.md` lists everything the code was made from; keep it current:
+Nothing is claimed as .chimera's own that isn't. `SOURCES.md` lists everything the code was made from; keep it current:
 
 - **Cite every source**, in the reader's opening comment and in `SOURCES.md`. What was worked out from files says so.
 - **Code taken from elsewhere is a port, whatever it's called.** A function translated line by line is a port, even a short one. Before taking any, check that its license allows it in a GPL 3 program. Keep the original's notice word for word in the file, say what was changed, and add it to the first table in `SOURCES.md`.

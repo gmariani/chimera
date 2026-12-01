@@ -5,7 +5,7 @@
  */
 
 export interface Ported {
-    /** The file in Chimera, from the repository's root ("src/core/explode.ts"), or a folder ("wasm/bink/"). */
+    /** The file in .chimera, from the repository's root ("src/core/explode.ts"), or a folder ("wasm/bink/"). */
     file: string;
     from: string;
     by: string;

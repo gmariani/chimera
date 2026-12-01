@@ -45,6 +45,10 @@ describe.skipIf(!existsSync(samples))('sample movies', () => {
         expect(parsed.fields.filter((f) => f.name.startsWith('Frame ')).length).toBe(226);
         expect(find(parsed.fields, 'DefineVideoStream')?.value).toBe('#40, 320 × 240, On2 VP6');
         expect(parsed.warnings).toEqual([]);
+        // The movie first, to play in Ruffle, framed at the stage's size; then its metadata.
+        const items = parsed.preview?.kind === 'stack' ? parsed.preview.items : [];
+        expect(items.map((i) => i.title)).toEqual(['Movie', 'Metadata']);
+        expect(items[0].preview).toEqual({ kind: 'flash', width: 550, height: 400 });
     });
 
     it('pulls out its bitmaps, sounds and video as files', () => {

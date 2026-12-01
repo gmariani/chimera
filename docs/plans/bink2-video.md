@@ -11,7 +11,7 @@ Every Bink 2 file in the C&C Remastered Collection, from its `MOVIES*.MEG` archi
 - **80 have an alpha plane** (video flag 0x100000): mostly interface animations without sound. The fork couldn't decode any of them (see step 6).
 - **Sound:** 0, 1 or 3 tracks each. The three are the dialogue in English, German and French, in that order (heard, 2026-11-12). Nothing in the file says so: the track IDs are 0, 1 and 2 (one movie: 1, 2, 0), so the player only numbers them, offered one at a time.
 - **Length:** up to 47,589 frames (about 26 minutes, in the bonus footage). Most have a single keyframe, at the start, as RA2's movies do.
-- **File size:** median 13.7 MB; five are over 256 MB, and one is 559 MB, over Chimera's 512 MB limit (`MAX_BYTES`).
+- **File size:** median 13.7 MB; five are over 256 MB, and one is 559 MB, over .chimera's 512 MB limit (`MAX_BYTES`).
 
 ## The decoder
 
@@ -46,7 +46,7 @@ The decoder is three files, `libavcodec/bink2.c`, `bink2f.c` and `bink2g.c` (3,2
    - **A residual's DC was clamped to half its range.** The fork clamped an inter block's DC to ±1023 (±128 as pixels), where a residual can span the plane: a cut from dark to bright in `GDI13` (frame 926) came out 62 levels short of Bink's frame, 1.5 with the clamp at ±2047 (`inter-dc.patch`).
    - **Showing alpha.** The player has a switch, "Show the alpha plane", on by default; off, a movie is drawn opaque, as Bink's own player draws it. The intro uses its alpha for its fade-out at the end.
    - **Still to find: a small drift from intra blocks.** Intra blocks in inter frames come out +0.07 a frame too high on average (luma too), so a long or busy movie still drifts a little (the intro's sea goes slightly red by frame 300). It's in blocks with only a DC, whose DC falls exactly on half a level (dc mod 8 = 4): the fork always rounds up, Bink rounds about 60% of them down, with no rule yet found (not position, plane, value, q or neighbors). Blocks with AC coefficients are exact, and the DC prediction, its averaging of non-intra neighbors and the AC dequantization all tested right. The luma motion filter wasn't checked exactly (the dither makes luma hard to recover); it showed no bias.
-7. **Hostile files: done.** The native build under AddressSanitizer, on damaged copies of the samples (bit flips, cut packets, overwritten runs, keyframe marks flipped, slice-count bits flipped), each run capped at 1.5 GB and 10 s: one fault in 136 runs, a write past the row and column flag arrays when a run of flags claims more than are left (`block-flags.patch`); 232 runs after the fix, none. Chimera's own fuzzer on the `.bk2` samples: no findings.
+7. **Hostile files: done.** The native build under AddressSanitizer, on damaged copies of the samples (bit flips, cut packets, overwritten runs, keyframe marks flipped, slice-count bits flipped), each run capped at 1.5 GB and 10 s: one fault in 136 runs, a write past the row and column flag arrays when a run of flags claims more than are left (`block-flags.patch`); 232 runs after the fix, none. .chimera's own fuzzer on the `.bk2` samples: no findings.
 8. **Docs.** The README's Bink row (Bink 2 video), the Development section's Bink paragraph (where the decoder comes from, its authors, the fork's fixes), and the fork's LGPL notice beside the module, as `LICENSE.ffmpeg.md` is.
 
 ## Decided

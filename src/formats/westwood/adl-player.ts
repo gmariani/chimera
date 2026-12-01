@@ -44,7 +44,7 @@
  *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
  *   Lesser General Public License for more details.
  *
- * Chimera takes it under version 3 of the GPL, as that notice allows.
+ * .chimera takes it under version 3 of the GPL, as that notice allows.
  *
  * One difference, on purpose: an instrument the file's table lacks (an offset
  * of 0 or 0xFFFF) is set up from wherever that offset points, as ALFX.DRV

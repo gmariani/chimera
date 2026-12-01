@@ -1,6 +1,6 @@
 # Generated samples
 
-Small, valid files of formats Chimera reads, made from scratch by `src/testing/samples.ts` (no game files, so they're ours to commit). Each reads as its format with nothing to warn about; `src/testing/samples.test.ts` checks that, and that these files still match what the generator makes.
+Small, valid files of formats .chimera reads, made from scratch by `src/testing/samples.ts` (no game files, so they're ours to commit). Each reads as its format with nothing to warn about; `src/testing/samples.test.ts` checks that, and that these files still match what the generator makes.
 
 Don't edit them by hand: change the generator and run `npm run samples`.
 

@@ -6,7 +6,7 @@ import { languageName, resourceCounts, RESOURCE_TYPES } from './win-resources';
 
 /**
  * Resource files (.res): what a resource compiler (Microsoft's rc.exe, Wine's wrc, windres) makes of a program's .rc
- * script, for the linker to put into the program; Chimera saves a program's dialogs as them too, with the pictures
+ * script, for the linker to put into the program; .chimera saves a program's dialogs as them too, with the pictures
  * they show. An empty entry first, then each resource: a header (the data's size, the header's own, the type and the
  * name, each a number or UTF-16 text, then the data's version, memory flags, language, version and characteristics)
  * and its data, each on a 4-byte boundary. What the resources hold is read as a program's are (win-resource-view.ts).

@@ -2,7 +2,7 @@
 const HEADER = 0xb0;
 
 /**
- * A DOS/16M module saved on its own, as Chimera saves them: "BW", a whole header, and a name ending .EXP, as the
+ * A DOS/16M module saved on its own, as .chimera saves them: "BW", a whole header, and a name ending .EXP, as the
  * extender's modules have.
  */
 export function sniffDos16mModule(data: Uint8Array): boolean {

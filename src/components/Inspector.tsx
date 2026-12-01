@@ -254,7 +254,7 @@ export function Inspector({
                             {parsed.preview && (
                                 <Tab.Pane eventKey='preview' className='frame-pad'>
                                     <Guard what='preview'>
-                                        <PreviewTab preview={parsed.preview} fileName={file.name} onOpenName={openName} />
+                                        <PreviewTab preview={parsed.preview} fileName={file.name} data={file.data} onOpenName={openName} />
                                     </Guard>
                                 </Tab.Pane>
                             )}

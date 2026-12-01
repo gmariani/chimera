@@ -1,5 +1,5 @@
-// Drives Chimera in headless Chromium: reads commands, one a line, from stdin (or the file named first), and runs them
-// against the dev server. See SKILL.md beside it. Playwright is one of Chimera's devDependencies (playwright-core: no
+// Drives .chimera in headless Chromium: reads commands, one a line, from stdin (or the file named first), and runs them
+// against the dev server. See SKILL.md beside it. Playwright is one of .chimera's devDependencies (playwright-core: no
 // browsers of its own), and drives the system's Chromium.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';

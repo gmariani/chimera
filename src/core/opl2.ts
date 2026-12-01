@@ -22,7 +22,7 @@
  *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  *   GNU General Public License for more details.
  *
- * Chimera takes it under version 3 of the GPL, as that notice allows.
+ * .chimera takes it under version 3 of the GPL, as that notice allows.
  */
 
 /** The chip's own rate: its 14.31818 MHz clock over 288. */

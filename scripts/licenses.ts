@@ -47,7 +47,12 @@ export function packagesOf(moduleIds: Iterable<string>): PackageLicense[] {
     for (const dir of dirs) {
         const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string; version: string; license?: string; homepage?: string };
         const license = typeof pkg.license === 'string' ? pkg.license : 'not given';
-        const text = read(dir, /^(licen[cs]e|copying)(\.(md|txt|markdown))?$/i) ?? `The package gives its license as ${license}, with no license file of its own.`;
+        // Every license file, for a package under two (Ruffle's LICENSE_MIT and LICENSE_APACHE).
+        const texts = readdirSync(dir)
+            .filter((f) => /^(licen[cs]e|copying)([_-]\w+)?(\.(md|txt|markdown))?$/i.test(f))
+            .sort()
+            .map((f) => readFileSync(join(dir, f), 'utf8').trim());
+        const text = texts.length ? texts.join('\n\n') : `The package gives its license as ${license}, with no license file of its own.`;
         const notice = read(dir, /^notice(\.(md|txt))?$/i);
         out.set(`${pkg.name}@${pkg.version}`, { name: pkg.name, version: pkg.version, license, homepage: pkg.homepage, text, ...(notice ? { notice } : {}) });
     }

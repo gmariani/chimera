@@ -12,7 +12,7 @@ interface LaunchQueue {
 }
 
 /**
- * Opens the files Chimera was launched with as an installed app ("Open with" in the system's file manager; see
+ * Opens the files .chimera was launched with as an installed app ("Open with" in the system's file manager; see
  * src/lib/app-manifest.ts): the first as if dropped, the rest kept for it to use, as dropping several does.
  */
 export function LaunchHandler({ onOpen }: { onOpen: (file: OpenFile) => void }) {

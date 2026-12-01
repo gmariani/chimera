@@ -29,7 +29,7 @@ export const DEPTHS: Record<Depth, string> = {
 export const CHECKS: Record<Checked, string> = {
     reference: 'Checked against another program or the format’s own examples.',
     'real files': 'Checked against real files, which read with nothing to warn about.',
-    samples: 'Checked only against the samples Chimera makes.',
+    samples: 'Checked only against the samples .chimera makes.',
 };
 
 const games = 'the TD, RA, TS and RA2 files, which read with nothing to warn about';
@@ -68,7 +68,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         depth: 'solid',
         checked: 'samples',
         reads: '4-bit RLE across and down, 8-bit RLE, LZW 12 and 14; Lands of Lore’s packed files',
-        against: 'Chimera’s samples, and a Dune II sprite packed as Lands of Lore packs its own',
+        against: '.chimera’s samples, and a Dune II sprite packed as Lands of Lore packs its own',
     },
     cps: { depth: 'thorough', checked: 'real files', reads: 'PC and Amiga; uncompressed, LZW 12 and 14, RLE, LCW', against: 'Dune II’s, TD’s and RA’s' },
     vqa: {
@@ -232,7 +232,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'old-style JPEG split across strips isn’t drawn',
         against: 'Pillow',
     },
-    gif: { depth: 'thorough', checked: 'samples', reads: '87a and 89a, interlacing, every disposal', against: 'Chimera’s samples only' },
+    gif: { depth: 'thorough', checked: 'samples', reads: '87a and 89a, interlacing, every disposal', against: '.chimera’s samples only' },
     bmp: {
         depth: 'solid',
         checked: 'reference',
@@ -253,10 +253,10 @@ export const SCORECARDS: Record<string, Scorecard> = {
         checked: 'samples',
         reads: 'TrueType and CFF outlines, collections; the main tables',
         missing: 'layout tables (GSUB, GPOS, kern) and hinting aren’t read',
-        against: 'Chimera’s samples only',
+        against: '.chimera’s samples only',
     },
-    pbj: { depth: 'solid', checked: 'samples', reads: 'every record and instruction', against: 'Chimera’s samples only' },
-    mp3: { depth: 'solid', checked: 'samples', reads: 'ID3 tags and every frame’s header', missing: 'frames aren’t decoded here (the browser plays them)', against: 'Chimera’s samples only' },
+    pbj: { depth: 'solid', checked: 'samples', reads: 'every record and instruction', against: '.chimera’s samples only' },
+    mp3: { depth: 'solid', checked: 'samples', reads: 'ID3 tags and every frame’s header', missing: 'frames aren’t decoded here (the browser plays them)', against: '.chimera’s samples only' },
     'westwood-drv': { depth: 'solid', checked: 'real files', reads: 'Dune II’s ALFX.DRV and PCSOUND.DRV: entry points, every function, their tables', against: 'Dune II’s' },
     ail: { depth: 'solid', checked: 'real files', reads: 'AIL 2 drivers: every function and the devices they drive', missing: 'later AIL versions', against: 'Dune II’s and Kyrandia’s' },
     sos: { depth: 'partial', checked: 'real files', reads: 'every driver’s header', missing: 'the drivers’ code is left as bytes', against: 'TD’s HMIDRV.386 and HMIDET.386' },
@@ -364,9 +364,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'win-menu': { depth: 'thorough', checked: 'real files', reads: 'classic and extended menus', against: 'TS’s' },
     'win-menu-16': { depth: 'solid', checked: 'reference', reads: '16-bit menus', against: 'Raymond Chen’s worked example' },
     'win-accelerators': { depth: 'thorough', checked: 'real files', reads: 'every key', against: 'the games’ programs' },
-    'win-accelerators-16': { depth: 'solid', checked: 'samples', reads: 'every key', against: 'Chimera’s samples only' },
+    'win-accelerators-16': { depth: 'solid', checked: 'samples', reads: 'every key', against: '.chimera’s samples only' },
     'win-strings': { depth: 'thorough', checked: 'real files', reads: 'every string, with its ID', against: 'the games’ programs' },
-    'win-strings-16': { depth: 'thorough', checked: 'samples', reads: 'every string, with its ID', against: 'Chimera’s samples only' },
+    'win-strings-16': { depth: 'thorough', checked: 'samples', reads: 'every string, with its ID', against: '.chimera’s samples only' },
     'win-messages': { depth: 'thorough', checked: 'real files', reads: 'every message, ANSI and Unicode', against: 'the games’ programs' },
     'win-dialog-16': { depth: 'solid', checked: 'real files', reads: 'every control, drawn', against: 'the 16-bit installers’' },
     pe: {
