@@ -116,6 +116,12 @@ export interface PdfDocument {
     linearized: Dict | null;
     /** Every object a reader would see, and those only in older revisions or that the table doesn't list. */
     all: IndirectObject[];
+    /**
+     * Objects a reader would see that nothing refers to: no chain of references from the trailer reaches them, so no
+     * reader shows or runs them (pdf-parser's "unreferenced objects"). Those found by place, not by reference, aren't
+     * counted: cross-reference streams, object streams, the linearization dictionary and its hint stream.
+     */
+    unreferenced: IndirectObject[];
     warnings: string[];
     alerts: string[];
 }
@@ -211,6 +217,8 @@ export function readDocument(file: PdfFile): PdfDocument {
     const triggers = new Map<Dict, string>();
     const actionObject = new Map<Dict, number>();
     const attached = new Set<Dict>();
+    /** Each RichMedia annotation: where it is, when it plays, and what. */
+    const richMedia: { where: string; when: string; plays: string[] }[] = [];
 
     const catalog = r.dict(file.trailer.get('Root'));
     if (!catalog)
@@ -260,6 +268,35 @@ export function readDocument(file: PdfFile): PdfDocument {
     let linearized: Dict | null = null;
     const firstObject = file.objects[0];
     if (firstObject?.value instanceof Dict && firstObject.value.has('Linearized')) linearized = firstObject.value;
+
+    // Found by their place in the file, not by reference: the hint stream is where the linearization dictionary's /H says.
+    const hintAt = linearized ? r.number(r.array(linearized.get('H'))[0]) : null;
+    const byPlace = (o: IndirectObject) => {
+        const type = o.value instanceof Stream ? o.value.dict.name('Type') : null;
+        if (type === 'XRef' || type === 'ObjStm') return true;
+        if (o.value instanceof Dict && o.value.has('Linearized')) return true;
+        return hintAt !== null && !o.from && (o.at === hintAt || o.at === hintAt + file.headerAt);
+    };
+    // What the references reach, from the trailer (the catalog, the document information, the encryption dictionary)
+    // and from the objects found by place (a hint stream's /Length), through every object they lead to. Each object is
+    // followed once, so a loop of references ends.
+    const reached = new Set<number>();
+    {
+        const pending: Value[] = [file.trailer, ...[...current.values()].filter(byPlace).map((o) => o.value)];
+        for (let steps = 0; pending.length && steps < 20_000_000; steps++) {
+            const v = pending.pop()!;
+            if (v instanceof Ref) {
+                if (reached.has(v.num)) continue;
+                reached.add(v.num);
+                const o = current.get(v.num);
+                if (o) pending.push(o.value);
+            } else if (Array.isArray(v)) {
+                for (const x of v) if (x instanceof Ref || x instanceof Dict || x instanceof Stream || Array.isArray(x)) pending.push(x);
+            } else if (v instanceof Stream) pending.push(v.dict);
+            else if (v instanceof Dict) for (const e of v.entries) if (e.value instanceof Ref || e.value instanceof Dict || e.value instanceof Stream || Array.isArray(e.value)) pending.push(e.value);
+        }
+    }
+    const unreferenced = [...current.values()].filter((o) => !reached.has(o.num) && !byPlace(o)).sort((a, b) => a.num - b.num);
 
     // The document.
     if (catalog) {
@@ -343,8 +380,39 @@ export function readDocument(file: PdfFile): PdfDocument {
             if (annot.has('A')) actionAt(annot.get('A'), `when ${what} on ${where} is clicked`);
             additional(annot.get('AA'), ANNOTATION_TRIGGERS, (verb) => `${verb} ${what} on ${where}`);
             if (subtype === 'FileAttachment') attach(annot.get('FS'), '', `a note on ${where}`);
+            if (subtype === 'RichMedia') richMediaAt(annot, where);
         }
         collectResources(page.resources, page.index, new Set());
+    }
+
+    // Rich media (Adobe's Extension Level 3 to ISO 32000, as Acrobat 9 to 11 played it): a RichMedia annotation's
+    // /RichMediaContent has its files in /Assets, a name tree of file specifications, and /Configurations whose
+    // /Instances each name the /Asset they play (a Flash movie, mostly); /RichMediaSettings /Activation /Condition says
+    // when it starts: when the page opens (PO), comes into view (PV), or when it's clicked (XA, the default).
+    function richMediaAt(annot: Dict, where: string) {
+        const content = r.dict(annot.get('RichMediaContent'));
+        const condition = r.dict(r.dict(annot.get('RichMediaSettings'))?.get('Activation'))?.name('Condition') ?? 'XA';
+        const when =
+            { PO: `when ${where} opens`, PV: `when ${where} comes into view`, XA: `when it’s clicked, on ${where}` }[condition] ??
+            `on ${where}, on /${condition}, which isn’t a condition the extension defines`;
+        const names = new Map<Dict, string>();
+        nameTree(content?.get('Assets'), (key, value) => {
+            const spec = r.dict(value);
+            if (spec) names.set(spec, key);
+        });
+        const plays: string[] = [];
+        for (const c of r.array(content?.get('Configurations')))
+            for (const i of r.array(r.dict(c)?.get('Instances'))) {
+                const instance = r.dict(i);
+                const spec = r.dict(instance?.get('Asset'));
+                if (!instance || !spec) continue;
+                const kind = instance.name('Subtype') ?? r.dict(c)?.name('Subtype') ?? 'media';
+                const name = names.get(spec) ?? fileName(r, spec);
+                attach(instance.get('Asset'), name, `the ${kind === 'Flash' ? 'Flash movie' : `${kind} file`} a RichMedia annotation plays ${when}`);
+                plays.push(`“${name || '?'}” (${kind})`);
+            }
+        for (const [spec, key] of names) attach(spec, key, `a file a RichMedia annotation on ${where} uses`);
+        richMedia.push({ where, when, plays });
     }
 
     // Pictures and fonts, through resources (and the forms inside them).
@@ -638,7 +706,15 @@ export function readDocument(file: PdfFile): PdfDocument {
     for (const a of attachments) if (a.problem && a.data) warnings.push(`The attachment “${a.name}”: ${a.problem}.`);
     if (xfa?.scripts) alerts.push(`Its XFA form has ${n(xfa.scripts)} ${xfa.scripts === 1 ? 'script' : 'scripts'} in it, which Acrobat runs as the form is shown.`);
     if (xfa) warnings.push('It has an XFA form (XML inside the PDF, which only Acrobat draws): other readers show the PDF’s own pages, which can be different.');
-    if (actions.some((a) => a.type === 'RichMediaExecute') || [...current.values()].some((o) => o.value instanceof Dict && o.value.name('Subtype') === 'RichMedia'))
+    const movies = richMedia.filter((m) => m.plays.length);
+    if (movies.length)
+        warnings.push(
+            `It has Flash or other rich media (RichMedia): ${movies
+                .slice(0, 3)
+                .map((m) => `${m.plays.join(', ')}, played ${m.when}`)
+                .join('; ')}. Flash players were a common way in, and readers no longer play it; its files are under Contents, where a Flash movie can be played in Ruffle.`
+        );
+    else if (richMedia.length || actions.some((a) => a.type === 'RichMediaExecute') || [...current.values()].some((o) => o.value instanceof Dict && o.value.name('Subtype') === 'RichMedia'))
         warnings.push('It has Flash or other rich media (RichMedia): Flash players were a common way in, and readers no longer play it.');
 
     // Signatures: anything added after the bytes they sign.
@@ -683,6 +759,7 @@ export function readDocument(file: PdfFile): PdfDocument {
         outlines,
         linearized,
         all,
+        unreferenced,
         warnings,
         alerts,
     };

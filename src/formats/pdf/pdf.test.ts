@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Parsed } from '../../core/types';
 import { gameDir } from '../../testing/game-data';
+import { detect } from '../index';
 import { inspect } from '../inspect';
 import { decodeStream } from './filters';
 import { buildPdf, deflate, plainDocument, text, updatePdf, type PdfObject, type PdfOptions } from './pdf.test-util';
@@ -337,6 +338,14 @@ describe('PDF: what it does', () => {
         expect(names?.kind === 'table' && names.rows.find((x) => x.cells.name === '/JS')?.cells).toMatchObject({ stored: '0', read: '1' });
     });
 
+    it('counts the names in the bytes as pdfid does (0.2.10, on the generated sample), the longest, /EmbeddedFile, included', async () => {
+        const r = await read(new Uint8Array(readFileSync(join(__dirname, '../../../samples/generated/document.pdf'))));
+        const names = preview(r.parsed, 'Names');
+        const stored = names?.kind === 'table' ? Object.fromEntries(names.rows.map((x) => [x.cells.name, x.cells.stored])) : {};
+        // pdfid -n: /Page 2, /EmbeddedFile 1, and none of its other names; and pdfid -a (every name), /URI 2.
+        expect(stored).toEqual({ '/Page': '2', '/EmbeddedFile': '1', '/URI': '2' });
+    });
+
     it('calls out a name spelled with escapes to hide it', async () => {
         const r = await read(document('/OpenAction 20 0 R', [{ num: 20, value: '<< /S /J#61vaScript /JS (1) >>' }]));
         expect(r.alerts).toContain(
@@ -380,6 +389,62 @@ describe('PDF: what it does', () => {
         expect(r.alerts).toContain('Its attachment is named “invoice.exe”: a kind of file that runs when it’s opened.');
         expect(r.parsed.warnings).toContain('The attachment “invoice.exe”: its MD5 isn’t the checksum its /Params give: it was changed after it was attached, or is damaged.');
         expect(r.parsed.entries!.find((e) => e.name === 'invoice.exe')!.data).toEqual(file);
+    });
+
+    it('marks the objects nothing refers to, and calls out a page taken out of the document but left in the file', async () => {
+        const r = await read(
+            document('', [
+                // A page the page tree no longer lists, its content, and a graphics state nothing uses.
+                { num: 20, value: '<< /Type /Page /Parent 2 0 R /Contents 21 0 R >>' },
+                { num: 21, value: '<< >>', stream: 'BT /F1 24 Tf 72 700 Td (The redacted page.) Tj ET' },
+                { num: 22, value: '<< /Type /ExtGState /CA 0.5 >>' },
+            ])
+        );
+        expect(r.parsed.warnings).toEqual([
+            '1 page nothing in the document refers to is still in the file (object 20): taken out of the document, but not out of the file. No reader shows it, but what it held is still there to read; the content is under Contents.',
+        ]);
+        expect(r.parsed.summary).toContainEqual(['Objects', '11; 3 nothing refers to']);
+        const objects = preview(r.parsed, 'Objects');
+        const noted = objects?.kind === 'table' ? objects.rows.filter((x) => /nothing refers to it/.test(x.cells.note)).map((x) => x.cells.num) : [];
+        expect(noted).toEqual(['20', '21', '22']);
+        expect(asText(r.parsed.entries!.find((e) => e.label === 'object 21 stream.bin')!.data)).toContain('(The redacted page.)');
+        // The plain document has none.
+        expect((await read(document(''))).parsed.summary).toContainEqual(['Objects', '8']);
+    });
+
+    it('takes out the Flash movie a RichMedia annotation plays, says when it plays, and its other files', async () => {
+        // The smallest SWF: a 0 × 0 stage, 24 fps, one frame (ShowFrame), End.
+        const swf = new Uint8Array([0x46, 0x57, 0x53, 5, 17, 0, 0, 0, 0x00, 0x00, 0x18, 1, 0, 0x40, 0x00, 0, 0]);
+        const objects = plainDocument().map((o) => (o.num === 3 ? { ...o, value: o.value.replace('/Contents', '/Annots [20 0 R] /Contents') } : o));
+        const r = await read(
+            buildPdf(
+                [
+                    ...objects,
+                    { num: 20, value: '<< /Type /Annot /Subtype /RichMedia /Rect [0 0 200 200] /RichMediaContent 21 0 R /RichMediaSettings << /Activation << /Condition /PO >> >> >>' },
+                    {
+                        num: 21,
+                        value: '<< /Assets << /Names [(movie.swf) 22 0 R (config.xml) 24 0 R] >> /Configurations [<< /Subtype /Flash /Instances [<< /Subtype /Flash /Asset 22 0 R >>] >>] >>',
+                    },
+                    { num: 22, value: '<< /Type /Filespec /F (movie.swf) /EF << /F 23 0 R >> >>' },
+                    { num: 23, value: '<< /Type /EmbeddedFile >>', stream: swf },
+                    { num: 24, value: '<< /Type /Filespec /F (config.xml) /EF << /F 25 0 R >> >>' },
+                    { num: 25, value: '<< /Type /EmbeddedFile >>', stream: '<config/>' },
+                ],
+                { trailer: TRAILER }
+            )
+        );
+        expect(r.parsed.warnings).toContain(
+            'It has Flash or other rich media (RichMedia): “movie.swf” (Flash), played when page 1 opens. Flash players were a common way in, and readers no longer play it; its files are under Contents, where a Flash movie can be played in Ruffle.'
+        );
+        const files = preview(r.parsed, 'Active content');
+        const rows = files?.kind === 'table' ? files.rows.filter((x) => x.group === 'Attached files').map((x) => [x.cells.what, x.cells.trigger]) : [];
+        expect(rows).toEqual([
+            ['movie.swf', 'the Flash movie a RichMedia annotation plays when page 1 opens'],
+            ['config.xml', 'a file a RichMedia annotation on page 1 uses'],
+        ]);
+        const movie = r.parsed.entries!.find((e) => e.name === 'movie.swf')!;
+        expect(movie.data).toEqual(swf);
+        expect(detect(movie.data, 'movie.swf').id).toBe('swf');
     });
 
     it('calls out an XFA form’s scripts', async () => {

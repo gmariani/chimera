@@ -60,6 +60,9 @@ const KEYWORDS: [string, string][] = [
 /** Names that, spelled with escapes, are hiding something: there's no reason to escape a letter of them. */
 const SENSITIVE = new Set(KEYWORDS.map(([k]) => k).filter((k) => k !== 'Page'));
 
+/** The longest keyword's length: a name longer than that isn't one of them, and isn't read further. */
+const LONGEST = Math.max(...KEYWORDS.map(([k]) => k.length));
+
 /** How many times each keyword appears as a name in the bytes as they're stored. */
 function storedNames(data: Uint8Array): Map<string, number> {
     const counts = new Map<string, number>();
@@ -67,8 +70,8 @@ function storedNames(data: Uint8Array): Map<string, number> {
     for (let i = 0; i < data.length; i++) {
         if (data[i] !== 0x2f) continue;
         let j = i + 1;
-        while (j < data.length && j - i <= 16 && !WHITE[data[j]] && !DELIMITER[data[j]]) j++;
-        if (j - i > 12) continue;
+        while (j < data.length && j - i <= LONGEST + 1 && !WHITE[data[j]] && !DELIMITER[data[j]]) j++;
+        if (j - i - 1 > LONGEST) continue;
         let name = '';
         for (let k = i + 1; k < j; k++) name += String.fromCharCode(data[k]);
         if (wanted.has(name)) counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -240,6 +243,28 @@ const parser: FormatParser = {
         const latest = new Map<number, IndirectObject>();
         for (const o of file.objects) latest.set(o.num, o);
         for (const o of file.objects) if (latest.get(o.num) !== o && revisionOf(o.at) < revisionOf(latest.get(o.num)!.at)) note(o, 'replaced by a later update');
+
+        // Objects nothing refers to (pdf-parser's "unreferenced objects"). A third of real PDFs have some, left over from
+        // editing (graphics states, pictures, fonts no page uses any more), so only pages are called out: a page taken
+        // out of the document but not out of the file is still there for anyone to read, the way redactions fail.
+        for (const o of doc.unreferenced) note(o, 'nothing refers to it, so no reader shows it');
+        // With content of its own: a page with none holds nothing (the Generals World Builder manual has one, a bare
+        // /MediaBox Acrobat left behind).
+        const hasContent = (v: Value) => {
+            const contents = r.get(v instanceof Dict ? v.get('Contents') : undefined);
+            const streams = contents instanceof Stream ? [contents] : Array.isArray(contents) ? contents.map((c) => r.stream(c)) : [];
+            return streams.some((s) => s !== null && s.raw.length > 0);
+        };
+        const leftPages = doc.unreferenced.filter((o) => kindOf(o.value) === 'Page' && hasContent(o.value));
+        if (leftPages.length)
+            warnings.push(
+                `${plural(leftPages.length, 'page')} nothing in the document refers to ${leftPages.length === 1 ? 'is' : 'are'} still in the file (object ${leftPages
+                    .slice(0, 5)
+                    .map((o) => o.num)
+                    .join(
+                        ', '
+                    )}${leftPages.length > 5 ? ', …' : ''}): taken out of the document, but not out of the file. No reader shows ${leftPages.length === 1 ? 'it' : 'them'}, but what ${leftPages.length === 1 ? 'it' : 'they'} held is still there to read; the content is under Contents.`
+            );
 
         // Names spelled with escapes where nothing needs them.
         const hidden = [...file.notes.escaped].filter(([, written]) => /#(3[0-9]|[46][1-9a-fA-F]|[57][0-9aA])/.test(written));
@@ -569,7 +594,10 @@ const parser: FormatParser = {
             summary.push(['Updates', `${n(revisions - 1)} after the original: ${plural(changes.changed, 'object')} changed, ${n(changes.added)} added`]);
         }
         const inStreams = doc.all.filter((o) => o.from).length;
-        summary.push(['Objects', `${n(file.objects.length)}${inStreams ? `, and ${n(inStreams)} in object streams` : ''}`]);
+        summary.push([
+            'Objects',
+            `${n(file.objects.length)}${inStreams ? `, and ${n(inStreams)} in object streams` : ''}${doc.unreferenced.length ? `; ${n(doc.unreferenced.length)} nothing refers to` : ''}`,
+        ]);
         const layout = [
             doc.linearized ? (r.number(doc.linearized.get('L')) === data.length ? 'linearized (for showing a page before the rest arrives)' : 'linearized, then changed') : '',
             file.chain.some((s) => s.kind === 'stream') ? 'cross-reference streams' : file.chain.length ? 'cross-reference tables' : 'no cross-reference table it can follow',
