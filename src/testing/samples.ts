@@ -33,6 +33,7 @@ const enc = new TextEncoder();
 const u16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
 const u32 = (v: number) => [...u16(v & 0xffff), ...u16(v >>> 16)];
 const be32 = (v: number) => [v >>> 24, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
+const u16be = (v: number) => [(v >> 8) & 0xff, v & 0xff];
 const text = (s: string) => Array.from(enc.encode(s));
 const bytes = (...parts: ArrayLike<number>[]) => Uint8Array.from(parts.flatMap((p) => Array.from(p)));
 const hex = (v: number, digits: number) => (v >>> 0).toString(16).toUpperCase().padStart(digits, '0');
@@ -690,28 +691,106 @@ function zlibStored(data: Uint8Array): number[] {
     return [...out, ...be32(((b << 16) | a) >>> 0)];
 }
 
+/** A PNG chunk: its length, type, data and the CRC of its type and data. */
+function pngChunk(type: string, body: ArrayLike<number>): number[] {
+    const typed = [...text(type), ...Array.from(body)];
+    let c = 0xffffffff;
+    for (const v of typed) {
+        c ^= v;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    return [...be32(body.length), ...typed, ...be32((c ^ 0xffffffff) >>> 0)];
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
 /** PNG: RGB, 8 bits a channel, the data stored (see zlibStored). */
 function png(width: number, height: number, rgb: (x: number, y: number) => [number, number, number]): Uint8Array {
-    const crcTable = Array.from({ length: 256 }, (_, n) => {
-        let c = n;
-        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-        return c >>> 0;
-    });
-    const crc = (data: number[]) => {
-        let c = 0xffffffff;
-        for (const v of data) c = crcTable[(c ^ v) & 0xff] ^ (c >>> 8);
-        return (c ^ 0xffffffff) >>> 0;
-    };
-    const chunk = (type: string, body: ArrayLike<number>) => {
-        const typed = [...text(type), ...Array.from(body)];
-        return [...be32(body.length), ...typed, ...be32(crc(typed))];
-    };
     const raw: number[] = [];
     for (let y = 0; y < height; y++) {
         raw.push(0);
         for (let x = 0; x < width; x++) raw.push(...rgb(x, y));
     }
-    return bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], chunk('IHDR', [...be32(width), ...be32(height), 8, 2, 0, 0, 0]), chunk('IDAT', zlibStored(Uint8Array.from(raw))), chunk('IEND', []));
+    return bytes(PNG_SIGNATURE, pngChunk('IHDR', [...be32(width), ...be32(height), 8, 2, 0, 0, 0]), pngChunk('IDAT', zlibStored(Uint8Array.from(raw))), pngChunk('IEND', []));
+}
+
+/**
+ * Rows filtered as the PNG spec says, each with the filter `pick` gives its number: every byte stored as its difference
+ * from the byte to its left (Sub), above (Up), their average (Average) or Paeth's pick of the three (Paeth).
+ */
+function pngFilter(rows: Uint8Array[], bpp: number, pick: (row: number) => number): number[] {
+    const out: number[] = [];
+    rows.forEach((line, r) => {
+        const up = r ? rows[r - 1] : new Uint8Array(line.length);
+        const filter = pick(r);
+        out.push(filter);
+        line.forEach((x, i) => {
+            const [a, b, c] = [i >= bpp ? line[i - bpp] : 0, up[i], i >= bpp ? up[i - bpp] : 0];
+            const p = a + b - c;
+            const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+            out.push((x - [0, a, b, (a + b) >> 1, paeth][filter]) & 0xff);
+        });
+    });
+    return out;
+}
+
+/**
+ * A PNG of the 64 × 40 test card in 16 colors, 4 bits a pixel, interlaced (Adam7), with the rows filtered every way in
+ * turn; color 0 transparent. Around it, every common chunk: sBIT, gAMA, cHRM, PLTE, tRNS, bKGD, hIST, pHYs, tIME, and
+ * text three ways (tEXt, zTXt, and iTXt in German). The picture data is split across two IDAT chunks.
+ */
+function palettePng(): Uint8Array {
+    const [width, height] = [64, 40];
+    const card = testCard(width, height);
+    const pal = palette6();
+    const adam7 = [
+        [0, 0, 8, 8],
+        [4, 0, 8, 8],
+        [0, 4, 4, 8],
+        [2, 0, 4, 4],
+        [0, 2, 2, 4],
+        [1, 0, 2, 2],
+        [0, 1, 1, 2],
+    ];
+    const raw: number[] = [];
+    for (const [x0, y0, dx, dy] of adam7) {
+        const rows: Uint8Array[] = [];
+        for (let y = y0; y < height; y += dy) {
+            const pixels: number[] = [];
+            for (let x = x0; x < width; x += dx) pixels.push(card[y * width + x]);
+            if (pixels.length % 2) pixels.push(0);
+            rows.push(Uint8Array.from({ length: pixels.length / 2 }, (_, i) => (pixels[i * 2] << 4) | pixels[i * 2 + 1]));
+        }
+        raw.push(...pngFilter(rows, 1, (r) => r % 5));
+    }
+    const zlib = zlibStored(Uint8Array.from(raw));
+    const half = zlib.length >> 1;
+    const plte = Array.from({ length: 16 * 3 }, (_, i) => (pal[i] << 2) | (pal[i] >> 4));
+    const counts = Array.from({ length: 16 }, (_, c) => card.filter((v) => v === c).length);
+    const most = Math.max(...counts);
+    const zero = [0];
+    return bytes(
+        PNG_SIGNATURE,
+        pngChunk('IHDR', [...be32(width), ...be32(height), 4, 3, 0, 0, 1]),
+        pngChunk('sBIT', [6, 6, 6]),
+        pngChunk('gAMA', be32(45455)),
+        pngChunk('cHRM', [31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000].flatMap(be32)),
+        pngChunk('PLTE', plte),
+        pngChunk('tRNS', [0]),
+        pngChunk('bKGD', [15]),
+        pngChunk(
+            'hIST',
+            counts.flatMap((c) => u16be(Math.round((c * 65535) / most)))
+        ),
+        pngChunk('pHYs', [...be32(2835), ...be32(2835), 1]),
+        pngChunk('tIME', [...u16be(2026), 12, 2, 9, 30, 0]),
+        pngChunk('tEXt', [...text('Title'), ...zero, ...text('Test card')]),
+        pngChunk('zTXt', [...text('Comment'), ...zero, 0, ...zlibStored(enc.encode('Sixteen EGA colors.\nColor 0 is transparent.'))]),
+        pngChunk('iTXt', [...text('Description'), ...zero, 0, 0, ...text('de'), ...zero, ...text('Beschreibung'), ...zero, ...text('Ein Testbild in 16 Farben, 64 × 40 groß.')]),
+        pngChunk('IDAT', zlib.slice(0, half)),
+        pngChunk('IDAT', zlib.slice(half)),
+        pngChunk('IEND', [])
+    );
 }
 
 // Sounds
@@ -3080,7 +3159,7 @@ export function cffFont(): Uint8Array {
 }
 
 /** The test card in RGBA (its 16 EGA colors), with alpha from `alpha` (opaque without it). */
-function testCardRgba(width: number, height: number, alpha?: (x: number, y: number) => number): Uint8Array {
+export function testCardRgba(width: number, height: number, alpha?: (x: number, y: number) => number): Uint8Array {
     const card = testCard(width, height);
     const pal = palette6();
     const out = new Uint8Array(width * height * 4);
@@ -4551,6 +4630,12 @@ export function samples(): Sample[] {
         { name: 'bmp-4.bmp', format: 'bmp', about: 'Windows bitmap: 16 colors, two pixels a byte', data: bitmap(4) },
         { name: 'bmp-24.bmp', format: 'bmp', about: 'Windows bitmap: 24-bit, top row first (a negative height)', data: bitmap(24) },
         { name: 'png-rgb.png', format: 'png', about: 'PNG picture: RGB, a color wheel of sorts', data: png(64, 64, (x, y) => [x * 4, y * 4, 255 - (x + y) * 2]) },
+        {
+            name: 'png-palette.png',
+            format: 'png',
+            about: 'PNG picture: the test card in 16 colors, 4-bit, interlaced, every row filter, with transparency, color chunks, a histogram, a date and text three ways',
+            data: palettePng(),
+        },
     ];
     const byName = (name: string) => out.find((s) => s.name === name)!.data;
     const archived: [string, Uint8Array][] = [

@@ -139,6 +139,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `bmp-4.bmp` | Windows bitmap: 16 colors, two pixels a byte | 318 bytes |
 | `bmp-24.bmp` | Windows bitmap: 24-bit, top row first (a negative height) | 1,054 bytes |
 | `png-rgb.png` | PNG picture: RGB, a color wheel of sorts | 12,420 bytes |
+| `png-palette.png` | PNG picture: the test card in 16 colors, 4-bit, interlaced, every row filter, with transparency, color chunks, a histogram, a date and text three ways | 1,866 bytes |
 | `pak-v1.pak` | Westwood PAK, version 1 (Eye of the Beholder), holding three of these | 66,752 bytes |
 | `pak-v2.pak` | Westwood PAK, version 2 (Dune II), holding three of these | 66,752 bytes |
 | `pak-v3.pak` | Westwood PAK, version 3 (Kyrandia 2 and 3), holding three of these | 66,757 bytes |
