@@ -741,8 +741,9 @@ function VideoPreview({ preview, fileName }: { preview: Extract<UiPreview, { kin
                         {busy !== null ? <Spinner animation='border' size='sm' className='me-1' /> : <i className='bi bi-file-zip me-1' />} {busy ?? 'Every frame'}
                     </Button>
                     {audio && (
-                        <Button size='sm' variant='outline-light' onClick={() => download(audio.wav, `${safeName(stem(fileName))}.wav`, 'audio/wav')}>
-                            <i className='bi bi-file-earmark-music me-1' /> Sound as WAV
+                        // The sound as it is: a WAV file, or what the browser plays as it is (an FLV's MP3 or AAC).
+                        <Button size='sm' variant='outline-light' onClick={() => download(audio.wav, `${safeName(stem(fileName))}.${soundExtension(audio.mime)}`, audio.mime ?? 'audio/wav')}>
+                            <i className='bi bi-file-earmark-music me-1' /> Sound as {soundExtension(audio.mime).toUpperCase()}
                         </Button>
                     )}
                 </div>
@@ -924,4 +925,9 @@ function MusicPreview({ preview, fileName }: { preview: Extract<UiPreview, { kin
             </p>
         </div>
     );
+}
+
+/** The extension for sound of a type: a WAV file unless it says otherwise. */
+function soundExtension(mime: string | undefined): string {
+    return mime === 'audio/mpeg' ? 'mp3' : mime === 'audio/aac' ? 'aac' : mime?.startsWith('audio/ogg') ? 'ogg' : 'wav';
 }

@@ -5,6 +5,8 @@ fuzz/findings/
 fuzz/last-run.json
 src/formats/westwood/bink-wasm/
 wasm/bink/build/
+src/formats/flv/flash-video-wasm/
+wasm/flash-video/build/
 package-lock.json
 
 # Not ours: game files and samples

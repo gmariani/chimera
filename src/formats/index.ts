@@ -65,6 +65,7 @@ import { sniffPng } from './png/sniff';
 import { sniffCff, sniffFont as sniffSfnt } from './font/sniff';
 import { sniffMp3, sniffPbj, sniffSwf } from './swf/sniff';
 import { sniffSol } from './sol/sniff';
+import { sniffFlv } from './flv/sniff';
 import {
     sniffAud,
     sniffBink,
@@ -380,6 +381,14 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'png', name: 'Picture (PNG)', extensions: ['png', 'apng'], sniff: sniffPng, thumbnail: true, load: parserOf(() => import('./png')) },
     { id: 'swf', name: 'Flash movie (SWF)', extensions: ['swf'], sniff: sniffSwf, load: parserOf(() => import('./swf')) },
     { id: 'sol', name: 'Flash shared object (.sol)', extensions: ['sol'], sniff: sniffSol, load: parserOf(() => import('./sol')) },
+    {
+        id: 'flv',
+        name: 'Flash Video (FLV)',
+        extensions: ['flv'],
+        sniff: sniffFlv,
+        // The decoders (WebAssembly) load with the parser.
+        load: parserOf(() => import('./flv').then(async (m) => (await m.ready(), m))),
+    },
     { id: 'sfnt', name: 'Font (TrueType, OpenType)', extensions: ['ttf', 'otf', 'ttc', 'otc'], sniff: sniffSfnt, load: parserOf(() => import('./font')) },
     // A PDF's embedded Type1C and CIDFontType0C fonts, and .cff files: CFF with no OpenType around it.
     { id: 'cff', name: 'Font (CFF)', extensions: ['cff'], sniff: sniffCff, load: parserOf(() => import('./font/cff-file')) },

@@ -62,7 +62,7 @@ describe.skipIf(!existsSync(samples))('sample movies', () => {
                 // DefineBitsJPEG3 with a Flash 5 JPEG (an EOI and SOI in its middle), and its alpha.
                 ['image 25.png', 'png'],
                 ['stream.mp3', 'mp3'],
-                ['video 40.flv', 'raw'],
+                ['video 40.flv', 'flv'],
             ])
         );
     });

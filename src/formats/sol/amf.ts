@@ -41,6 +41,8 @@
  * unknown externalizable class's data, AMF0's reserved types, a reference to nothing) stops or is said instead.
  */
 
+import type { Field } from '../../core/types';
+
 /** Values nested deeper than this aren't read: no real file comes near it, and a file can nest to overflow the stack. */
 export const MOST_DEPTH = 200;
 
@@ -728,4 +730,23 @@ function dateText(ms: number): string {
               .replace(/\.000Z$/, ' UTC')
               .replace(/Z$/, ' UTC')
         : `not a date (${ms})`;
+}
+
+/**
+ * A value as a field: its parts and members as its children, in the order of their bytes, each member's name with it.
+ * `budget.left` is how many more fields may be made: past it, values are shown without their parts.
+ */
+export function amfField(name: string, at: number, v: AmfValue, nameParts: Field[], budget: { left: number }): Field {
+    const f: Field = { name, offset: at, length: v.at + v.length - at, value: shown(v.text), note: v.type };
+    if (budget.left-- <= 0) return f;
+    const children: Field[] = [...nameParts];
+    for (const p of v.parts) if (budget.left-- > 0) children.push({ name: p.name, offset: p.at, length: p.length, value: p.value, ...(p.note ? { note: p.note } : {}) });
+    if (!v.target)
+        for (const c of v.children ?? []) {
+            if (budget.left <= 0) break;
+            children.push(amfField(c.name, c.at, c.value, c.at < c.value.at ? [{ name: 'Name', offset: c.at, length: c.value.at - c.at, value: c.name }] : [], budget));
+        }
+    children.sort((x, y) => x.offset - y.offset);
+    if (children.length) f.children = children;
+    return f;
 }

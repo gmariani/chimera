@@ -221,7 +221,7 @@ describe('high-color VQA', () => {
         const body = [...'WVQA'].map((c) => c.charCodeAt(0)).concat(chunk('VQHD', header), ...frameBodies.map((f) => chunk('VQFR', f)));
         return Uint8Array.from([...'FORM'].map((c) => c.charCodeAt(0)).concat([0, 0, body.length >> 8, body.length & 255], body));
     }
-    const red = (f: VideoFrame, x: number) => ('rgba' in f ? f.rgba[x * 4] : -1);
+    const red = (f: VideoFrame | Promise<VideoFrame>, x: number) => ('rgba' in f ? f.rgba[x * 4] : -1);
 
     it('draws codebook blocks and keeps skipped ones', () => {
         const preview = vqa.parse(movie(3, 0x10, frames), context()).preview;

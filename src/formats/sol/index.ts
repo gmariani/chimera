@@ -1,6 +1,6 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { Entry, Field, FormatParser, TableRow } from '../../core/types';
-import { AmfReader, Cut, memberPath, Stop, type AmfValue, type ReferenceRule } from './amf';
+import { amfField, AmfReader, Cut, memberPath, Stop, type AmfValue, type ReferenceRule } from './amf';
 import { sniffSol } from './sniff';
 
 /**
@@ -135,7 +135,7 @@ const parser: FormatParser = {
 
         const entries: Entry[] = [];
         const rows: TableRow[] = [];
-        let budget = MOST_FIELDS;
+        const fieldBudget = { left: MOST_FIELDS };
         let notRead: Field | null = null;
         let values = 0;
         if (body) {
@@ -172,22 +172,7 @@ const parser: FormatParser = {
             );
             if (entries.length) summary.push(['Byte arrays', `${entries.length.toLocaleString('en-US')}, under Contents`]);
 
-            const take = () => budget-- > 0;
-            const valueField = (name: string, at: number, v: AmfValue, nameParts: Field[]): Field => {
-                const f: Field = { name, offset: at, length: v.at + v.length - at, value: shortened(v.text), note: v.type };
-                if (!take()) return f;
-                const children: Field[] = [...nameParts];
-                for (const p of v.parts) if (take()) children.push({ name: p.name, offset: p.at, length: p.length, value: p.value, ...(p.note ? { note: p.note } : {}) });
-                if (!v.target)
-                    for (const c of v.children ?? []) {
-                        if (budget <= 0) break;
-                        children.push(valueField(c.name, c.at, c.value, c.at < c.value.at ? [{ name: 'Name', offset: c.at, length: c.value.at - c.at, value: c.name }] : []));
-                    }
-                // Parts are in the order of their bytes.
-                children.sort((x, y) => x.offset - y.offset);
-                if (children.length) f.children = children;
-                return f;
-            };
+            const valueField = (name: string, at: number, v: AmfValue, nameParts: Field[]) => amfField(name, at, v, nameParts, fieldBudget);
             // What couldn't be read: from the variable it stopped in to the end of the shared object.
             const readTo = variables.length ? variables[variables.length - 1].end + 1 : bodyAt;
             if (stopped && readTo < end) notRead = field('Not read', readTo, end - readTo, bytesLabel(end - readTo), 'The variable reading stopped in, and what follows it (see the warning).');

@@ -173,7 +173,7 @@ export function extractAssets(data: Uint8Array, tags: TagRef[], frameRate: numbe
             warnings.push(`Video ${id} uses a codec FLV can't carry this way (${video.codec}).`);
             continue;
         }
-        add(`${label('video', id)}.flv`, video.tag, flv(video.codec, video.frames, frameRate), { Note: `${video.frames.length} frames` });
+        add(`${label('video', id)}.flv`, video.tag, flv(video.codec, video.frames, frameRate, u16(video.tag.at + 4), u16(video.tag.at + 6)), { Note: `${video.frames.length} frames` });
     }
     return { entries, texts, warnings };
 }
@@ -342,9 +342,38 @@ export function decodeSwfAdpcm(data: Uint8Array, channels: number): Int16Array {
     return Int16Array.from(out);
 }
 
-/** Video frames in an FLV file (video only), as Flashbug made them. */
-function flv(codec: number, frames: { number: number; data: Uint8Array }[], frameRate: number): Uint8Array {
+/**
+ * Whether a frame is a key frame, by its own header: Sorenson Spark's picture type (after its start code, version,
+ * time and size: 0 for a whole picture), VP6's first bit (0 for a key frame; with alpha, after the 3 bytes that say
+ * where the alpha starts). Screen Video's first frame only.
+ */
+export function isKeyFrame(codec: number, data: Uint8Array, first: boolean): boolean {
+    if (codec === 4 || codec === 5) {
+        const at = codec === 5 ? 3 : 0;
+        return data.length > at && !(data[at] & 0x80);
+    }
+    if (codec !== 2) return first;
+    let bit = 0;
+    const read = (n: number) => {
+        let v = 0;
+        for (let i = 0; i < n; i++, bit++) v = (v << 1) | ((data[bit >> 3] >> (7 - (bit & 7))) & 1);
+        return v;
+    };
+    if (data.length < 8) return first;
+    read(17 + 5 + 8);
+    const size = read(3);
+    if (size === 0) read(16);
+    else if (size === 1) read(32);
+    return read(2) === 0;
+}
+
+/**
+ * Video frames in an FLV file (video only). Each frame's kind is its own header's; VP6's byte before each frame says
+ * how much of its 16-pixel blocks to crop, from the stream's width and height.
+ */
+function flv(codec: number, frames: { number: number; data: Uint8Array }[], frameRate: number, width: number, height: number): Uint8Array {
     const vp6 = codec === 4 || codec === 5;
+    const crop = ((((16 - (width % 16)) % 16) & 15) << 4) | (((16 - (height % 16)) % 16) & 15);
     const parts: Uint8Array[] = [Uint8Array.from([0x46, 0x4c, 0x56, 1, 0x01, 0, 0, 0, 9, 0, 0, 0, 0])];
     frames.forEach((f, i) => {
         const size = f.data.length + 1 + (vp6 ? 1 : 0);
@@ -354,9 +383,9 @@ function flv(codec: number, frames: { number: number; data: Uint8Array }[], fram
         tag[0] = 9;
         tag.set([size >> 16, (size >> 8) & 0xff, size & 0xff], 1);
         tag.set([(ms >> 16) & 0xff, (ms >> 8) & 0xff, ms & 0xff, (ms >> 24) & 0xff], 4);
-        // Frame type (1 key, 2 inter: the first is taken as the key frame) and codec; VP6 adds a size adjustment byte.
-        tag[11] = ((i === 0 ? 1 : 2) << 4) | codec;
-        if (vp6) tag[12] = codec === 4 ? 0 : 128;
+        // Frame type (1 key, 2 inter) and codec; VP6 adds its crop.
+        tag[11] = ((isKeyFrame(codec, f.data, i === 0) ? 1 : 2) << 4) | codec;
+        if (vp6) tag[12] = crop;
         tag.set(f.data, 12 + (vp6 ? 1 : 0));
         v.setUint32(11 + size, 11 + size);
         parts.push(tag);

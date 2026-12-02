@@ -41,6 +41,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `word97.doc` | Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16 | 7,168 bytes |
 | `macros.doc` | Word 97 document with a VBA macro project: its dir stream and two modules’ source compressed, one only the attributes Office writes, one with code | 9,216 bytes |
 | `message.msg` | Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu | 6,144 bytes |
+| `video.flv` | Flash Video: onMetaData with an index of its key frames, three Screen Video frames (key, one block changed, key), 16-bit PCM sound | 25,234 bytes |
 | `save-as2.sol` | Flash shared object from ActionScript 2, in AMF0: every type, a typed object, a sparse array, a dated time zone, an object referring to itself | 271 bytes |
 | `save-as3.sol` | Flash shared object from ActionScript 3, in AMF3: every type, a class described once and used again, strings and objects by reference, vectors, a dictionary, a byte array | 398 bytes |
 | `cabinet.cab` | Microsoft cabinet: a folder stored, a folder in MSZIP whose second block reaches back into the first, checksums | 482 bytes |

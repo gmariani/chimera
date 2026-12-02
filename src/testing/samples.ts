@@ -4033,6 +4033,108 @@ export function as3SharedObject(): Uint8Array {
     ]);
 }
 
+// ---- Flash Video ----------------------------------------------------------------------------------------------------
+
+/** A picture for the FLV sample: the test card in 16 colors of its own, as RGB, with `change` drawn over one block. */
+export function flvPicture(width: number, height: number, shade: number, block: [number, number] | null = null): Uint8Array {
+    const card = testCard(width, height);
+    const rgb = new Uint8Array(width * height * 3);
+    for (let i = 0; i < card.length; i++) {
+        const v = card[i];
+        rgb.set([(v * 17 + shade) & 255, (v * 53) & 255, (v * 97 + shade) & 255], i * 3);
+    }
+    if (block) for (let y = block[1] * 16; y < block[1] * 16 + 16; y++) for (let x = block[0] * 16; x < block[0] * 16 + 16; x++) rgb.set([255, 255, 255], (y * width + x) * 3);
+    return rgb;
+}
+
+/**
+ * A Screen Video frame (SWF 19, "Screen video bitstream format"): the block size and picture size (4 and 12 bits each,
+ * width then height), then each 16 × 16 block from the bottom row of blocks up, left to right, as a 16-bit size and its
+ * BGR pixels, zlib-compressed, from its bottom row up. A block not in `changed` is left out (size 0): it stays as it was.
+ */
+export function screenVideoFrame(rgb: Uint8Array, width: number, height: number, changed: ((bx: number, by: number) => boolean) | null = null): number[] {
+    const out = [((16 / 16 - 1) << 4) | (width >> 8), width & 0xff, ((16 / 16 - 1) << 4) | (height >> 8), height & 0xff];
+    const rows = Math.ceil(height / 16);
+    for (let j = 0; j < rows; j++)
+        for (let i = 0; i < Math.ceil(width / 16); i++) {
+            // Blocks from the bottom: the block row j up from the picture's last row.
+            const top = height - (j + 1) * 16;
+            const by = rows - 1 - j;
+            if (changed && !changed(i, by)) {
+                out.push(0, 0);
+                continue;
+            }
+            const pixels: number[] = [];
+            for (let y = top + 15; y >= Math.max(0, top); y--)
+                for (let x = i * 16; x < Math.min(width, i * 16 + 16); x++) {
+                    const k = (y * width + x) * 3;
+                    pixels.push(rgb[k + 2], rgb[k + 1], rgb[k]);
+                }
+            const packed = deflate(Uint8Array.from(pixels));
+            out.push(...be16(packed.length), ...packed);
+        }
+    return out;
+}
+
+/** An FLV tag: its type, size, time (24 bits, then the 8 above), stream ID 0, its data, then its own size. */
+export function flvTag(type: number, ms: number, body: number[]): number[] {
+    const size = body.length;
+    return [type, size >> 16, (size >> 8) & 0xff, size & 0xff, (ms >> 16) & 0xff, (ms >> 8) & 0xff, ms & 0xff, ms >>> 24, 0, 0, 0, ...body, ...be32(11 + size)];
+}
+
+/**
+ * Flash Video: onMetaData (its length, size, frame rate, codecs and an index of its key frames, by place and time),
+ * then three Screen Video frames at 10 a second, 64 × 48 (a key frame, a frame that changes one block, another key
+ * frame), and 16-bit PCM sound at 11,025 Hz, mono, in two tags.
+ */
+export function flashVideo(): Uint8Array {
+    const [w, h] = [64, 48];
+    const frames: { ms: number; key: boolean; body: number[] }[] = [
+        { ms: 0, key: true, body: screenVideoFrame(flvPicture(w, h, 0), w, h) },
+        { ms: 100, key: false, body: screenVideoFrame(flvPicture(w, h, 0, [1, 1]), w, h, (bx, by) => bx === 1 && by === 1) },
+        { ms: 200, key: true, body: screenVideoFrame(flvPicture(w, h, 40), w, h) },
+    ];
+    const tone = (from: number) => Array.from({ length: 1102 }, (_, i) => u16(Math.round(Math.sin(((from + i) * 2 * Math.PI * 440) / 11025) * 8000) & 0xffff)).flat();
+    const metadata = (positions: number[]) =>
+        flvTag(18, 0, [
+            ...amf0.string('onMetaData'),
+            ...amf0.ecmaArray(8, [
+                ['duration', amf0.number(0.3)],
+                ['width', amf0.number(w)],
+                ['height', amf0.number(h)],
+                ['framerate', amf0.number(10)],
+                ['videocodecid', amf0.number(3)],
+                ['audiocodecid', amf0.number(3)],
+                ['metadatacreator', amf0.string('.chimera sample')],
+                [
+                    'keyframes',
+                    amf0.object([
+                        ['filepositions', amf0.array(positions.map((p) => amf0.number(p)))],
+                        ['times', amf0.array([amf0.number(0), amf0.number(0.2)])],
+                    ]),
+                ],
+            ]),
+        ]);
+    const layout = (positions: number[]) => {
+        const out = [...text('FLV'), 1, 5, ...be32(9), ...be32(0), ...metadata(positions)];
+        const keys: number[] = [];
+        const tags: [number, number, number[]][] = [
+            [9, frames[0].ms, [(1 << 4) | 3, ...frames[0].body]],
+            [8, 0, [0x36, ...tone(0)]],
+            [9, frames[1].ms, [(2 << 4) | 3, ...frames[1].body]],
+            [8, 100, [0x36, ...tone(1102)]],
+            [9, frames[2].ms, [(1 << 4) | 3, ...frames[2].body]],
+        ];
+        for (const [type, ms, body] of tags) {
+            if (type === 9 && body[0] >> 4 === 1) keys.push(out.length);
+            out.push(...flvTag(type, ms, body));
+        }
+        return { out, keys };
+    };
+    // The index's places are doubles, the same size whatever they are: lay it out once to find them.
+    return Uint8Array.from(layout(layout([0, 0]).keys).out);
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -4121,6 +4223,12 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu',
             data: outlookMessage(),
+        },
+        {
+            name: 'video.flv',
+            format: 'flv',
+            about: 'Flash Video: onMetaData with an index of its key frames, three Screen Video frames (key, one block changed, key), 16-bit PCM sound',
+            data: flashVideo(),
         },
         {
             name: 'save-as2.sol',

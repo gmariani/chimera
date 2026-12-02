@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Parsed, Preview } from '../core/types';
+import type { VideoFrame, Parsed, Preview } from '../core/types';
 import { gameDir } from '../testing/game-data';
 import { aviVideo } from '../testing/samples';
 import avi from './avi';
@@ -28,7 +28,8 @@ const warningsOf = (change: (v: DataView, d: Uint8Array) => void) => parse(edite
 type Video = Extract<Preview, { kind: 'video' }>;
 /** A frame as colors (0xRRGGBB), row by row from the top. */
 const colorsOf = (p: Video, i: number): number[][] => {
-    const f = p.frame(i);
+    // AVI's frames are decoded as they're asked for, not in the background.
+    const f = p.frame(i) as VideoFrame;
     const out: number[][] = [];
     for (let y = 0; y < p.height; y++) {
         const row: number[] = [];

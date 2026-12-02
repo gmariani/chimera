@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Modal } from 'react-bootstrap';
 import license from '../../LICENSE?raw';
 import sources from '../../SOURCES.md?raw';
+import flashVideoFfmpeg from '../formats/flv/flash-video-wasm/LICENSE.ffmpeg.md?raw';
 import ffmpeg from '../formats/westwood/bink-wasm/LICENSE.ffmpeg.md?raw';
 import { noticeOf, portedFiles, sectionsWithout } from '../lib/credits';
 import { inline, Markdown } from '../lib/markdown';
@@ -60,7 +61,7 @@ export function CreditsModal({ show, onHide }: { show: boolean; onHide: () => vo
                     <h3>Code from other projects</h3>
                     <p>Each keeps its authors’ notice, as the file that carries it has it.</p>
                     {ported.map((p) => {
-                        const notice = p.file.startsWith('wasm/') ? ffmpeg : noticeOf(PORTED_SOURCES[p.file] ?? '');
+                        const notice = p.file.startsWith('wasm/flash-video') ? flashVideoFfmpeg : p.file.startsWith('wasm/') ? ffmpeg : noticeOf(PORTED_SOURCES[p.file] ?? '');
                         return (
                             <div key={p.file} className='credits-item'>
                                 <div>

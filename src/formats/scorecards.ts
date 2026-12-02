@@ -248,6 +248,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'other externalizable classes (their data is in a layout only the class knows)',
         against: 'BlazeDS and .minerva on .minerva’s 101 sample files, and files Flash Player 11 wrote',
     },
+    flv: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every tag and its parts, the metadata; every video codec decoded (FFmpeg’s in WebAssembly, H.264 by the browser); every sound format but Speex played',
+        missing: 'Speex isn’t played; H.264 needs WebCodecs',
+        against: 'FFmpeg’s decoded frames on ten real FLVs and files of every codec it writes',
+    },
     swf: {
         depth: 'solid',
         checked: 'reference',

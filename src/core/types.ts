@@ -181,9 +181,10 @@ export type Preview =
           fps: number;
           /**
            * Decodes a frame on demand (movies are too big to decode up front). Fastest in order. `playing` asks for
-           * what keeps up while the movie plays: a large movie may answer with a smaller picture.
+           * what keeps up while the movie plays: a large movie may answer with a smaller picture. A decoder that works
+           * in the background (the browser's own, WebCodecs) answers with a promise.
            */
-          frame(index: number, playing?: boolean): VideoFrame;
+          frame(index: number, playing?: boolean): VideoFrame | Promise<VideoFrame>;
           audio?: AudioClip;
           /** The movie's other sound tracks, to pick from instead of `audio`. */
           otherAudio?: { title: string; clip: AudioClip }[];
