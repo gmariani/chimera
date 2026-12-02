@@ -25,6 +25,8 @@ export interface Sample {
     /** What it shows, for the samples' README. */
     about: string;
     data: Uint8Array;
+    /** The warnings it's made to give (a document with macros warns that it has them); none unless it says. */
+    warnings?: string[];
 }
 
 const enc = new TextEncoder();
@@ -33,6 +35,7 @@ const u32 = (v: number) => [...u16(v & 0xffff), ...u16(v >>> 16)];
 const be32 = (v: number) => [v >>> 24, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
 const text = (s: string) => Array.from(enc.encode(s));
 const bytes = (...parts: ArrayLike<number>[]) => Uint8Array.from(parts.flatMap((p) => Array.from(p)));
+const hex = (v: number, digits: number) => (v >>> 0).toString(16).toUpperCase().padStart(digits, '0');
 
 // Pictures
 
@@ -1868,7 +1871,7 @@ export function word6Document(): Uint8Array {
  * piece table there, and the text is in two pieces: the first in code page 1252 (the compressed bit set, its place
  * doubled), the rest in UTF-16.
  */
-export function word97Document(): Uint8Array {
+export function word97Document(extra: CompoundItem[] = []): Uint8Array {
     const [one, ...rest] = WORD_TEXT;
     const first = text(one);
     const second = Array.from(rest.join(''), (c) => u16(c.charCodeAt(0))).flat();
@@ -1898,7 +1901,340 @@ export function word97Document(): Uint8Array {
         { name: 'WordDocument', data: stream },
         { name: '1Table', data: Uint8Array.from(clx) },
         { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 8.0') },
+        ...extra,
     ]);
+}
+
+/**
+ * VBA's compression ([MS-OVBA] 2.4.1): a byte 1, then for each 4,096 bytes a chunk, its header (its size less 3, the
+ * signature 3, compressed) and groups of eight tokens after a flag byte, each the longest copy of what came before in
+ * the chunk (3 bytes or more), or a byte as it is.
+ */
+export function vbaCompress(data: Uint8Array): Uint8Array {
+    const out = [1];
+    for (let start = 0; start < data.length; start += 4096) {
+        const end = Math.min(data.length, start + 4096);
+        const chunk: number[] = [];
+        let pos = start;
+        while (pos < end) {
+            const flagAt = chunk.push(0) - 1;
+            for (let bit = 0; bit < 8 && pos < end; bit++) {
+                const done = pos - start;
+                let bits = 4;
+                while (1 << bits < done) bits++;
+                const most = Math.min((0xffff >> bits) + 3, end - pos);
+                let best = 0;
+                let from = 0;
+                for (let c = pos - 1; c >= Math.max(start, pos - (1 << bits)); c--) {
+                    let n = 0;
+                    while (n < most && data[c + n] === data[pos + n]) n++;
+                    if (n > best) [best, from] = [n, c];
+                }
+                if (best >= 3) {
+                    chunk[flagAt] |= 1 << bit;
+                    chunk.push(...u16(((pos - from - 1) << (16 - bits)) | (best - 3)));
+                    pos += best;
+                } else chunk.push(data[pos++]);
+            }
+        }
+        out.push(...u16(0xb000 | (chunk.length + 2 - 3)), ...chunk);
+    }
+    return Uint8Array.from(out);
+}
+
+/** A VBA module for vbaProject: its name, whether it's procedural (a .bas) or a document's (a .cls), and its source. */
+export interface VbaModuleSample {
+    name: string;
+    procedural: boolean;
+    source: string;
+}
+
+/**
+ * A VBA project's storage and the PROJECT stream beside it ([MS-OVBA] 2.3): the dir stream (the project's code page
+ * 1252, its name, a reference to OLE Automation, and each module), _VBA_PROJECT (version 0xFFFF: no compiled code, so
+ * Office compiles the source), and each module's stream, 16 bytes standing in for compiled code before its source.
+ * `shown` lists the modules the PROJECT stream names, for the VBA editor (all of them unless it's given).
+ */
+export function vbaProject(modules: VbaModuleSample[], shown = modules.map((m) => m.name)): CompoundItem[] {
+    const record = (id: number, data: number[] = []) => [...u16(id), ...u32(data.length), ...data];
+    const utf16 = (s: string) => Array.from(s, (c) => u16(c.charCodeAt(0))).flat();
+    const library = text('*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#C:\\Windows\\System32\\stdole2.tlb#OLE Automation');
+    const dir = [
+        ...record(0x0001, u32(1)),
+        ...record(0x0002, u32(0x409)),
+        ...record(0x0014, u32(0x409)),
+        ...record(0x0003, u16(1252)),
+        ...record(0x0004, text('VBAProject')),
+        ...record(0x0005),
+        ...record(0x0040),
+        ...record(0x0006),
+        ...record(0x003d),
+        ...record(0x0007, u32(0)),
+        ...record(0x0008, u32(0)),
+        // The version: its size field is a reserved 4, and 6 bytes follow.
+        ...u16(0x0009),
+        ...u32(4),
+        ...u32(1),
+        ...u16(0),
+        ...record(0x000c),
+        ...record(0x003c),
+        ...record(0x0016, text('stdole')),
+        ...record(0x003e, utf16('stdole')),
+        ...record(0x000d, [...u32(library.length), ...library, ...u32(0), ...u16(0)]),
+        ...record(0x000f, u16(modules.length)),
+        ...record(0x0013, u16(0xffff)),
+        ...modules.flatMap((m) => [
+            ...record(0x0019, text(m.name)),
+            ...record(0x0047, utf16(m.name)),
+            ...record(0x001a, text(m.name)),
+            ...record(0x0032, utf16(m.name)),
+            ...record(0x001c),
+            ...record(0x0048),
+            ...record(0x0031, u32(16)),
+            ...record(0x001e, u32(0)),
+            ...record(0x002c, u16(0xffff)),
+            ...u16(m.procedural ? 0x0021 : 0x0022),
+            ...u32(0),
+            ...u16(0x002b),
+            ...u32(0),
+        ]),
+        ...u16(0x0010),
+        ...u32(0),
+    ];
+    const project = [
+        'ID="{00000000-0000-0000-0000-000000000000}"',
+        ...modules.filter((m) => shown.includes(m.name)).map((m) => (m.procedural ? `Module=${m.name}` : `Document=${m.name}/&H00000000`)),
+        'Name="VBAProject"',
+        'HelpContextID="0"',
+        '',
+        '[Host Extender Info]',
+        '&H00000001={3832D640-CF90-11CF-8E43-00A0C911005A};VBE;&H00000000',
+        '',
+    ].join('\r\n');
+    return [
+        { name: 'PROJECT', data: Uint8Array.from(text(project)) },
+        {
+            name: 'VBA',
+            items: [
+                { name: '_VBA_PROJECT', data: bytes([0xcc, 0x61], u16(0xffff), [0], u16(0)) },
+                { name: 'dir', data: vbaCompress(Uint8Array.from(dir)) },
+                ...modules.map((m) => ({ name: m.name, data: bytes(Array(16).fill(0), vbaCompress(Uint8Array.from(text(m.source)))) })),
+            ],
+        },
+    ];
+}
+
+/** Modules for a macro sample: a document's, with only the attributes Office writes, and one with code that shows a message. */
+export const VBA_MODULES: VbaModuleSample[] = [
+    {
+        name: 'ThisDocument',
+        procedural: false,
+        source: [
+            'Attribute VB_Name = "ThisDocument"',
+            'Attribute VB_Base = "1Normal.ThisDocument"',
+            'Attribute VB_GlobalNameSpace = False',
+            'Attribute VB_Creatable = False',
+            'Attribute VB_PredeclaredId = True',
+            'Attribute VB_Exposed = True',
+            'Attribute VB_TemplateDerived = True',
+            'Attribute VB_Customizable = True',
+            '',
+        ].join('\r\n'),
+    },
+    {
+        name: 'Module1',
+        procedural: true,
+        source: [
+            'Attribute VB_Name = "Module1"',
+            'Option Explicit',
+            '',
+            "' Says hello, as many times as it's asked: the same words over and over, for the compression to copy.",
+            'Sub Hello(times As Integer)',
+            '    Dim i As Integer',
+            '    For i = 1 To times',
+            '        MsgBox "Hello from the .chimera sample, number " & i & " of " & times & "."',
+            '    Next i',
+            'End Sub',
+            '',
+        ].join('\r\n'),
+    },
+];
+
+/** A Word 97 document with a VBA project in its Macros storage, as Word keeps one. */
+export function macroDocument(): Uint8Array {
+    return word97Document([{ name: 'Macros', items: vbaProject(VBA_MODULES) }]);
+}
+
+/** The 207 bytes the LZFu dictionary starts with ([MS-OXRTFCP] 2.1.3.1.1). */
+const RTF_PREBUFFER = text(
+    '{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx'
+);
+
+/**
+ * RTF compressed as Outlook keeps a message's body ([MS-OXRTFCP]): a 16-byte header (the size after its first 4 bytes,
+ * the size decompressed, "LZFu", the CRC of what follows), then groups of eight tokens after a flag byte, each the
+ * longest copy (2 to 17 bytes) from the 4,096-byte dictionary, which starts with the prebuffer, or a byte as it is; then
+ * a copy from where the next byte would go, which ends it.
+ */
+export function lzfuCompress(rtf: Uint8Array): Uint8Array {
+    const dictionary = new Uint8Array(4096);
+    dictionary.set(RTF_PREBUFFER);
+    let write = RTF_PREBUFFER.length;
+    // How much of the dictionary has been written, so a copy reads only what's there.
+    let filled = RTF_PREBUFFER.length;
+    const body: number[] = [];
+    let pos = 0;
+    let done = false;
+    while (!done) {
+        const flagAt = body.push(0) - 1;
+        for (let bit = 0; bit < 8; bit++) {
+            if (pos >= rtf.length) {
+                body[flagAt] |= 1 << bit;
+                body.push((write >> 4) & 0xff, (write & 15) << 4);
+                done = true;
+                break;
+            }
+            let best = 0;
+            let from = 0;
+            for (let back = 1; back <= Math.min(filled, 4095); back++) {
+                const c = (write - back) & 0xfff;
+                let n = 0;
+                // The copy may run into what it writes, as the decompressor reads it.
+                while (n < 17 && pos + n < rtf.length && (n < back ? dictionary[(c + n) & 0xfff] : rtf[pos + n - back]) === rtf[pos + n]) n++;
+                if (n > best) [best, from] = [n, c];
+            }
+            const count = best >= 2 ? best : 1;
+            if (best >= 2) {
+                body[flagAt] |= 1 << bit;
+                body.push(from >> 4, ((from & 15) << 4) | (best - 2));
+            } else body.push(rtf[pos]);
+            for (let i = 0; i < count; i++) {
+                dictionary[write] = rtf[pos++];
+                write = (write + 1) & 0xfff;
+                filled = Math.min(4096, filled + 1);
+            }
+        }
+    }
+    const crc = ~crc32(Uint8Array.from(body), 0xffffffff) >>> 0;
+    return bytes(u32(body.length + 12), u32(rtf.length), text('LZFu'), u32(crc), body);
+}
+
+/** A MAPI property for outlookMessage: its ID, its type, and its value (bytes for a stream, a number for one that fits). */
+export interface MsgPropertySample {
+    id: number;
+    type: number;
+    value: Uint8Array | number | bigint;
+    /** The size the list gives a stream's value, when it isn't the stream's own. */
+    size?: number;
+}
+
+/** Text as an Outlook message keeps it: UTF-16 (type 0x001F). */
+export const msgText = (id: number, s: string): MsgPropertySample => ({ id, type: 0x001f, value: Uint8Array.from(Array.from(s, (c) => u16(c.charCodeAt(0))).flat()) });
+
+/**
+ * A property list and its streams ([MS-OXMSG] 2.4): the header (`header`, 32, 24 or 8 bytes), then 16 bytes for each
+ * property (its tag, flags 6: readable and writable, then the value, or for a stream its size, counting text's ending
+ * zero), and the streams, "__substg1.0_" and the tag.
+ */
+function msgProperties(props: MsgPropertySample[], header: number[]): CompoundItem[] {
+    const list = [...header];
+    const items: CompoundItem[] = [];
+    for (const p of props) {
+        list.push(...u32(((p.id << 16) | p.type) >>> 0), ...u32(6));
+        if (p.value instanceof Uint8Array) {
+            list.push(...u32(p.size ?? p.value.length + (p.type === 0x001f ? 2 : 0)), ...u32(0));
+            items.push({ name: `__substg1.0_${hex(p.id, 4)}${hex(p.type, 4)}`, data: p.value });
+        } else {
+            const v = BigInt(p.value);
+            list.push(...u32(Number(v & 0xffffffffn)), ...u32(Number(v >> 32n)));
+        }
+    }
+    return [{ name: '__properties_version1.0', data: Uint8Array.from(list) }, ...items];
+}
+
+/** What outlookMessage puts in a message, each part changeable for a test. */
+export interface MsgSample {
+    properties: MsgPropertySample[];
+    recipients: MsgPropertySample[][];
+    attachments: MsgPropertySample[][];
+    /** Named properties: each one's number in the common set (PSETID_Common), from 0x8000 on. */
+    named: number[];
+    /** Messages attached: which attachment each is, by its place. */
+    embedded?: { attachment: number; message: MsgSample }[];
+    /** The counts the header gives, when they aren't the real ones. */
+    said?: { recipients: number; attachments: number };
+    /** More in the root storage. */
+    extra?: CompoundItem[];
+}
+
+/** 1997-04-23 14:02:10 UTC, as a FILETIME. */
+const SENT = (BigInt(Date.UTC(1997, 3, 23, 14, 2, 10)) + 11644473600000n) * 10000n;
+
+/** The sample message's parts: an email from the .chimera sample to one recipient, its body as text and as RTF, a text file attached. */
+export function outlookMessageParts(): MsgSample {
+    const rtf = text('{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss Arial;}}\\pard\\f0\\fs20 The body, as RTF. The body, as RTF, again.\\par\r\n}');
+    return {
+        properties: [
+            msgText(0x001a, 'IPM.Note'),
+            msgText(0x0037, 'Chimera sample message'),
+            msgText(0x0c1a, 'Chimera'),
+            msgText(0x0c1f, 'sample@example.com'),
+            msgText(0x0e04, 'Reader'),
+            { id: 0x0039, type: 0x0040, value: SENT },
+            { id: 0x0e07, type: 0x0003, value: 0x11 },
+            msgText(0x1000, 'The body, as text.\r\nIt has two lines.'),
+            { id: 0x1009, type: 0x0102, value: lzfuCompress(Uint8Array.from(rtf)) },
+        ],
+        recipients: [[msgText(0x3001, 'Reader'), msgText(0x3003, 'reader@example.com'), { id: 0x0c15, type: 0x0003, value: 1 }]],
+        attachments: [
+            [
+                msgText(0x3707, 'notes.txt'),
+                msgText(0x3704, 'NOTES.TXT'),
+                { id: 0x3705, type: 0x0003, value: 1 },
+                { id: 0x3701, type: 0x0102, value: Uint8Array.from(text('Notes attached to the .chimera sample message.\r\n')) },
+            ],
+        ],
+        named: [],
+    };
+}
+
+/**
+ * An Outlook message ([MS-OXMSG]) in a compound file: the message's properties, its recipients' and attachments'
+ * storages, and the named properties' map (__nameid_version1.0: the common set's GUID, an entry for each, no names).
+ */
+export function outlookMessage(parts = outlookMessageParts()): Uint8Array {
+    const common = [0x08, 0x20, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+    return compoundFile([
+        {
+            name: '__nameid_version1.0',
+            items: [
+                { name: '__substg1.0_00020102', data: Uint8Array.from(common) },
+                // Each: the number, then the property's index (from 0x8000), the set (3: the first GUID listed) and 0: a number, not a name.
+                { name: '__substg1.0_00030102', data: Uint8Array.from(parts.named.flatMap((lid, i) => [...u32(lid), ...u32((i << 16) | (3 << 1))])) },
+                { name: '__substg1.0_00040102', data: new Uint8Array(0) },
+            ],
+        },
+        ...messageItems(parts, true),
+        ...(parts.extra ?? []),
+    ]);
+}
+
+/** A message's property list (its header 32 bytes, or 24 for one attached), recipients and attachments. */
+function messageItems(parts: MsgSample, top: boolean): CompoundItem[] {
+    const n = (i: number) => hex(i, 8);
+    const said = parts.said ?? { recipients: parts.recipients.length, attachments: parts.attachments.length };
+    const counts = [...u32(parts.recipients.length), ...u32(parts.attachments.length), ...u32(said.recipients), ...u32(said.attachments)];
+    return [
+        ...msgProperties(parts.properties, [...Array(8).fill(0), ...counts, ...(top ? Array(8).fill(0) : [])]),
+        ...parts.recipients.map((r, i) => ({ name: `__recip_version1.0_#${n(i)}`, items: msgProperties(r, Array(8).fill(0)) })),
+        ...parts.attachments.map((a, i) => {
+            const inner = parts.embedded?.find((e) => e.attachment === i);
+            return {
+                name: `__attach_version1.0_#${n(i)}`,
+                items: [...msgProperties(a, Array(8).fill(0)), ...(inner ? [{ name: '__substg1.0_3701000D', items: messageItems(inner.message, false) }] : [])],
+            };
+        }),
+    ];
 }
 
 /** A file for zipArchive: its name, its data, and how it's packed. */
@@ -3622,6 +3958,21 @@ export function samples(): Sample[] {
             data: word6Document(),
         },
         { name: 'word97.doc', format: 'cfb', about: 'Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16', data: word97Document() },
+        {
+            name: 'macros.doc',
+            format: 'cfb',
+            about: 'Word 97 document with a VBA macro project: its dir stream and two modules’ source compressed, one only the attributes Office writes, one with code',
+            data: macroDocument(),
+            warnings: [
+                'It has macros: “Module1” holds code, which the program that opens it may run, if it’s allowed to. The source is shown under Preview, and under Contents as .bas and .cls files.',
+            ],
+        },
+        {
+            name: 'message.msg',
+            format: 'cfb',
+            about: 'Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu',
+            data: outlookMessage(),
+        },
         { name: 'cabinet.cab', format: 'cab', about: 'Microsoft cabinet: a folder stored, a folder in MSZIP whose second block reaches back into the first, checksums', data: cabinet() },
         {
             name: 'cabinet-signed.cab',

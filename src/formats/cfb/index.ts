@@ -1,8 +1,10 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
+import { readMsg, type MsgAttachment, type MsgFile, type MsgMessage, type MsgProperty } from './msg';
 import { readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
+import { readVbaProject, type VbaProject } from './vba';
 import { readWordText, type WordText } from './word';
 
 /**
@@ -390,6 +392,8 @@ const parser: FormatParser = {
             const properties = e.name === '\x05SummaryInformation' || e.name === '\x05DocumentSummaryInformation';
             list.push({ name: label, label, offset: s.offset, size: s.data.length, data: s.data, ...(properties ? { format: 'ole-properties' } : {}) });
         }
+        /** What the streams hold, made readable (macros' source, a message's attachments and body): listed first. */
+        const readable: Entry[] = [];
 
         const summary: [string, string][] = [];
         const info: Record<string, string> = {};
@@ -430,11 +434,85 @@ const parser: FormatParser = {
         }
         if (ext === 'wri' && wordStream) summary.push(['Named', '.wri, as Windows Write’s documents are, but it’s a Word document']);
 
-        const macros = entries.filter((e) => e.type === 1 && /^(Macros|_VBA_PROJECT_CUR|_VBA_PROJECT|VBA)$/.test(e.name));
+        // VBA projects: a VBA storage with a dir stream in it.
+        const projects: VbaProject[] = [];
+        for (const e of entries) {
+            if (e.type !== 1 || !e.reached || e.name !== 'VBA' || !byPath.has(`${e.path}/dir`)) continue;
+            const project = readVbaProject(e.path, (p) => byPath.get(p) ?? null);
+            projects.push(project);
+            warnings.push(...project.problems);
+            const dirEntry = list.find((l) => l.label === `${e.path}/dir`);
+            if (dirEntry) dirEntry.format = 'vba-dir';
+            for (const source of project.sources) {
+                if (!source.bytes) continue;
+                const label = `${source.path}.${source.module.kind === 'procedural' ? 'bas' : 'cls'}`;
+                const from = list.find((l) => l.label === source.path);
+                readable.push({ name: label, label, offset: from?.offset ?? 0, size: source.bytes.length, data: source.bytes, format: 'text' });
+            }
+            if (project.hidden.length)
+                warnings.push(
+                    `The macro project in “${e.path}” has modules the VBA editor doesn’t list, because its PROJECT stream leaves them out: ${project.hidden.map((n) => `“${n}”`).join(', ')}. Office still runs them: it’s a way to hide macros from someone looking in the editor.`
+                );
+        }
+        const withCode = projects.flatMap((p) => p.sources.filter((s) => s.code));
+        const modules = projects.reduce((n, p) => n + p.dir.modules.length, 0);
+        if (projects.length) {
+            const names = withCode.map((s) => s.module.name);
+            summary.push([
+                'Macros',
+                withCode.length
+                    ? `${names.join(', ')} hold${names.length === 1 ? 's' : ''} code${modules > names.length ? `; ${(modules - names.length).toLocaleString('en-US')} other module${modules - names.length === 1 ? ' holds' : 's hold'} none` : ''}`
+                    : `none: ${modules.toLocaleString('en-US')} module${modules === 1 ? '' : 's'}, holding only what Office writes in every module (their compiled code isn’t read here)`,
+            ]);
+        }
+        if (withCode.length)
+            warnings.push(
+                `It has macros: ${withCode.map((s) => `“${s.module.name}”`).join(', ')} hold${withCode.length === 1 ? 's' : ''} code, which the program that opens it may run, if it’s allowed to. The source is shown under Preview, and under Contents as .bas and .cls files.`
+            );
+        // Other macros (Word 6.0's and 95's WordBasic, and VBA projects that can't be read): only that they're there.
+        const macros = entries.filter(
+            (e) => e.type === 1 && /^(Macros|_VBA_PROJECT_CUR|_VBA_PROJECT|VBA)$/.test(e.name) && !projects.some((p) => p.path === e.path || p.path.startsWith(`${e.path}/`))
+        );
         if (macros.length) warnings.push(`It holds macros (in ${macros.map((e) => `“${e.path}”`).join(', ')}): the program that opens it may run them, if it’s allowed to.`);
         const objects = entries.filter((e) => e.type === 1 && e.name === 'ObjectPool');
         const embedded = objects.reduce((n, o) => n + entries.filter((e) => e.type === 1 && e.reached && e.path.startsWith(`${o.path}/`) && !e.path.slice(o.path.length + 1).includes('/')).length, 0);
         if (embedded) summary.push(['Embedded objects', embedded.toLocaleString('en-US')]);
+
+        // An Outlook message: a property list at the root, and the properties' streams.
+        let msg: MsgFile | null = null;
+        if (byPath.has('__properties_version1.0') && [...byPath.keys()].some((p) => p.startsWith('__substg1.0_'))) {
+            msg = readMsg((p) => byPath.get(p) ?? null, [...byPath.keys()]);
+            warnings.push(...msg.problems);
+            const m = msg.message;
+            const text = (id: number, props = m.properties) => props.find((p) => p.id === id && p.text !== undefined)?.text?.trim() || '';
+            const value = (id: number) => m.properties.find((p) => p.id === id)?.value ?? '';
+            const from = [text(0x0c1a), text(0x5d01) || text(0x0c1f)].filter(Boolean);
+            const sender = from.length === 2 && from[0] !== from[1] ? `${from[0]} <${from[1]}>` : from[0];
+            for (const [key, v] of [
+                ['Subject', text(0x0037)],
+                ['From', sender],
+                ['To', text(0x0e04)],
+                ['Cc', text(0x0e03)],
+                ['Sent', value(0x0039)],
+                ['Delivered', value(0x0e06)],
+            ] as [string, string][])
+                if (v) summary.push([key, v]);
+            const all = attachmentsIn(m);
+            if (all.length) summary.push(['Attachments', all.map((a) => `${a.fileName}${a.data ? ` (${bytesLabel(a.data.length)})` : ''}`).join(', ')]);
+            for (const a of all) {
+                if (!a.data) continue;
+                const label = `${a.label}: ${a.fileName}`;
+                const at = list.find((l) => l.label === a.stream);
+                readable.push({ name: a.fileName, label, offset: at?.offset ?? 0, size: a.data.length, data: a.data });
+            }
+            const bodies = [m, ...all.flatMap((a) => (a.message ? [a.message] : []))];
+            for (const [i, b] of bodies.entries()) {
+                if (!b.rtf) continue;
+                const label = i ? `${all.find((a) => a.message === b)!.label}: body.rtf` : 'body.rtf';
+                const at = list.find((l) => l.label === `${b.path ? `${b.path}/` : ''}__substg1.0_10090102`);
+                readable.push({ name: 'body.rtf', label, offset: at?.offset ?? 0, size: b.rtf.length, data: b.rtf, format: 'text' });
+            }
+        }
 
         const counted = [...streams.keys()];
         summary.push(['Streams', `${counted.length.toLocaleString('en-US')}, ${bytesLabel(counted.reduce((n, e) => n + streams.get(e)!.data.length, 0))}`]);
@@ -450,9 +528,11 @@ const parser: FormatParser = {
                     ? 'Excel workbook'
                     : byPath.has('PowerPoint Document')
                       ? 'PowerPoint presentation'
-                      : [...byPath.keys()].some((p) => p.startsWith('__substg1.0_'))
-                        ? 'Outlook message'
-                        : 'Compound file (OLE)'));
+                      : msg
+                        ? messageTitle(msg.message.properties.find((p) => p.id === 0x001a)?.text ?? '')
+                        : projects.some((p) => p.path === 'VBA')
+                          ? 'Macro project (VBA)'
+                          : 'Compound file (OLE)'));
 
         const table: Preview = {
             kind: 'table',
@@ -463,18 +543,121 @@ const parser: FormatParser = {
             groups: ['Streams'],
             rows: list.map((e) => ({ group: 'Streams', cells: { name: e.label, size: e.size.toLocaleString('en-US') } })),
         };
-        const preview: Preview =
-            word && word.text !== null
-                ? {
-                      kind: 'stack',
-                      items: [
-                          { title: 'Text', preview: { kind: 'text', text: word.text } },
-                          { title: 'Streams', preview: table },
-                      ],
-                  }
-                : table;
-        return { title, summary, fields, preview, entries: list, end, warnings };
+        const items: { title: string; preview: Preview }[] = [];
+        if (word && word.text !== null) items.push({ title: 'Text', preview: { kind: 'text', text: word.text } });
+        if (msg) items.push(...messagePreviews(msg.message));
+        for (const s of withCode) items.push({ title: `Macros: ${s.module.name}`, preview: { kind: 'text', text: s.text.replace(/\r\n?/g, '\n') } });
+        items.push({ title: 'Streams', preview: table });
+        const preview: Preview = items.length > 1 ? { kind: 'stack', items } : table;
+        return { title, summary, fields, preview, entries: [...readable, ...list], end, warnings };
     },
+};
+
+/** A message's attachments, and those of the messages attached to it. */
+function attachmentsIn(m: MsgMessage): MsgAttachment[] {
+    return m.attachments.flatMap((a) => [a, ...(a.message ? attachmentsIn(a.message) : [])]);
+}
+
+/** What kind of Outlook item a message class (IPM.Note, IPM.Appointment) is. */
+function messageTitle(kind: string): string {
+    const known: [string, string][] = [
+        ['IPM.Note', 'Outlook email'],
+        ['IPM.Schedule.Meeting', 'Outlook meeting request'],
+        ['IPM.Appointment', 'Outlook appointment'],
+        ['IPM.Contact', 'Outlook contact'],
+        ['IPM.Task', 'Outlook task'],
+        ['IPM.StickyNote', 'Outlook note'],
+        ['IPM.Activity', 'Outlook journal entry'],
+        ['IPM.Post', 'Outlook post'],
+    ];
+    const found = known.find(([k]) => kind.toLowerCase() === k.toLowerCase() || kind.toLowerCase().startsWith(`${k.toLowerCase()}.`));
+    return found ? found[1] : kind ? `Outlook message (${kind})` : 'Outlook message';
+}
+
+/** A message as it reads (who it's from and to, when, the subject, the body), its mail headers, and all its properties. */
+function messagePreviews(m: MsgMessage): { title: string; preview: Preview }[] {
+    const text = (id: number, props: MsgProperty[] = m.properties) => props.find((p) => p.id === id && p.text !== undefined)?.text?.trim() || '';
+    const value = (id: number) => m.properties.find((p) => p.id === id)?.value ?? '';
+    const lines: string[] = [];
+    const sender = [text(0x0c1a), text(0x5d01) || text(0x0c1f)].filter(Boolean);
+    const said: [string, string][] = [
+        ['From', sender.length === 2 && sender[0] !== sender[1] ? `${sender[0]} <${sender[1]}>` : (sender[0] ?? '')],
+        ['To', text(0x0e04)],
+        ['Cc', text(0x0e03)],
+        ['Bcc', text(0x0e02)],
+        ['Sent', value(0x0039)],
+        ['Subject', text(0x0037)],
+        ['Attachments', m.attachments.map((a) => a.fileName).join(', ')],
+    ];
+    for (const [k, v] of said) if (v) lines.push(`${k}: ${v}`);
+    const body = text(0x1000);
+    const html = text(0x1013);
+    const items: { title: string; preview: Preview }[] = [
+        {
+            title: 'Message',
+            preview: {
+                kind: 'text',
+                text: `${lines.join('\n')}\n\n${body || (html ? '(Only an HTML body: it’s under Properties.)' : m.rtf ? '(Only an RTF body: it’s under Contents, as body.rtf.)' : '(No body.)')}`,
+            },
+        },
+    ];
+    const headers = text(0x007d);
+    if (headers) items.push({ title: 'Mail headers', preview: { kind: 'text', text: headers } });
+    if (html && !body) items.push({ title: 'Body (HTML)', preview: { kind: 'text', text: html } });
+    const rows: { group: string; cells: Record<string, string> }[] = [];
+    const add = (group: string, props: MsgProperty[]) => {
+        for (const p of props)
+            rows.push({ group, cells: { property: p.name, id: `0x${p.id.toString(16).padStart(4, '0').toUpperCase()}`, type: TYPE_NAMES[p.type] ?? `0x${p.type.toString(16)}`, value: p.value } });
+    };
+    const groups: string[] = [];
+    const walk = (msg: MsgMessage, prefix: string) => {
+        groups.push(prefix || 'Message');
+        add(prefix || 'Message', msg.properties);
+        msg.recipients.forEach((r, i) => {
+            const g = `${prefix ? `${prefix} › ` : ''}Recipient ${i + 1}`;
+            groups.push(g);
+            add(g, r);
+        });
+        for (const a of msg.attachments) {
+            groups.push(a.label);
+            add(a.label, a.properties);
+            if (a.message) walk(a.message, `${a.label} › Message`);
+        }
+    };
+    walk(m, '');
+    items.push({
+        title: 'Properties',
+        preview: {
+            kind: 'table',
+            columns: [
+                { key: 'property', label: 'Property' },
+                { key: 'id', label: 'ID' },
+                { key: 'type', label: 'Type' },
+                { key: 'value', label: 'Value' },
+            ],
+            groups,
+            rows,
+        },
+    });
+    return items;
+}
+
+const TYPE_NAMES: Record<number, string> = {
+    0x0002: 'number',
+    0x0003: 'number',
+    0x0014: 'number',
+    0x0004: 'number',
+    0x0005: 'number',
+    0x0006: 'currency',
+    0x0007: 'date',
+    0x0040: 'date',
+    0x000a: 'error',
+    0x000b: 'yes or no',
+    0x000d: 'object',
+    0x001e: 'text',
+    0x001f: 'text',
+    0x0048: 'GUID',
+    0x0102: 'bytes',
 };
 
 function sectorName(s: number): string {

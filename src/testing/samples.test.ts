@@ -9,11 +9,11 @@ import { samples } from './samples';
 const DIR = join(REPO, 'samples/generated');
 
 describe('generated samples', () => {
-    it.each(samples().map((s) => [s.name, s] as const))('%s reads as its format, with nothing to warn about', async (_, sample) => {
+    it.each(samples().map((s) => [s.name, s] as const))('%s reads as its format, with nothing to warn about but what it’s made to', async (_, sample) => {
         expect(detect(sample.data, sample.name).id).toBe(sample.format);
         const r = await inspect(sample.data, { name: sample.name, names: [] });
         expect(r.format.id).toBe(sample.format);
-        expect(r.parsed.warnings).toEqual([]);
+        expect(r.parsed.warnings).toEqual(sample.warnings ?? []);
         expect(r.checks.filter((c) => c.level !== 'info')).toEqual([]);
     });
 

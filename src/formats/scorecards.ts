@@ -286,9 +286,10 @@ export const SCORECARDS: Record<string, Scorecard> = {
     cfb: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text',
-        missing: 'Word’s formatting, Excel’s and PowerPoint’s contents, and what TS’s and RA2’s saved games hold, are left as streams',
-        against: '7-Zip (every stream), catdoc and LibreOffice (Word’s text), and RA2’s documents and TS’s and RA2’s saved games',
+        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text; VBA macros’ source; Outlook messages’ properties, attachments and RTF bodies',
+        missing: 'Word’s formatting, Excel’s and PowerPoint’s contents, VBA’s compiled code, and what TS’s and RA2’s saved games hold, are left as streams',
+        against:
+            '7-Zip (every stream), catdoc and LibreOffice (Word’s text), oledump and plugin_msg (macros, messages), compressed_rtf (RTF bodies), and RA2’s documents and TS’s and RA2’s saved games',
     },
     'ole-properties': {
         depth: 'solid',
@@ -296,6 +297,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         reads: 'both property sets, their dictionaries, the common types',
         missing: 'vectors and variants are named, not read',
         against: 'RA2’s documents and saved games',
+    },
+    'vba-dir': {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every record of the project, its references and its modules; the chunks it’s compressed in',
+        missing: 'nothing',
+        against: 'oledump on two Excel workbooks’ projects, and the specification’s compression examples',
     },
     rtpatch: {
         depth: 'partial',
