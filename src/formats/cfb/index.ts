@@ -1,7 +1,7 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
-import { readMsg, type MsgAttachment, type MsgFile, type MsgMessage, type MsgProperty } from './msg';
+import { readMsg, type MsgAttachment, type MsgFile, type MsgMessage, type MsgProperty, type StreamLayout } from './msg';
 import { readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
 import { readVbaProject, type VbaProject } from './vba';
@@ -282,6 +282,8 @@ const parser: FormatParser = {
 
         // Each stream's bytes.
         const streams = new Map<DirEntry, { data: Uint8Array; offset: number }>();
+        /** Where each stream's bytes are in the file, in order: for placing what's in it. */
+        const pieces = new Map<DirEntry, Piece[]>();
         for (const e of entries) {
             if (e.type !== 2) continue;
             const label = `“${e.path}”`;
@@ -302,6 +304,16 @@ const parser: FormatParser = {
             const first = chain[0];
             const offset = first === undefined ? 0 : small ? miniOffset(first * MINI) : at(first);
             streams.set(e, { data: out, offset });
+            const list: Piece[] = [];
+            chain.forEach((s, i) => {
+                const length = Math.min(unit, out.length - i * unit);
+                if (length <= 0) return;
+                const fileAt = small ? miniOffset(s * MINI) : at(s);
+                const last = list[list.length - 1];
+                if (last && last.fileAt + last.length === fileAt && last.streamAt + last.length === i * unit) last.length += length;
+                else list.push({ streamAt: i * unit, fileAt, length });
+            });
+            pieces.set(e, list);
         }
         /** Where a place in the mini stream is in the file. */
         function miniOffset(p: number) {
@@ -331,58 +343,6 @@ const parser: FormatParser = {
             warnings.push(
                 `${stray.toLocaleString('en-US')} sector${stray === 1 ? ' is' : 's are'} marked in use in the FAT, but ${stray === 1 ? 'isn’t' : 'aren’t'} part of anything its directory lists.`
             );
-
-        const headerFields: Field[] = [
-            field('Signature', 0, 8, 'D0 CF 11 E0 A1 B1 1A E1'),
-            field('Class ID', 8, 16, clsid === NO_CLASS ? 'none' : clsid, 'Always zeros.'),
-            field('Minor version', 24, 2, `0x${hex(minor, 4)}`, minor === 0x3e ? undefined : 'Usually 0x003E.'),
-            field('Version', 26, 2, major, major === 3 ? '512-byte sectors.' : '4,096-byte sectors.'),
-            field('Byte order', 28, 2, '0xFFFE', 'Always 0xFFFE: the numbers are little-endian.'),
-            field('Sector size', 30, 2, `${ss.toLocaleString('en-US')} bytes`, `As a power of 2: ${shift}.`),
-            field('Mini sector size', 32, 2, `${2 ** Math.min(miniShift, 31)} bytes`, `As a power of 2: ${miniShift}.`),
-            field('Reserved', 34, 6, bytesLabel(6)),
-            field('Directory sectors', 40, 4, dirSectors, major === 3 ? 'Always 0 for version 3.' : undefined),
-            field('FAT sectors', 44, 4, fatCount),
-            field('Directory starts', 48, 4, sectorName(dirStart)),
-            field('Transaction number', 52, 4, b.u32(52), 'For saving with transactions; usually 0.'),
-            field('Mini stream cutoff', 56, 4, bytesLabel(cutoffSaid), 'Streams smaller than this are kept in mini sectors.'),
-            field('Mini FAT starts', 60, 4, sectorName(miniFatStart)),
-            field('Mini FAT sectors', 64, 4, miniFatCount),
-            field('DIFAT starts', 68, 4, sectorName(difatStart)),
-            field('DIFAT sectors', 72, 4, difatCount),
-            field('FAT sectors (first 109)', 76, 436, fatSectors.slice(0, 109).join(', ') || 'none'),
-        ];
-        const fields: Field[] = [{ name: 'Header', offset: 0, length: Math.min(ss, data.length), value: `version ${major}`, children: headerFields }];
-        const detailed = entries.length <= MOST_DETAILED;
-        for (const [i, r] of runs.entries()) {
-            if (i === MOST_FIELDS - 1) {
-                const rest = runs.slice(i);
-                const from = at(rest[0].from);
-                fields.push(
-                    field(
-                        'The rest',
-                        from,
-                        end - from,
-                        `sectors ${rest[0].from.toLocaleString('en-US')} to ${lastUsed.toLocaleString('en-US')}`,
-                        `In ${rest.length.toLocaleString('en-US')} stretches, too many to list.`
-                    )
-                );
-                break;
-            }
-            const from = at(r.from);
-            const to = Math.min(end, at(r.to + 1));
-            const f: Field = {
-                name: r.label,
-                offset: from,
-                length: to - from,
-                value: r.from === r.to ? `sector ${r.from.toLocaleString('en-US')}` : `sectors ${r.from.toLocaleString('en-US')} to ${r.to.toLocaleString('en-US')}`,
-            };
-            if (r.label === 'The directory' && detailed) f.children = entries.filter((e) => e.at >= from && e.at < to).map((e) => dirField(data, e));
-            if (r.label === 'Free') f.note = 'Not in use: the FAT marks them free.';
-            if (r.label === 'Not used') f.note = 'The FAT marks them in use, but nothing the directory lists is in them.';
-            if (r.label === 'The mini stream') f.note = 'Where the streams under 4,096 bytes are, in 64-byte mini sectors.';
-            fields.push(f);
-        }
 
         // What the file holds.
         const byPath = new Map([...streams].map(([e, s]) => [e.path, s.data]));
@@ -512,6 +472,195 @@ const parser: FormatParser = {
                 const at = list.find((l) => l.label === `${b.path ? `${b.path}/` : ''}__substg1.0_10090102`);
                 readable.push({ name: 'body.rtf', label, offset: at?.offset ?? 0, size: b.rtf.length, data: b.rtf, format: 'rtf' });
             }
+        }
+
+        const listedFat = fatSectors.slice(0, 109);
+        const headerFields: Field[] = [
+            field(
+                'Signature',
+                0,
+                8,
+                'D0 CF 11 E0 A1 B1 1A E1',
+                'Eight bytes every compound file starts with. (Read as hex, they spell DOCFILE, roughly: D0CF11E0.)',
+                'Header Signature',
+                'D0 CF 11 E0 A1 B1 1A E1'
+            ),
+            field(
+                'Class ID',
+                8,
+                16,
+                clsid === NO_CLASS ? 'None (zeros)' : clsid,
+                'Reserved: always zeros. (The class that says what a file is goes in the root’s directory entry.)',
+                'Header CLSID',
+                clsid
+            ),
+            field('Minor version', 24, 2, minor, 'The format’s minor version. Windows writes 0x003E (62) for both versions; readers don’t check it.', 'Minor Version', `0x${hex(minor, 4)}`),
+            field('Version', 26, 2, major, 'The format’s version: 3 has 512-byte sectors, and 4 has 4,096-byte ones (for files over 2 GB).', 'Major Version', `0x${hex(major, 4)}`),
+            field('Byte order', 28, 2, 'Little-endian', 'Always FE FF: the numbers in the file are little-endian.', 'Byte Order', '0xFFFE'),
+            field('Sector size', 30, 2, bytesLabel(ss), 'How big a sector is, as a power of 2: 9 means 512 bytes (version 3), 12 means 4,096 (version 4).', 'Sector Shift', shift),
+            field('Mini sector size', 32, 2, bytesLabel(2 ** Math.min(miniShift, 31)), 'How big a mini sector is, as a power of 2: always 6, for 64 bytes.', 'Mini Sector Shift', miniShift),
+            field('Reserved', 34, 6, bytesLabel(6), 'Always zeros.', 'Reserved'),
+            field('Directory sectors', 40, 4, dirSectors, 'How many sectors the directory takes. Version 3 doesn’t say: it’s always 0 there.', 'Number of Directory Sectors', dirSectors),
+            field('FAT sectors', 44, 4, fatCount, 'How many sectors the FAT (the table of which sector follows which) takes.', 'Number of FAT Sectors', fatCount),
+            field('Directory starts', 48, 4, sectorName(dirStart), 'The directory’s first sector; the FAT gives the rest of its chain.', 'First Directory Sector Location', dirStart),
+            field('Transaction number', 52, 4, b.u32(52), 'For saving with transactions, which hardly anything does: usually 0.', 'Transaction Signature Number', b.u32(52)),
+            field(
+                'Mini stream cutoff',
+                56,
+                4,
+                bytesLabel(cutoffSaid),
+                'Streams smaller than this are kept in 64-byte mini sectors, inside the mini stream, so a small stream doesn’t take a whole sector. Always 4,096.',
+                'Mini Stream Cutoff Size',
+                cutoffSaid
+            ),
+            field('Mini FAT starts', 60, 4, sectorName(miniFatStart), 'The first sector of the mini FAT, which says which mini sector follows which.', 'First Mini FAT Sector Location', miniFatStart),
+            field('Mini FAT sectors', 64, 4, miniFatCount, 'How many sectors the mini FAT takes.', 'Number of Mini FAT Sectors', miniFatCount),
+            field(
+                'DIFAT starts',
+                68,
+                4,
+                sectorName(difatStart),
+                'The first sector of the DIFAT, which lists the FAT’s own sectors past the 109 this header has room for.',
+                'First DIFAT Sector Location',
+                difatStart
+            ),
+            field('DIFAT sectors', 72, 4, difatCount, 'How many sectors the DIFAT takes: 0 unless the FAT has more than 109 sectors (a file over about 7 MB).', 'Number of DIFAT Sectors', difatCount),
+            {
+                ...field(
+                    'FAT’s sectors',
+                    76,
+                    436,
+                    listedFat.length ? listedFat.map((v) => v.toLocaleString('en-US')).join(', ') : 'None',
+                    'Where the FAT’s first 109 sectors are, by sector number; unused places hold 0xFFFFFFFF.',
+                    'DIFAT'
+                ),
+                children: (() => {
+                    const out: Field[] = [];
+                    let i = 0;
+                    for (; i < 109 && b.u32(76 + i * 4) !== FREE; i++)
+                        out.push(field(`FAT sector ${i + 1}`, 76 + i * 4, 4, sectorName(b.u32(76 + i * 4)), undefined, `DIFAT[${i}]`, b.u32(76 + i * 4)));
+                    if (i < 109) out.push(field('Unused', 76 + i * 4, (109 - i) * 4, `${109 - i} places`, 'Places for more FAT sectors, holding 0xFFFFFFFF (free).'));
+                    return out;
+                })(),
+            },
+            ...(ss > 512 && data.length > 512
+                ? [
+                      field(
+                          'Rest of the header',
+                          512,
+                          Math.min(ss, data.length) - 512,
+                          bytesLabel(Math.min(ss, data.length) - 512),
+                          'Version 4’s header fills a whole 4,096-byte sector; past the first 512 bytes, it’s zeros.'
+                      ),
+                  ]
+                : []),
+        ];
+        const fields: Field[] = [
+            {
+                name: 'Header',
+                offset: 0,
+                length: Math.min(ss, data.length),
+                value: `version ${major}`,
+                note: 'Says how the file is laid out: its sector size, and where the directory and the tables of sectors start.',
+                children: headerFields,
+            },
+        ];
+        const detailed = entries.length <= MOST_DETAILED;
+        const layouts = msg?.layouts ?? new Map<string, StreamLayout>();
+        const entryByLabel = new Map([...streams.keys()].map((e) => [`“${e.path}”`, e]));
+        /** A stream's piece as a field: what the stream is, and the parts of it in this piece. */
+        const streamPiece = (e: DirEntry, from: number, to: number, where: string): Field => {
+            const layout = layouts.get(e.path);
+            const mine = (pieces.get(e) ?? []).flatMap((p) => {
+                const a = Math.max(from, p.fileAt);
+                const z = Math.min(to, p.fileAt + p.length);
+                return a < z ? [{ streamAt: p.streamAt + a - p.fileAt, fileAt: a, length: z - a }] : [];
+            });
+            const whole = mine.length === (pieces.get(e)?.length ?? 0) && mine.every((m, i) => m.length === pieces.get(e)![i].length);
+            const children = layout ? place(layout.fields, mine) : [];
+            // The rest of the stream's last sector, past its end.
+            const used = mine.reduce((sum, m) => sum + m.length, 0);
+            const tail = mine.length ? mine[mine.length - 1].fileAt + mine[mine.length - 1].length : from;
+            if (layout && used < to - from && tail < to)
+                children.push(
+                    field(
+                        'Slack',
+                        tail,
+                        to - tail,
+                        bytesLabel(to - tail),
+                        'The rest of the stream’s last sector, after its end: not part of anything, and often zeros, though old data can be left here.'
+                    )
+                );
+            return {
+                name: `${layout?.name ?? `Stream “${e.path}”`}${whole ? '' : ' (part)'}`,
+                offset: from,
+                length: to - from,
+                value: layout?.value ?? where,
+                note: layout ? `${layout.note ? `${layout.note} ` : ''}It’s in ${where}.` : `It’s in ${where}.`,
+                term: shown(e.name),
+                children: children.length ? children : undefined,
+            };
+        };
+        // The mini sectors in the file, in stretches of one stream's (or free) next to each other.
+        const miniRuns: { owner: number; from: number; to: number; first: number; last: number }[] = [];
+        for (let m = 0; m < miniOwner.length; m++) {
+            const fileAt = miniOffset(m * MINI);
+            const last = miniRuns[miniRuns.length - 1];
+            if (last && last.owner === miniOwner[m] && last.to === fileAt) {
+                last.to += MINI;
+                last.last = m;
+            } else miniRuns.push({ owner: miniOwner[m], from: fileAt, to: fileAt + MINI, first: m, last: m });
+        }
+        const miniWords = (r: { first: number; last: number }) =>
+            r.first === r.last ? `mini sector ${r.first.toLocaleString('en-US')}` : `mini sectors ${r.first.toLocaleString('en-US')} to ${r.last.toLocaleString('en-US')}`;
+        for (const [i, r] of runs.entries()) {
+            if (i === MOST_FIELDS - 1) {
+                const rest = runs.slice(i);
+                const from = at(rest[0].from);
+                fields.push(
+                    field(
+                        'The rest',
+                        from,
+                        end - from,
+                        `sectors ${rest[0].from.toLocaleString('en-US')} to ${lastUsed.toLocaleString('en-US')}`,
+                        `In ${rest.length.toLocaleString('en-US')} stretches, too many to list.`
+                    )
+                );
+                break;
+            }
+            const from = at(r.from);
+            const to = Math.min(end, at(r.to + 1));
+            const sectors = r.from === r.to ? `sector ${r.from.toLocaleString('en-US')}` : `sectors ${r.from.toLocaleString('en-US')} to ${r.to.toLocaleString('en-US')}`;
+            const f: Field = { name: r.label, offset: from, length: to - from, value: sectors };
+            const stream = r.label.startsWith('Stream “') ? entryByLabel.get(r.label.slice(7)) : undefined;
+            if (stream) Object.assign(f, streamPiece(stream, from, to, sectors));
+            if (r.label === 'The directory') {
+                f.note = 'The list of every storage and stream, 128 bytes each: its name, type, where its siblings and children are in the list, and where its data starts and how big it is.';
+                if (detailed) f.children = entries.filter((e) => e.at >= from && e.at < to).map((e) => dirField(data, e));
+            }
+            if (r.label === 'FAT')
+                f.note =
+                    'The file allocation table: for each sector, the number of the one that follows it in its chain, or a mark (0xFFFFFFFE ends a chain, 0xFFFFFFFF is free, 0xFFFFFFFD is the FAT’s own).';
+            if (r.label === 'DIFAT') f.note = 'More of the list of the FAT’s sectors, past the 109 the header holds; the last 4 bytes of each say where the next DIFAT sector is.';
+            if (r.label === 'The mini FAT') f.note = 'The mini FAT: for each 64-byte mini sector, the number of the one that follows it, or a mark, as the FAT does for sectors.';
+            if (r.label === 'Free') f.note = 'Not in use: the FAT marks them free.';
+            if (r.label === 'Not used') f.note = 'The FAT marks them in use, but nothing the directory lists is in them.';
+            if (r.label === 'The mini stream') {
+                f.note = 'Where the streams under 4,096 bytes are, in 64-byte mini sectors: the root’s own data. The mini FAT chains them.';
+                const inside = miniRuns.filter((m) => m.from < to && m.to > from).slice(0, MOST_FIELDS);
+                f.children = inside.map((m) => {
+                    const a = Math.max(from, m.from);
+                    const z = Math.min(to, m.to);
+                    const e = m.owner >= 0 ? entryByLabel.get(owners[m.owner]) : undefined;
+                    return e
+                        ? streamPiece(e, a, z, miniWords(m))
+                        : field('Free', a, z - a, miniWords(m), 'Mini sectors not in use: the mini FAT marks them free, or nothing in the directory has them.');
+                });
+                const last = f.children.reduce((v, c) => Math.max(v, c.offset + c.length), from);
+                if (inside.length < MOST_FIELDS && last < to)
+                    f.children.push(field('Past the mini stream', last, to - last, bytesLabel(to - last), 'The rest of the mini stream’s last sector, past the size the root gives it: not in use.'));
+            }
+            fields.push(f);
         }
 
         const counted = [...streams.keys()];
@@ -661,37 +810,149 @@ const TYPE_NAMES: Record<number, string> = {
 };
 
 function sectorName(s: number): string {
-    if (s === END) return 'none (end of chain)';
-    if (s === FREE) return 'none';
-    return s > LAST_SECTOR ? `0x${hex(s)}` : `sector ${s.toLocaleString('en-US')}`;
+    if (s === END) return 'None (end of chain)';
+    if (s === FREE) return 'None';
+    return s > LAST_SECTOR ? `0x${hex(s)}` : `Sector ${s.toLocaleString('en-US')}`;
+}
+
+/** Part of a stream: where it is in the stream, and where in the file. */
+interface Piece {
+    streamAt: number;
+    fileAt: number;
+    length: number;
+}
+
+/**
+ * Fields at a stream's offsets, placed where those bytes are in the file: a field that's in two of the stream's pieces is
+ * split in two, each named "(part)". Only what's in `list` is placed.
+ */
+function place(fields: Field[], list: Piece[]): Field[] {
+    const out: Field[] = [];
+    for (const f of fields) {
+        for (const p of list) {
+            const a = Math.max(f.offset, p.streamAt);
+            const z = Math.min(f.offset + f.length, p.streamAt + p.length);
+            if (a >= z) continue;
+            const whole = a === f.offset && z === f.offset + f.length;
+            const fileAt = p.fileAt + a - p.streamAt;
+            const children = f.children ? place(f.children, [{ streamAt: a, fileAt, length: z - a }]) : [];
+            out.push({ ...f, name: whole ? f.name : `${f.name} (part)`, offset: fileAt, length: z - a, children: children.length ? children : undefined });
+        }
+    }
+    return out;
 }
 
 /** A directory entry's parts. */
 function dirField(data: Uint8Array, e: DirEntry): Field {
     const b = new Bytes(data);
     const o = e.at;
-    const link = (v: number) => (v === NO_STREAM ? 'none' : `entry ${v.toLocaleString('en-US')}`);
-    const time = (p: number) => fileTime(b.u32(p), b.u32(p + 4)) ?? (b.u32(p) || b.u32(p + 4) ? 'not a date' : 'none');
+    const link = (v: number) => (v === NO_STREAM ? 'None' : `Entry ${v.toLocaleString('en-US')}`);
+    const time = (p: number) => fileTime(b.u32(p), b.u32(p + 4)) ?? (b.u32(p) || b.u32(p + 4) ? 'Not a date' : 'None');
+    const raw = (v: number) => `0x${hex(v)}`;
+    const nameLength = b.u16(o + 64);
+    const small = e.type === 2 && e.size < 4096 && e.size;
     return {
         name: e.type ? `Entry ${e.index}: ${shown(e.name) || '(no name)'}` : `Entry ${e.index}: unused`,
         offset: o,
         length: 128,
         value: TYPES[e.type] ?? `type ${e.type}`,
+        note: e.type ? undefined : 'An unused entry: the directory’s sectors hold four entries each (32 in version 4), and the spare ones are left empty.',
+        term: e.type ? `Directory Entry ${e.index}` : undefined,
         children: e.type
             ? [
-                  field('Name', o, 64, shown(e.name), 'UTF-16, ending in a zero.'),
-                  field('Name length', o + 64, 2, bytesLabel(b.u16(o + 64)), 'With the zero at its end.'),
-                  field('Type', o + 66, 1, TYPES[e.type] ?? String(e.type)),
-                  field('Color', o + 67, 1, data[o + 67] ? 'black' : 'red', 'For the red-black tree its siblings are in.'),
-                  field('Left sibling', o + 68, 4, link(e.left)),
-                  field('Right sibling', o + 72, 4, link(e.right)),
-                  field('First child', o + 76, 4, link(e.child)),
-                  field('Class ID', o + 80, 16, e.clsid === NO_CLASS ? 'none' : (CLASSES[e.clsid] ?? e.clsid)),
-                  field('State', o + 96, 4, `0x${hex(b.u32(o + 96))}`),
-                  field('Created', o + 100, 8, time(o + 100)),
-                  field('Changed', o + 108, 8, time(o + 108)),
-                  field('First sector', o + 116, 4, e.type === 2 && e.size < 4096 && e.size ? `mini sector ${e.start.toLocaleString('en-US')}` : sectorName(e.start)),
-                  field('Size', o + 120, 8, bytesLabel(e.size)),
+                  field(
+                      'Name',
+                      o,
+                      64,
+                      shown(e.name),
+                      'The storage’s or stream’s name, in UTF-16, ending in a zero: at most 31 characters. A leading control character (shown here as [5]) marks a name Windows uses for itself, such as \x05SummaryInformation.',
+                      'Directory Entry Name'
+                  ),
+                  field('Name length', o + 64, 2, bytesLabel(nameLength), 'How many bytes of the 64 the name takes, counting its ending zero.', 'Directory Entry Name Length', nameLength),
+                  field(
+                      'Type',
+                      o + 66,
+                      1,
+                      TYPES[e.type] ?? 'Unknown',
+                      '1 is a storage (a folder), 2 a stream (a file), 5 the root storage, the first entry; 0 is unused.',
+                      'Object Type',
+                      `0x${hex(e.type, 2)}`
+                  ),
+                  field(
+                      'Color',
+                      o + 67,
+                      1,
+                      data[o + 67] ? 'Black' : 'Red',
+                      'The entries of one storage form a red-black tree, sorted by name (shorter names first), so a name can be found quickly. 0 is red, 1 black.',
+                      'Color Flag',
+                      data[o + 67]
+                  ),
+                  field(
+                      'Left sibling',
+                      o + 68,
+                      4,
+                      link(e.left),
+                      'The entry in the same storage whose name sorts before this one, by its place in the directory; 0xFFFFFFFF for none.',
+                      'Left Sibling ID',
+                      raw(e.left)
+                  ),
+                  field(
+                      'Right sibling',
+                      o + 72,
+                      4,
+                      link(e.right),
+                      'The entry in the same storage whose name sorts after this one, by its place in the directory; 0xFFFFFFFF for none.',
+                      'Right Sibling ID',
+                      raw(e.right)
+                  ),
+                  field(
+                      'First child',
+                      o + 76,
+                      4,
+                      link(e.child),
+                      'For a storage, the root of the tree of what’s inside it, by its place in the directory; 0xFFFFFFFF for none, and always for a stream.',
+                      'Child ID',
+                      raw(e.child)
+                  ),
+                  field(
+                      'Class ID',
+                      o + 80,
+                      16,
+                      e.clsid === NO_CLASS ? 'None' : (CLASSES[e.clsid] ?? e.clsid),
+                      'For a storage, the COM class of the program its data is for; zeros when none is said. Streams have zeros.',
+                      'CLSID',
+                      e.clsid
+                  ),
+                  field('State', o + 96, 4, raw(b.u32(o + 96)), 'Bits a program can set for itself. Usually 0.', 'State Bits', raw(b.u32(o + 96))),
+                  field(
+                      'Created',
+                      o + 100,
+                      8,
+                      time(o + 100),
+                      'When the storage was made, as a FILETIME (100-nanosecond intervals since 1601, UTC); zeros when not kept, and always for streams.',
+                      'Creation Time'
+                  ),
+                  field('Changed', o + 108, 8, time(o + 108), 'When the storage was last changed, as a FILETIME; zeros when not kept, and always for streams.', 'Modified Time'),
+                  field(
+                      'First sector',
+                      o + 116,
+                      4,
+                      small ? `Mini sector ${e.start.toLocaleString('en-US')}` : sectorName(e.start),
+                      e.type === 5
+                          ? 'For the root, where the mini stream starts: the root’s own data holds the small streams.'
+                          : 'Where the stream’s data starts: a mini sector for streams under 4,096 bytes, a sector otherwise. The FAT or the mini FAT gives the rest of the chain.',
+                      'Starting Sector Location',
+                      raw(e.start)
+                  ),
+                  field(
+                      'Size',
+                      o + 120,
+                      8,
+                      bytesLabel(e.size),
+                      'How big the stream is (for the root, the mini stream). Version 3 files use only the low 4 bytes: old versions of Windows wrote anything in the high ones.',
+                      'Stream Size',
+                      e.size
+                  ),
               ]
             : undefined,
     };

@@ -1,5 +1,6 @@
-import { Bytes, bytesLabel, fileTime, guid, hex } from '../../core/bytes';
+import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { crc32 } from '../../core/crc32';
+import type { Field } from '../../core/types';
 import { decoder } from './properties';
 
 /**
@@ -24,7 +25,8 @@ import { decoder } from './properties';
  * See [MS-OXMSG], "Outlook Item (.msg) File Format"; [MS-OXPROPS], "Exchange Server Protocols Master Property List",
  * for what each property is; and [MS-OXRTFCP], "Rich Text Format (RTF) Compression Algorithm"
  * (https://learn.microsoft.com/openspecs/exchange_server_protocols). Didier Stevens's plugin_msg for oledump (public
- * domain) names the same streams, and was the check.
+ * domain) names the same streams, and was the check. The properties' and types' names as the specs give them (PidTagSubject,
+ * PtypString) are from [MS-OXPROPS] and [MS-OXCDATA].
  */
 
 /** What each property is, by ID, in words. From [MS-OXPROPS]. */
@@ -95,8 +97,8 @@ const NAMES: Record<number, string> = {
     0x1039: 'References',
     0x1042: 'In reply to',
     0x1080: 'Icon',
-    0x1081: 'Last verb',
-    0x1082: 'Last verb executed',
+    0x1081: 'Last action taken (reply, forward)',
+    0x1082: 'When the last action was taken',
     0x1090: 'Flag status',
     0x3000: 'Row ID',
     0x3001: 'Name (as shown)',
@@ -152,6 +154,145 @@ const NAMES: Record<number, string> = {
     0x7fff: 'Attachment is a contact photo',
 };
 
+/** Each property's name in [MS-OXPROPS], by ID. Where one ID has two names by type, TAGS_BY_TYPE has them. */
+const TAGS: Record<number, string> = {
+    0x0002: 'PidTagAlternateRecipientAllowed',
+    0x0017: 'PidTagImportance',
+    0x001a: 'PidTagMessageClass',
+    0x0023: 'PidTagOriginatorDeliveryReportRequested',
+    0x0026: 'PidTagPriority',
+    0x0029: 'PidTagReadReceiptRequested',
+    0x0036: 'PidTagSensitivity',
+    0x0037: 'PidTagSubject',
+    0x0039: 'PidTagClientSubmitTime',
+    0x003b: 'PidTagSentRepresentingSearchKey',
+    0x003d: 'PidTagSubjectPrefix',
+    0x003f: 'PidTagReceivedByEntryId',
+    0x0040: 'PidTagReceivedByName',
+    0x0041: 'PidTagSentRepresentingEntryId',
+    0x0042: 'PidTagSentRepresentingName',
+    0x0043: 'PidTagReceivedRepresentingEntryId',
+    0x0044: 'PidTagReceivedRepresentingName',
+    0x0051: 'PidTagReceivedBySearchKey',
+    0x0052: 'PidTagReceivedRepresentingSearchKey',
+    0x0064: 'PidTagSentRepresentingAddressType',
+    0x0065: 'PidTagSentRepresentingEmailAddress',
+    0x0070: 'PidTagConversationTopic',
+    0x0071: 'PidTagConversationIndex',
+    0x0075: 'PidTagReceivedByAddressType',
+    0x0076: 'PidTagReceivedByEmailAddress',
+    0x0077: 'PidTagReceivedRepresentingAddressType',
+    0x0078: 'PidTagReceivedRepresentingEmailAddress',
+    0x007d: 'PidTagTransportMessageHeaders',
+    0x0c15: 'PidTagRecipientType',
+    0x0c19: 'PidTagSenderEntryId',
+    0x0c1a: 'PidTagSenderName',
+    0x0c1d: 'PidTagSenderSearchKey',
+    0x0c1e: 'PidTagSenderAddressType',
+    0x0c1f: 'PidTagSenderEmailAddress',
+    0x0e01: 'PidTagDeleteAfterSubmit',
+    0x0e02: 'PidTagDisplayBcc',
+    0x0e03: 'PidTagDisplayCc',
+    0x0e04: 'PidTagDisplayTo',
+    0x0e06: 'PidTagMessageDeliveryTime',
+    0x0e07: 'PidTagMessageFlags',
+    0x0e08: 'PidTagMessageSize',
+    0x0e0a: 'PidTagSentMailEntryId',
+    0x0e1b: 'PidTagHasAttachments',
+    0x0e1d: 'PidTagNormalizedSubject',
+    0x0e1f: 'PidTagRtfInSync',
+    0x0e20: 'PidTagAttachSize',
+    0x0e21: 'PidTagAttachNumber',
+    0x0e28: 'PidTagPrimarySendAccount',
+    0x0e29: 'PidTagNextSendAcct',
+    0x0ff4: 'PidTagAccess',
+    0x0ff6: 'PidTagInstanceKey',
+    0x0ff7: 'PidTagAccessLevel',
+    0x0ff9: 'PidTagRecordKey',
+    0x0ffe: 'PidTagObjectType',
+    0x0fff: 'PidTagEntryId',
+    0x1000: 'PidTagBody',
+    0x1008: 'PidTagRtfSyncBodyTag',
+    0x1009: 'PidTagRtfCompressed',
+    0x1010: 'PidTagRtfSyncPrefixCount',
+    0x1011: 'PidTagRtfSyncTrailingCount',
+    0x1015: 'PidTagBodyContentId',
+    0x1035: 'PidTagInternetMessageId',
+    0x1039: 'PidTagInternetReferences',
+    0x1042: 'PidTagInReplyToId',
+    0x1080: 'PidTagIconIndex',
+    0x1081: 'PidTagLastVerbExecuted',
+    0x1082: 'PidTagLastVerbExecutionTime',
+    0x1090: 'PidTagFlagStatus',
+    0x3000: 'PidTagRowid',
+    0x3001: 'PidTagDisplayName',
+    0x3002: 'PidTagAddressType',
+    0x3003: 'PidTagEmailAddress',
+    0x3007: 'PidTagCreationTime',
+    0x3008: 'PidTagLastModificationTime',
+    0x300b: 'PidTagSearchKey',
+    0x3702: 'PidTagAttachEncoding',
+    0x3703: 'PidTagAttachExtension',
+    0x3704: 'PidTagAttachFilename',
+    0x3705: 'PidTagAttachMethod',
+    0x3707: 'PidTagAttachLongFilename',
+    0x3708: 'PidTagAttachPathname',
+    0x3709: 'PidTagAttachRendering',
+    0x370a: 'PidTagAttachTag',
+    0x370b: 'PidTagRenderingPosition',
+    0x370d: 'PidTagAttachLongPathname',
+    0x370e: 'PidTagAttachMimeTag',
+    0x3712: 'PidTagAttachContentId',
+    0x3713: 'PidTagAttachContentLocation',
+    0x3714: 'PidTagAttachFlags',
+    0x3900: 'PidTagDisplayType',
+    0x39fe: 'PidTagSmtpAddress',
+    0x39ff: 'PidTagAddressBookDisplayNamePrintable',
+    0x3a00: 'PidTagAccount',
+    0x3a20: 'PidTagTransmittableDisplayName',
+    0x3fde: 'PidTagInternetCodepage',
+    0x3ff1: 'PidTagMessageLocaleId',
+    0x3ff8: 'PidTagCreatorName',
+    0x3ff9: 'PidTagCreatorEntryId',
+    0x3ffa: 'PidTagLastModifierName',
+    0x3ffb: 'PidTagLastModifierEntryId',
+    0x3ffd: 'PidTagMessageCodepage',
+    0x5d01: 'PidTagSenderSmtpAddress',
+    0x5d02: 'PidTagSentRepresentingSmtpAddress',
+    0x5fde: 'PidTagRecipientResourceState',
+    0x5fdf: 'PidTagRecipientOrder',
+    0x5fe5: 'PidTagRecipientSipUri',
+    0x5ff6: 'PidTagRecipientDisplayName',
+    0x5ff7: 'PidTagRecipientEntryId',
+    0x5ffd: 'PidTagRecipientFlags',
+    0x5fff: 'PidTagRecipientTrackStatus',
+    0x65e2: 'PidTagChangeKey',
+    0x65e3: 'PidTagPredecessorChangeList',
+    0x7ffa: 'PidTagAttachmentLinkId',
+    0x7ffb: 'PidTagExceptionStartTime',
+    0x7ffc: 'PidTagExceptionEndTime',
+    0x7ffd: 'PidTagAttachmentFlags',
+    0x7ffe: 'PidTagAttachmentHidden',
+    0x7fff: 'PidTagAttachmentContactPhoto',
+};
+const TAGS_BY_TYPE: Record<string, string> = {
+    '1013001F': 'PidTagBodyHtml',
+    '1013001E': 'PidTagBodyHtml',
+    '10130102': 'PidTagHtml',
+    '37010102': 'PidTagAttachDataBinary',
+    '3701000D': 'PidTagAttachDataObject',
+};
+
+/** Entry IDs: a property that says where something is kept, in a form only its store or address book reads. */
+const ENTRY_IDS = new Set([0x003f, 0x0041, 0x0043, 0x0c19, 0x0e0a, 0x0fff, 0x3ff9, 0x3ffb, 0x5ff7]);
+/** Search keys: an address type and address in upper case, "SMTP:SOMEONE@EXAMPLE.COM", ending in a zero. */
+const SEARCH_KEYS = new Set([0x003b, 0x0051, 0x0052, 0x0c1d, 0x300b]);
+/** Address book providers, by the UID at the start of the rest of an entry ID. */
+const PROVIDERS: Record<string, string> = {
+    '812B1FA4BEA310199D6E00DD010F5402': 'a one-off address: the name and address are in the entry ID itself',
+    DCA740C8C042101AB4B908002B2FE182: 'an Exchange address book entry',
+};
+
 /** The common property set (PSETID_Common) and the named properties of it read here. */
 const COMMON = '{00062008-0000-0000-C000-000000000046}';
 const COMMON_NAMES: Record<number, string> = {
@@ -169,6 +310,23 @@ const COMMON_NAMES: Record<number, string> = {
     0x8580: 'Internet account',
     0x8581: 'Internet account stamp',
     0x8582: 'Use TNEF',
+};
+/** The common set's named properties as [MS-OXPROPS] names them. */
+const COMMON_TERMS: Record<number, string> = {
+    0x8501: 'PidLidReminderDelta',
+    0x8502: 'PidLidReminderTime',
+    0x8503: 'PidLidReminderSet',
+    0x851c: 'PidLidReminderOverride',
+    0x851e: 'PidLidReminderPlaySound',
+    0x851f: 'PidLidReminderFileParameter',
+    0x8516: 'PidLidCommonStart',
+    0x8517: 'PidLidCommonEnd',
+    0x8552: 'PidLidCurrentVersion',
+    0x8554: 'PidLidCurrentVersionName',
+    0x8560: 'PidLidReminderSignalTime',
+    0x8580: 'PidLidInternetAccountName',
+    0x8581: 'PidLidInternetAccountStamp',
+    0x8582: 'PidLidUseTnef',
 };
 const SETS: Record<string, string> = {
     [COMMON]: 'common',
@@ -199,6 +357,40 @@ const TYPES: Record<number, string> = {
     0x0048: 'GUID',
     0x0102: 'bytes',
 };
+/** Each type's name in [MS-OXCDATA]. */
+const TYPE_TERMS: Record<number, string> = {
+    0x0002: 'PtypInteger16',
+    0x0003: 'PtypInteger32',
+    0x0004: 'PtypFloating32',
+    0x0005: 'PtypFloating64',
+    0x0006: 'PtypCurrency',
+    0x0007: 'PtypFloatingTime',
+    0x000a: 'PtypErrorCode',
+    0x000b: 'PtypBoolean',
+    0x000d: 'PtypObject',
+    0x0014: 'PtypInteger64',
+    0x001e: 'PtypString8',
+    0x001f: 'PtypString',
+    0x0040: 'PtypTime',
+    0x0048: 'PtypGuid',
+    0x0102: 'PtypBinary',
+};
+/** How each type's value is kept, for the notes. */
+const TYPE_NOTES: Record<number, string> = {
+    0x0002: 'A 16-bit signed number, in the first 2 of these 8 bytes; the other 6 are padding.',
+    0x0003: 'A 32-bit signed number, in the first 4 of these 8 bytes; the other 4 are padding.',
+    0x0004: 'A 32-bit floating-point number, in the first 4 of these 8 bytes; the other 4 are padding.',
+    0x0005: 'A 64-bit floating-point number.',
+    0x0006: 'A 64-bit signed number of ten-thousandths: 12,345 means 1.2345. Money is kept this way so cents add up exactly.',
+    0x0007: 'A date, as a 64-bit floating-point number of days since December 30, 1899 (an OLE Automation date): the fraction is the time of day.',
+    0x000a: "An error code (a 32-bit HRESULT), in the first 4 of these 8 bytes. It stands in for a value that couldn't be had.",
+    0x000b: 'Yes (1) or no (0), at the start of these 8 bytes; the rest is padding.',
+    0x0014: 'A 64-bit signed number.',
+    0x0040: 'A date and time, as a FILETIME: the number of 100-nanosecond intervals since January 1, 1601, in UTC.',
+};
+/** How many bytes each value of a multiple-valued type of fixed size takes. */
+const MULTI_SIZES: Record<number, number> = { 0x0002: 2, 0x0003: 4, 0x0004: 4, 0x0005: 8, 0x0006: 8, 0x0007: 8, 0x0014: 8, 0x0040: 8, 0x0048: 16 };
+
 /** Types whose value is in the properties stream itself. */
 const FIXED = new Set([0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x000a, 0x000b, 0x0014, 0x0040]);
 
@@ -251,27 +443,128 @@ export interface MsgMessage {
 export interface MsgFile {
     message: MsgMessage;
     problems: string[];
+    /** What each stream holds, by its path, in fields at its own offsets: for the Structure tab. */
+    layouts: Map<string, StreamLayout>;
 }
+
+/** A stream explained: what it is, and its parts at offsets in the stream. */
+export interface StreamLayout {
+    name: string;
+    term?: string;
+    value?: string;
+    note?: string;
+    fields: Field[];
+}
+
+/** The most characters of a text kept for showing. */
+const KEPT = 20_000;
+const shown = (text: string) => (text.length > KEPT ? `${text.slice(0, KEPT)}…` : text);
+const n = (v: number) => v.toLocaleString('en-US');
+/** A property tag as its stream name has it: ID then type, in hex. */
+const tagOf = (id: number, type: number) => `${hex(id, 4)}${hex(type, 4)}`;
+/** A property's name in the specs, when it has one there. */
+const termOf = (id: number, type: number) => TAGS_BY_TYPE[tagOf(id, type)] ?? TAGS[id];
+const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
+const typeWords = (type: number) => (type & 0x1000 ? `several values, each ${TYPES[type & 0xfff] ?? `of type 0x${hex(type & 0xfff, 4)}`}` : (TYPES[type] ?? `unknown (0x${hex(type, 4)})`));
+const typeTerm = (type: number) => (type & 0x1000 ? (TYPE_TERMS[type & 0xfff]?.replace(/^Ptyp/, 'PtypMultiple') ?? '') : (TYPE_TERMS[type] ?? ''));
 
 type Streams = (path: string) => Uint8Array | null;
 
+type Names = Map<number, { set: string; lid: number | null; name: string | null }>;
+
+/** Where the named properties are said: their storage's three streams, and its hash buckets. */
+const NAMEID = '__nameid_version1.0';
+
 /** Named properties: from a property's ID (0x8000 and up) to its set and its number or name. */
-function readNames(stream: Streams, problems: string[]): Map<number, { set: string; lid: number | null; name: string | null }> {
-    const names = new Map<number, { set: string; lid: number | null; name: string | null }>();
-    const guids = stream('__nameid_version1.0/__substg1.0_00020102');
-    const entries = stream('__nameid_version1.0/__substg1.0_00030102');
-    const strings = stream('__nameid_version1.0/__substg1.0_00040102');
+function readNames(stream: Streams, paths: string[], problems: string[], layouts: Map<string, StreamLayout>): Names {
+    const names: Names = new Map();
+    const guids = stream(`${NAMEID}/__substg1.0_00020102`);
+    const entries = stream(`${NAMEID}/__substg1.0_00030102`);
+    const strings = stream(`${NAMEID}/__substg1.0_00040102`);
+    const setOf = (g: number) =>
+        g === 1 ? '{00020328-0000-0000-C000-000000000046}' : g === 2 ? '{00020329-0000-0000-C000-000000000046}' : guids && (g - 3) * 16 + 16 <= guids.length ? guid(guids, (g - 3) * 16) : '';
+    const setWords = (g: number) =>
+        g === 1 ? 'PS_MAPI' : g === 2 ? 'PS_PUBLIC_STRINGS' : setOf(g) ? `${SETS[setOf(g)] ? `the ${SETS[setOf(g)]} set` : setOf(g)} (set ${g})` : `set ${g}, which isn’t listed`;
+
+    if (guids) {
+        const count = Math.floor(guids.length / 16);
+        layouts.set(`${NAMEID}/__substg1.0_00020102`, {
+            name: 'Named properties: their sets',
+            term: '__substg1.0_00020102',
+            value: `${n(count)} set${count === 1 ? '' : 's'}`,
+            note: 'The GUIDs of the property sets the named properties belong to, 16 bytes each. Sets 1 (PS_MAPI) and 2 (PS_PUBLIC_STRINGS) everyone knows, so they aren’t listed: the first GUID here is set 3.',
+            fields: [
+                ...Array.from({ length: count }, (_, i) =>
+                    field(
+                        `Set ${i + 3}`,
+                        i * 16,
+                        16,
+                        `${SETS[guid(guids, i * 16)] ? `The ${SETS[guid(guids, i * 16)]} set, ` : ''}${guid(guids, i * 16)}`,
+                        'A property set’s GUID.',
+                        'GUID',
+                        guid(guids, i * 16)
+                    )
+                ),
+                ...rest(guids.length, count * 16),
+            ],
+        });
+    }
+
+    /** An 8-byte entry: the number, or where the name is (or its CRC-32, in a bucket), then the index, the set and the kind. */
+    const entryField = (e: Bytes, at: number, label: string, first: string, firstTerm: string, firstNote: string): Field => {
+        const key = e.u32(at);
+        const kind = e.u16(at + 4);
+        const index = e.u16(at + 6);
+        const isString = (kind & 1) === 1;
+        const set = kind >>> 1;
+        const said = names.get(0x8000 + index);
+        return {
+            name: label,
+            offset: at,
+            length: 8,
+            value: `Property 0x${hex(0x8000 + index, 4)} is ${
+                isString
+                    ? said?.name !== undefined && said.name !== null
+                        ? `“${said.name}”`
+                        : 'a name'
+                    : `0x${hex(key, 4)}${setOf(set) === COMMON && COMMON_TERMS[key] ? ` (${COMMON_TERMS[key]})` : ''}`
+            } in ${setWords(set)}`,
+            term: `0x${hex(0x8000 + index, 4)}`,
+            children: [
+                field(
+                    first,
+                    at,
+                    4,
+                    isString ? `0x${hex(key)}` : `0x${hex(key, 4)}${setOf(set) === COMMON && COMMON_TERMS[key] ? ` (${COMMON_TERMS[key]})` : ''}`,
+                    firstNote,
+                    firstTerm,
+                    `0x${hex(key)}`
+                ),
+                field(
+                    'Set and kind',
+                    at + 4,
+                    2,
+                    capital(`${setWords(set)}; ${isString ? 'named by a string' : 'named by a number'}`),
+                    'The low bit is the kind: 0 means the property is named by a number, 1 by a string. The other 15 bits are its set: 1 is PS_MAPI, 2 is PS_PUBLIC_STRINGS, and 3 on are the GUIDs listed in __substg1.0_00020102, in order.',
+                    'GUID Index, Property Kind',
+                    `0x${hex(kind, 4)}`
+                ),
+                field('Property index', at + 6, 2, `${index}: property 0x${hex(0x8000 + index, 4)}`, 'Which property ID it names, counting from 0x8000.', 'Property Index', index),
+            ],
+        };
+    };
+
     if (!entries) return names;
     const e = new Bytes(entries);
     const s = strings ? new Bytes(strings) : null;
+    const nameAt = new Map<number, number>();
     for (let at = 0; at + 8 <= entries.length; at += 8) {
         const key = e.u32(at);
         const packed = e.u32(at + 4);
         const index = packed >>> 16;
         const g = (packed >>> 1) & 0x7fff;
         const isString = (packed & 1) === 1;
-        const set =
-            g === 1 ? '{00020328-0000-0000-C000-000000000046}' : g === 2 ? '{00020329-0000-0000-C000-000000000046}' : guids && (g - 3) * 16 + 16 <= guids.length ? guid(guids, (g - 3) * 16) : '';
+        const set = setOf(g);
         if (g > 2 && !set) problems.push(`Named property 0x${hex(0x8000 + index, 4)} is said to be in set ${g}, which the list of sets doesn’t have.`);
         let name: string | null = null;
         if (isString) {
@@ -280,24 +573,119 @@ function readNames(stream: Streams, problems: string[]): Map<number, { set: stri
                 continue;
             }
             name = new TextDecoder('utf-16le').decode(strings!.subarray(key + 4, key + 4 + s.u32(key)));
+            nameAt.set(key, 0x8000 + index);
         }
         names.set(0x8000 + index, { set, lid: isString ? null : key, name });
     }
+    const count = Math.floor(entries.length / 8);
+    layouts.set(`${NAMEID}/__substg1.0_00030102`, {
+        name: 'Named properties',
+        term: '__substg1.0_00030102',
+        value: `${n(count)} named propert${count === 1 ? 'y' : 'ies'}`,
+        note: 'Which name each property from 0x8000 stands for, 8 bytes each: the name (a number, or where its string is), then its set and which property ID it is.',
+        fields: [
+            ...Array.from({ length: count }, (_, i) =>
+                entryField(
+                    e,
+                    i * 8,
+                    `Named property ${i}`,
+                    (e.u32(i * 8 + 4) & 1) === 1 ? 'Where its name is' : 'Its number',
+                    'Name Identifier/String Offset',
+                    'For a property named by a number, the number (its LID). For one named by a string, where the string is in __substg1.0_00040102, in bytes from its start.'
+                )
+            ),
+            ...rest(entries.length, count * 8),
+        ],
+    });
+    if (strings && s) {
+        const fields: Field[] = [];
+        let at = 0;
+        while (at + 4 <= strings.length) {
+            const length = s.u32(at);
+            if (at + 4 + length > strings.length) break;
+            const text = new TextDecoder('utf-16le').decode(strings.subarray(at + 4, at + 4 + length));
+            const padded = (length + 3) & ~3;
+            const id = nameAt.get(at);
+            fields.push({
+                name: id ? `Name of 0x${hex(id, 4)}` : 'Name',
+                offset: at,
+                length: Math.min(4 + padded, strings.length - at),
+                value: text,
+                children: [
+                    field('Length', at, 4, bytesLabel(length), 'How many bytes the name takes (UTF-16, with no zero at the end).', 'Name Length', length),
+                    field('Name', at + 4, length, text, 'The name, in UTF-16.', 'Name'),
+                    ...(padded > length && at + 4 + padded <= strings.length
+                        ? [field('Padding', at + 4 + length, padded - length, bytesLabel(padded - length), 'Each name is padded to a multiple of 4 bytes.')]
+                        : []),
+                ],
+            });
+            at += 4 + padded;
+        }
+        layouts.set(`${NAMEID}/__substg1.0_00040102`, {
+            name: 'Named properties: their names',
+            term: '__substg1.0_00040102',
+            value: `${n(fields.length)} name${fields.length === 1 ? '' : 's'}`,
+            note: 'The names of the properties named by a string, each its length and then the name, padded to a multiple of 4 bytes.',
+            fields: [...fields, ...rest(strings.length, Math.min(at, strings.length))],
+        });
+    }
+    // The hash buckets: the same entries, sorted by a hash of the name, for finding one quickly.
+    for (const path of paths) {
+        const bucket = path.match(/^__nameid_version1\.0\/__substg1\.0_(1[0-9A-F]{3})0102$/)?.[1];
+        const data = bucket ? stream(path) : null;
+        if (!bucket || !data) continue;
+        const b = new Bytes(data);
+        const k = Math.floor(data.length / 8);
+        layouts.set(path, {
+            name: `Named properties: bucket ${parseInt(bucket, 16) - 0x1000}`,
+            term: `__substg1.0_${bucket}0102`,
+            value: `${n(k)} entr${k === 1 ? 'y' : 'ies'}`,
+            note: 'A hash bucket: the named properties whose number (or the CRC-32 of whose name), with their set, hashes to this bucket, for finding a name’s property quickly. A reader that has the list above needn’t use it.',
+            fields: [
+                ...Array.from({ length: k }, (_, i) =>
+                    entryField(
+                        b,
+                        i * 8,
+                        `Entry ${i}`,
+                        'Number or name’s CRC-32',
+                        'Name Identifier/String Offset',
+                        'For a property named by a number, the number; for one named by a string, the CRC-32 of the name.'
+                    )
+                ),
+                ...rest(data.length, k * 8),
+            ],
+        });
+    }
     return names;
+}
+
+/** What's left after the last whole entry, as a field. */
+function rest(length: number, from: number): Field[] {
+    return from < length ? [field('Extra bytes', from, length - from, bytesLabel(length - from), 'Bytes after the last whole entry, which nothing reads.')] : [];
 }
 
 /** Reads the message whose properties are in `path` (the root: ''), its recipients and its attachments. */
 export function readMsg(stream: Streams, paths: string[]): MsgFile {
     const problems: string[] = [];
-    const names = readNames(stream, problems);
-    const message = readMessage(stream, paths, '', 'The message', 32, names, problems, 0);
-    return { message, problems };
+    const layouts = new Map<string, StreamLayout>();
+    const names = readNames(stream, paths, problems, layouts);
+    const message = readMessage({ stream, paths, names, problems, layouts }, '', 'The message', 32, 0);
+    return { message, problems, layouts };
 }
 
-function readMessage(stream: Streams, paths: string[], path: string, what: string, headerSize: number, names: ReturnType<typeof readNames>, problems: string[], depth: number): MsgMessage {
+interface Reading {
+    stream: Streams;
+    paths: string[];
+    names: Names;
+    problems: string[];
+    layouts: Map<string, StreamLayout>;
+}
+
+function readMessage(r: Reading, path: string, what: string, headerSize: number, depth: number): MsgMessage {
+    const { stream, paths, problems } = r;
     const prefix = path ? `${path}/` : '';
     const header = stream(`${prefix}__properties_version1.0`);
-    const properties = readProperties(stream, paths, prefix, what, headerSize, names, problems);
+    const properties = readProperties(r, prefix, what, headerSize);
     // The storages in it: recipients and attachments.
     const below = (kind: string) => [...new Set(paths.filter((p) => p.startsWith(`${prefix}${kind}`)).map((p) => p.slice(prefix.length).split('/')[0]))].sort();
     const recipientStorages = below('__recip_version1.0_#');
@@ -310,19 +698,23 @@ function readMessage(stream: Streams, paths: string[], path: string, what: strin
         if (attachments !== attachmentStorages.length)
             problems.push(`${what} says it has ${attachments.toLocaleString('en-US')} attachments, but ${attachmentStorages.length.toLocaleString('en-US')} are in it.`);
     }
-    const recipients = recipientStorages.map((s, i) => readProperties(stream, paths, `${prefix}${s}/`, `${what}’s recipient ${i + 1}`, 8, names, problems));
+    const recipients = recipientStorages.map((s, i) => readProperties(r, `${prefix}${s}/`, `${what}’s recipient ${i + 1}`, 8));
     const attachments: MsgAttachment[] = attachmentStorages.map((s, i) => {
         const label = `${what === 'The message' ? '' : `${what.replace(/^The /, '')} › `}Attachment ${i + 1}`;
-        const props = readProperties(stream, paths, `${prefix}${s}/`, label, 8, names, problems);
+        const props = readProperties(r, `${prefix}${s}/`, label, 8);
         const get = (id: number) => props.find((p) => p.id === id);
         const method = Number(get(0x3705)?.value.match(/^\d+/)?.[0] ?? 1);
         const fileName = get(0x3707)?.text || get(0x3704)?.text || get(0x3001)?.text || `attachment ${i + 1}`;
         const data = props.find((p) => p.id === 0x3701 && p.type === 0x0102);
+        if (data?.stream) {
+            const layout = r.layouts.get(data.stream);
+            if (layout) layout.value = `${fileName}, ${bytesLabel(data.data?.length ?? 0)}`;
+        }
         let inner: MsgMessage | null = null;
         const embedded = `${prefix}${s}/__substg1.0_3701000D`;
         if (paths.some((p) => p.startsWith(`${embedded}/__properties_version1.0`))) {
             if (depth >= 8) problems.push(`${label} is a message inside messages more than 8 deep: what’s in it isn’t read.`);
-            else inner = readMessage(stream, paths, embedded, label, 24, names, problems, depth + 1);
+            else inner = readMessage(r, embedded, label, 24, depth + 1);
         }
         // A path to a file elsewhere: Outlook opens it from there.
         const where = get(0x370d)?.text || get(0x3708)?.text;
@@ -334,9 +726,9 @@ function readMessage(stream: Streams, paths: string[], path: string, what: strin
     let rtf: Uint8Array | null = null;
     const packed = properties.find((p) => p.id === 0x1009 && p.data);
     if (packed?.data) {
-        const r = decompressRtf(packed.data);
-        rtf = r.data;
-        for (const w of r.problems) problems.push(`${what}’s RTF body: ${w}`);
+        const result = decompressRtf(packed.data);
+        rtf = result.data;
+        for (const w of result.problems) problems.push(`${what}’s RTF body: ${w}`);
     }
 
     // The reminder's sound: a path on another computer is fetched from there when the reminder goes off (CVE-2023-23397).
@@ -348,8 +740,16 @@ function readMessage(stream: Streams, paths: string[], path: string, what: strin
     return { path, properties, recipients, attachments, rtf };
 }
 
-function readProperties(stream: Streams, paths: string[], prefix: string, what: string, headerSize: number, names: ReturnType<typeof readNames>, problems: string[]): MsgProperty[] {
-    const list = stream(`${prefix}__properties_version1.0`);
+/** The flags of a property entry, in words. */
+function flagWords(flags: number): string {
+    const said = [flags & 1 && 'mandatory', flags & 2 && 'readable', flags & 4 && 'writable'].filter(Boolean).join(', ');
+    return said ? said[0].toUpperCase() + said.slice(1) : 'None';
+}
+
+function readProperties(r: Reading, prefix: string, what: string, headerSize: number): MsgProperty[] {
+    const { stream, paths, names, problems, layouts } = r;
+    const listPath = `${prefix}__properties_version1.0`;
+    const list = stream(listPath);
     if (!list) {
         problems.push(`${what} has no property list (“${prefix}__properties_version1.0”).`);
         return [];
@@ -360,9 +760,11 @@ function readProperties(stream: Streams, paths: string[], prefix: string, what: 
         for (let at = headerSize; at + 16 <= list.length; at += 16) if (b.u32(at) === ((id << 16) | 0x0003) >>> 0) return b.u32(at + 8);
         return 0;
     };
-    const text = decoder(codePageAt(0x3ffd) || codePageAt(0x3fde) || 1252);
+    const codePage = codePageAt(0x3ffd) || codePageAt(0x3fde) || 1252;
+    const text = decoder(codePage);
     const properties: MsgProperty[] = [];
     const listed = new Set<string>();
+    const entryFields: Field[] = [];
     for (let at = headerSize; at + 16 <= list.length; at += 16) {
         const type = b.u16(at);
         const id = b.u16(at + 2);
@@ -372,43 +774,181 @@ function readProperties(stream: Streams, paths: string[], prefix: string, what: 
                 ? COMMON_NAMES[named.lid]
                 : `Named: ${named.name ?? `0x${hex(named.lid ?? 0, 4)}`} (${SETS[named.set] ?? named.set})`
             : (NAMES[id] ?? `Property 0x${hex(id, 4)}`);
+        const term = named ? ((named.set === COMMON && named.lid !== null ? COMMON_TERMS[named.lid] : undefined) ?? named.name ?? undefined) : termOf(id, type);
         const property: MsgProperty = { id, type, name, value: '' };
         properties.push(property);
+        const tag = tagOf(id, type);
+        const streamName = `${prefix}__substg1.0_${tag}`;
+        const flags = b.u32(at + 4);
+        const size = b.u32(at + 8);
+        let where: string;
         if (FIXED.has(type)) {
             property.value = fixedValue(b, at + 8, type, id);
-            continue;
+            where = 'Its value is in the entry itself.';
+        } else {
+            listed.add(streamName);
+            where = `Its value is in a stream of its own, “__substg1.0_${tag}”, named for the property tag.`;
+            if (type === 0x000d) {
+                property.value = paths.some((p) => p.startsWith(`${streamName}/`)) ? 'a storage of its own' : 'none';
+                where = `Its value is a storage of its own, “__substg1.0_${tag}”: an attached message, laid out as a message is, or an OLE object.`;
+            } else if (type & 0x1000) {
+                property.value = readMultiple(r, streamName, type, name, term, text);
+                for (const p of paths) if (p.startsWith(`${streamName}-`)) listed.add(p);
+                where = `Its values are in streams of their own: “__substg1.0_${tag}” holds ${MULTI_SIZES[type & 0xfff] ? 'them all' : 'each one’s length'}${MULTI_SIZES[type & 0xfff] ? '' : `, and “__substg1.0_${tag}-00000000” and on each hold one`}.`;
+            } else {
+                const data = stream(streamName);
+                if (!data) {
+                    problems.push(`${what} lists ${name} (0x${tag}), but its stream “${streamName}” isn’t there.`);
+                    property.value = 'missing';
+                } else {
+                    property.stream = streamName;
+                    property.data = data;
+                    // The list gives the value's size: the stream's, or for text one character more, its ending zero (Outlook does both).
+                    const zero = type === 0x001f ? 2 : type === 0x001e ? 1 : 0;
+                    if (size !== data.length && size !== data.length + zero) problems.push(`${what} says ${name} (0x${tag}) is ${bytesLabel(size)}, but its stream is ${bytesLabel(data.length)}.`);
+                    if (type === 0x001e || type === 0x001f) {
+                        property.text = (type === 0x001f ? new TextDecoder('utf-16le') : text).decode(data).replace(/\0+$/, '');
+                        property.value = property.text.length > 300 ? `${property.text.slice(0, 300)}…` : property.text;
+                    } else if (type === 0x0048 && data.length === 16) property.value = guid(data, 0);
+                    else
+                        property.value = `${bytesLabel(data.length)}${data.length ? `: ${Array.from(data.subarray(0, 16), (v) => v.toString(16).padStart(2, '0').toUpperCase()).join(' ')}${data.length > 16 ? ' …' : ''}` : ''}`;
+                    layouts.set(streamName, valueLayout(property, data, tag, term, codePage));
+                }
+            }
         }
-        const tag = `${hex(id, 4)}${hex(type, 4)}`;
-        const streamName = `${prefix}__substg1.0_${tag}`;
-        listed.add(streamName);
-        if (type === 0x000d) {
-            property.value = paths.some((p) => p.startsWith(`${streamName}/`)) ? 'a storage of its own' : 'none';
-            continue;
-        }
-        if (type & 0x1000) {
-            property.value = `several values (of ${TYPES[type & 0xfff] ?? `type 0x${hex(type & 0xfff, 4)}`})`;
-            for (const p of paths) if (p.startsWith(`${streamName}-`)) listed.add(p);
-            continue;
-        }
-        const data = stream(streamName);
-        if (!data) {
-            problems.push(`${what} lists ${name} (0x${tag}), but its stream “${streamName}” isn’t there.`);
-            property.value = 'missing';
-            continue;
-        }
-        property.stream = streamName;
-        property.data = data;
-        // The list gives the value's size: the stream's, or for text one character more, its ending zero (Outlook does both).
-        const size = b.u32(at + 8);
-        const zero = type === 0x001f ? 2 : type === 0x001e ? 1 : 0;
-        if (size !== data.length && size !== data.length + zero) problems.push(`${what} says ${name} (0x${tag}) is ${bytesLabel(size)}, but its stream is ${bytesLabel(data.length)}.`);
-        if (type === 0x001e || type === 0x001f) {
-            property.text = (type === 0x001f ? new TextDecoder('utf-16le') : text).decode(data).replace(/\0+$/, '');
-            property.value = property.text.length > 300 ? `${property.text.slice(0, 300)}…` : property.text;
-        } else if (type === 0x0048 && data.length === 16) property.value = guid(data, 0);
-        else
-            property.value = `${bytesLabel(data.length)}${data.length ? `: ${Array.from(data.subarray(0, 16), (v) => v.toString(16).padStart(2, '0').toUpperCase()).join(' ')}${data.length > 16 ? ' …' : ''}` : ''}`;
+
+        // The entry: the tag (type, then ID: it's little-endian), flags, then the value or its size.
+        const lo = b.u32(at + 8);
+        const hi = b.u32(at + 12);
+        entryFields.push({
+            name,
+            offset: at,
+            length: 16,
+            value: property.value.length > 300 ? `${property.value.slice(0, 300)}…` : property.value,
+            note: where,
+            term: term ?? `0x${tag}`,
+            children: [
+                {
+                    ...field(
+                        'Property tag',
+                        at,
+                        4,
+                        `0x${tag}`,
+                        'Which property this is, and how its value is kept: the high 16 bits are the property’s ID, and the low 16 its type. Stored little-endian, the type comes first.',
+                        'Property Tag',
+                        `0x${tag}`
+                    ),
+                    children: [
+                        field(
+                            'Type',
+                            at,
+                            2,
+                            capital(typeWords(type)),
+                            `What kind of value the property has, by its number in [MS-OXCDATA]${typeTerm(type) ? `, which calls this one ${typeTerm(type)}` : ''}.`,
+                            'Property type',
+                            `0x${hex(type, 4)}`
+                        ),
+                        field(
+                            'ID',
+                            at + 2,
+                            2,
+                            name,
+                            id >= 0x8000
+                                ? `IDs from 0x8000 are named properties: which name each stands for is in __nameid_version1.0, and differs from file to file.${term ? ` Here it stands for ${term}.` : ''}`
+                                : `Which property it is, by its number in [MS-OXPROPS]${term ? `, which names it ${term}` : ''}.`,
+                            'Property ID',
+                            `0x${hex(id, 4)}`
+                        ),
+                    ],
+                },
+                field(
+                    'Flags',
+                    at + 4,
+                    4,
+                    flagWords(flags),
+                    'What may be done with the property: 1 (PROPATTR_MANDATORY) means it can’t be deleted, 2 (PROPATTR_READABLE) that it can be read, and 4 (PROPATTR_WRITABLE) that it can be changed. They’re added together.',
+                    'Flags',
+                    `0x${hex(flags)}`
+                ),
+                ...(FIXED.has(type)
+                    ? [field('Value', at + 8, 8, property.value, TYPE_NOTES[type], 'Value', `0x${hex(hi)}${hex(lo)}`)]
+                    : [
+                          field(
+                              'Size',
+                              at + 8,
+                              4,
+                              size === 0xffffffff ? 'None (0xFFFFFFFF: a storage)' : bytesLabel(size),
+                              type === 0x000d
+                                  ? 'For an attached message or OLE object, 0xFFFFFFFF.'
+                                  : type & 0x1000
+                                    ? MULTI_SIZES[type & 0xfff]
+                                        ? 'The size of the stream that holds all the values.'
+                                        : 'The size of the stream that holds each value’s length.'
+                                    : type === 0x001f
+                                      ? 'How big the value is: its stream’s size plus 2, for the zero that ends UTF-16 text in memory. Some programs leave the 2 out.'
+                                      : type === 0x001e
+                                        ? 'How big the value is: its stream’s size plus 1, for the zero that ends the text in memory. Some programs leave the 1 out.'
+                                        : 'How big the value is: its stream’s size.',
+                              'Size',
+                              size
+                          ),
+                          field(
+                              'Reserved',
+                              at + 12,
+                              4,
+                              hi,
+                              'Readers ignore it. Outlook writes 1 here for an attached message and 4 for an attached OLE object (as PidTagAttachMethod’s 5 and 6 say), and 0 otherwise.',
+                              'Reserved',
+                              `0x${hex(hi)}`
+                          ),
+                      ]),
+            ],
+        });
     }
+
+    // The property list's own layout: its header, then the entries.
+    const hb = list.length >= headerSize ? b : null;
+    const headerFields: Field[] =
+        headerSize === 8
+            ? [field('Reserved', 0, 8, bytesLabel(8), 'A recipient’s or attachment’s list starts with 8 bytes nothing reads.', 'Reserved')]
+            : [
+                  field('Reserved', 0, 8, bytesLabel(8), 'Nothing reads these.', 'Reserved'),
+                  field(
+                      'Next recipient ID',
+                      8,
+                      4,
+                      hb ? hb.u32(8) : '',
+                      'The number the next recipient added would get: recipients’ storages are numbered __recip_version1.0_#00000000 and on.',
+                      'Next Recipient ID',
+                      hb?.u32(8)
+                  ),
+                  field(
+                      'Next attachment ID',
+                      12,
+                      4,
+                      hb ? hb.u32(12) : '',
+                      'The number the next attachment added would get, for its storage __attach_version1.0_#….',
+                      'Next Attachment ID',
+                      hb?.u32(12)
+                  ),
+                  field('Recipients', 16, 4, hb ? hb.u32(16) : '', 'How many recipients the message has: there’s a __recip_version1.0_# storage for each.', 'Recipient Count', hb?.u32(16)),
+                  field('Attachments', 20, 4, hb ? hb.u32(20) : '', 'How many attachments the message has: there’s an __attach_version1.0_# storage for each.', 'Attachment Count', hb?.u32(20)),
+                  ...(headerSize === 32 ? [field('Reserved', 24, 8, bytesLabel(8), 'Nothing reads these. A message attached to another has no such bytes: its header is 24 bytes.', 'Reserved')] : []),
+              ];
+    const whole = headerSize + Math.floor(Math.max(0, list.length - headerSize) / 16) * 16;
+    const owner = headerSize === 32 ? 'message' : headerSize === 24 ? 'attached message' : prefix.includes('__recip_') ? 'recipient' : 'attachment';
+    layouts.set(listPath, {
+        name: `Properties of the ${owner}`,
+        term: '__properties_version1.0',
+        value: `${n(properties.length)} propert${properties.length === 1 ? 'y' : 'ies'}`,
+        note: `The ${owner}’s property list: a ${headerSize}-byte header, then 16 bytes for each property, its tag, flags, and its value or the size of the stream that holds it.`,
+        fields: [
+            { name: 'Header', offset: 0, length: Math.min(headerSize, list.length), value: bytesLabel(headerSize), children: list.length >= headerSize ? headerFields : undefined },
+            ...entryFields,
+            ...rest(list.length, whole),
+        ],
+    });
+
     // Streams of properties the list doesn't have: nothing reads them.
     const unlisted = paths.filter((p) => p.startsWith(`${prefix}__substg1.0_`) && !p.slice(prefix.length).includes('/') && !listed.has(p));
     if (unlisted.length)
@@ -419,6 +959,176 @@ function readProperties(stream: Streams, paths: string[], prefix: string, what: 
                 .join(', ')}${unlisted.length > 5 ? '…' : ''}.`
         );
     return properties;
+}
+
+/** A multiple-valued property's streams: their layouts, and the values in words. */
+function readMultiple(r: Reading, streamName: string, type: number, name: string, term: string | undefined, text: TextDecoder): string {
+    const main = r.stream(streamName);
+    const base = type & 0xfff;
+    const tag = streamName.slice(streamName.lastIndexOf('_') + 1);
+    if (!main) return 'missing';
+    const each = MULTI_SIZES[base];
+    const words = (data: Uint8Array) => (base === 0x001f ? new TextDecoder('utf-16le').decode(data) : base === 0x001e ? text.decode(data) : bytesLabel(data.length)).replace(/\0+$/, '');
+    if (each) {
+        const b = new Bytes(main);
+        const count = Math.floor(main.length / each);
+        const value = (i: number) => {
+            const at = i * each;
+            if (base === 0x0048) return guid(main, at);
+            if (each === 2) return `${b.i16(at)}`;
+            if (each === 4) return base === 0x0004 ? `${new DataView(main.buffer, main.byteOffset + at, 4).getFloat32(0, true)}` : `${b.i32(at)}`;
+            // 8-byte values read as the property list reads them.
+            const padded = new Bytes(Uint8Array.from([...main.subarray(at, at + 8)]));
+            return fixedValue(padded, 0, base, 0);
+        };
+        const values = Array.from({ length: count }, (_, i) => value(i));
+        r.layouts.set(streamName, {
+            name,
+            term: `__substg1.0_${tag}`,
+            value: values.join('; '),
+            note: `${term ?? name}: ${n(count)} values, ${each} bytes each, one after another.`,
+            fields: [...values.map((v, i) => field(`Value ${i + 1}`, i * each, each, v, TYPE_NOTES[base], `Value ${i}`)), ...rest(main.length, count * each)],
+        });
+        return values.join('; ');
+    }
+    // Text and bytes: the main stream holds each value's length, and each value has a stream of its own.
+    const valueStreams = r.paths.filter((p) => p.startsWith(`${streamName}-`)).sort();
+    const size = valueStreams.length ? main.length / valueStreams.length : 0;
+    const b = new Bytes(main);
+    if (size === 4 || size === 8)
+        r.layouts.set(streamName, {
+            name: `${name}: lengths`,
+            term: `__substg1.0_${tag}`,
+            value: `${n(valueStreams.length)} values`,
+            note: `The length of each of ${term ?? name}’s values, ${size} bytes each; the values are in the streams named this with -00000000, -00000001 and on after it.`,
+            fields: valueStreams.map((_, i) => ({
+                ...field(`Length of value ${i + 1}`, i * size, size, bytesLabel(b.u32(i * size)), undefined, `Length ${i}`, b.u32(i * size)),
+                ...(size === 8
+                    ? { children: [field('Length', i * 8, 4, bytesLabel(b.u32(i * 8)), undefined, 'Length'), field('Reserved', i * 8 + 4, 4, b.u32(i * 8 + 4), 'Nothing reads it.', 'Reserved')] }
+                    : {}),
+            })),
+        });
+    const values: string[] = [];
+    valueStreams.forEach((path, i) => {
+        const data = r.stream(path);
+        if (!data) return;
+        const v = words(data);
+        values.push(v);
+        r.layouts.set(path, {
+            name: `${name}: value ${i + 1}`,
+            term: path.slice(path.lastIndexOf('/') + 1),
+            value: shown(v),
+            fields: [field(base === 0x0102 ? 'Bytes' : 'Text', 0, data.length, shown(v), base === 0x001f ? 'Text in UTF-16.' : base === 0x001e ? 'Text in the message’s code page.' : undefined)],
+        });
+    });
+    return values.join('; ');
+}
+
+/** A value stream's layout: what's in it, by its property and type. */
+function valueLayout(p: MsgProperty, data: Uint8Array, tag: string, term: string | undefined, codePage: number): StreamLayout {
+    const named = term ?? p.name;
+    const base = { name: p.name, term: `__substg1.0_${tag}`, value: shown(p.text ?? p.value) };
+    if (p.type === 0x001f || p.type === 0x001e) {
+        const zero = p.type === 0x001f ? (data.length >= 2 && !data[data.length - 1] && !data[data.length - 2] ? 2 : 0) : data.length && !data[data.length - 1] ? 1 : 0;
+        return {
+            ...base,
+            note: `The value of ${named}.`,
+            fields: [
+                field(
+                    'Text',
+                    0,
+                    data.length - zero,
+                    shown(p.text ?? ''),
+                    p.type === 0x001f
+                        ? 'The text in UTF-16, little-endian, as the type in the stream’s name, 001F (PtypString), says. It has no zero at the end.'
+                        : `The text in the message’s code page, ${codePage} (PidTagMessageCodepage or PidTagInternetCodepage says which), as the type in the stream’s name, 001E (PtypString8), says.`,
+                    term ?? 'Value'
+                ),
+                ...(zero ? [field('Ending zero', data.length - zero, zero, '0', 'A zero after the text, which the spec leaves out but some programs write.')] : []),
+            ],
+        };
+    }
+    if (p.type === 0x0048) return { ...base, note: `The value of ${named}.`, fields: [field('GUID', 0, data.length, p.value, 'A GUID, 16 bytes.', term ?? 'Value')] };
+    const b = new Bytes(data);
+    if (p.id === 0x1009 && data.length >= 16) {
+        const kind = b.u32(8);
+        return {
+            ...base,
+            value: `${bytesLabel(data.length)}, ${bytesLabel(b.u32(4))} once decompressed`,
+            note: 'The body as RTF, compressed ([MS-OXRTFCP]). Decompressed, it’s listed under Contents as body.rtf.',
+            fields: [
+                {
+                    name: 'Header',
+                    offset: 0,
+                    length: 16,
+                    value: kind === LZFU ? 'Compressed (LZFu)' : kind === MELA ? 'Not compressed (MELA)' : 'Unknown',
+                    children: [
+                        field('Compressed size', 0, 4, bytesLabel(b.u32(0)), 'How big the data is, counting the rest of this header (12 bytes) but not these 4 bytes.', 'COMPSIZE', b.u32(0)),
+                        field('Decompressed size', 4, 4, bytesLabel(b.u32(4)), 'How big the RTF is once decompressed.', 'RAWSIZE', b.u32(4)),
+                        field(
+                            'Compression',
+                            8,
+                            4,
+                            kind === LZFU ? 'Compressed' : kind === MELA ? 'Not compressed' : 'Unknown',
+                            '“LZFu” (0x75465A4C) means compressed; “MELA” (0x414C454D) means stored as it is.',
+                            'COMPTYPE',
+                            `0x${hex(kind)}`
+                        ),
+                        field(
+                            'CRC',
+                            12,
+                            4,
+                            `0x${hex(b.u32(12))}`,
+                            'A CRC-32 of the compressed data after this header (0 when it isn’t compressed), without the usual inverting before and after.',
+                            'CRC',
+                            `0x${hex(b.u32(12))}`
+                        ),
+                    ],
+                },
+                field(
+                    kind === MELA ? 'RTF' : 'Compressed RTF',
+                    16,
+                    data.length - 16,
+                    bytesLabel(data.length - 16),
+                    kind === MELA
+                        ? 'The RTF as it is.'
+                        : 'Groups of a flag byte and eight tokens: a 0 bit means the next byte is as it is; a 1 bit, that the next 2 bytes say where in a 4,096-byte dictionary to copy from (12 bits) and how much (4 bits, plus 2). The dictionary starts with 207 bytes of RTF most bodies use.',
+                    'Compressed data'
+                ),
+            ],
+        };
+    }
+    if (ENTRY_IDS.has(p.id) && data.length >= 20) {
+        const provider = Array.from(data.subarray(4, 20), (v) => v.toString(16).padStart(2, '0').toUpperCase()).join('');
+        return {
+            ...base,
+            value: bytesLabel(data.length),
+            note: `The value of ${named}: an entry ID, which says where something is kept, in a form only the store or address book that made it reads.`,
+            fields: [
+                field('Flags', 0, 4, `0x${hex(b.u32(0))}`, 'Always 0 in an entry ID that lasts; other values mark ones meant only for a while.', 'abFlags', `0x${hex(b.u32(0))}`),
+                field('Provider', 4, 16, PROVIDERS[provider] ?? provider, 'Which store or address book made the entry ID, by its UID.', 'ProviderUID', provider),
+                ...(data.length > 20 ? [field('Provider’s data', 20, data.length - 20, bytesLabel(data.length - 20), 'What the provider keeps to find the item; only it reads this.')] : []),
+            ],
+        };
+    }
+    // An address's search key is text; a message's (PidTagSearchKey) is 16 bytes of its own.
+    const said = new TextDecoder('latin1').decode(data).replace(/\0+$/, '');
+    if (SEARCH_KEYS.has(p.id) && /^[\x20-\x7e]+$/.test(said)) {
+        return {
+            ...base,
+            value: said,
+            note: `The value of ${named}: the address type and address in upper case, for comparing addresses.`,
+            fields: [field('Search key', 0, data.length, said, 'An address type, a colon and the address, in upper case, ending in a zero.', term ?? 'Value')],
+        };
+    }
+    if (p.id === 0x3701)
+        return {
+            ...base,
+            value: bytesLabel(data.length),
+            note: 'The attached file’s bytes, as they are. It’s listed under Contents, to open or save.',
+            fields: [field('File', 0, data.length, bytesLabel(data.length), 'The attached file.', term ?? 'Value')],
+        };
+    return { ...base, note: `The value of ${named}.`, fields: data.length ? [field('Bytes', 0, data.length, p.value, undefined, term ?? 'Value')] : [] };
 }
 
 /** A value kept in the property list itself, 8 bytes at `at`. */

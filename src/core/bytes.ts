@@ -81,8 +81,12 @@ export function bytesLabel(bytes: number): string {
 }
 
 /** Shorthand for a field. */
-export function field(name: string, offset: number, length: number, value?: string | number, note?: string): Field {
-    return { name, offset, length, value: value === undefined ? undefined : String(value), note };
+/** A field; `term` and `raw` are what the format's specification calls it and the value as stored (see Field). */
+export function field(name: string, offset: number, length: number, value?: string | number, note?: string, term?: string, raw?: string | number): Field {
+    const f: Field = { name, offset, length, value: value === undefined ? undefined : String(value), note };
+    if (term !== undefined) f.term = term;
+    if (raw !== undefined) f.raw = String(raw);
+    return f;
 }
 
 /**

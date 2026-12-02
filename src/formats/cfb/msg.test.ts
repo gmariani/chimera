@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Parsed } from '../../core/types';
+import type { Field, Parsed } from '../../core/types';
 import { lzfuCompress, msgText, outlookMessage, outlookMessageParts, type MsgSample } from '../../testing/samples';
 import { detect } from '../index';
 import { inspect } from '../inspect';
@@ -172,5 +172,92 @@ describe('compressed RTF', () => {
         short[4] = 99;
         expect(decompressRtf(short).problems).toEqual(['It decompresses to 13 bytes, but its header says 99 bytes.']);
         expect(decompressRtf(new Uint8Array(4)).problems).toEqual(['It’s 4 bytes, shorter than its 16-byte header.']);
+    });
+});
+
+describe('an Outlook message’s structure', () => {
+    const flat = (fields: Field[]): Field[] => fields.flatMap((f) => [f, ...flat(f.children ?? [])]);
+    const data = outlookMessage();
+    const r = parse(data);
+    const all = flat(r.fields);
+    const termed = (term: string, within = all) => within.find((f) => f.term === term);
+    const utf16 = (f: Field) => new TextDecoder('utf-16le').decode(data.subarray(f.offset, f.offset + f.length));
+
+    it('marks every byte once', () => {
+        const cover = new Uint8Array(data.length);
+        for (const f of all) if (!f.children?.length) for (let i = f.offset; i < f.offset + f.length; i++) cover[i]++;
+        expect(cover.every((c) => c === 1)).toBe(true);
+    });
+
+    it('places each stream’s parts where its bytes are in the file', () => {
+        // The subject's text field covers the bytes that are the subject, in UTF-16, wherever its mini sector is.
+        const subject = termed('__substg1.0_0037001F')!;
+        expect(subject).toMatchObject({ name: 'Subject', value: 'Chimera sample message' });
+        expect(utf16(subject.children![0])).toBe('Chimera sample message');
+        expect(subject.children![0]).toMatchObject({ name: 'Text', term: 'PidTagSubject' });
+        expect(subject.children![1]).toMatchObject({ name: 'Slack' });
+    });
+
+    it('breaks each property entry into its tag, flags and value or size, with the specs’ names', () => {
+        const list = all.find((f) => f.term === '__properties_version1.0' && f.name === 'Properties of the message')!;
+        expect(list.value).toBe('9 properties');
+        const header = list.children![0];
+        expect(header.children!.map((f) => f.term)).toEqual(['Reserved', 'Next Recipient ID', 'Next Attachment ID', 'Recipient Count', 'Attachment Count', 'Reserved']);
+        expect(termed('Recipient Count', header.children)).toMatchObject({ value: '1', raw: '1' });
+        const subject = termed('PidTagSubject', list.children)!;
+        expect(subject.children!.map((f) => f.term)).toEqual(['Property Tag', 'Flags', 'Size', 'Reserved']);
+        expect(subject.children![0].children!.map((f) => [f.term, f.raw, f.value])).toEqual([
+            ['Property type', '0x001F', 'Text (UTF-16)'],
+            ['Property ID', '0x0037', 'Subject'],
+        ]);
+        // The size counts the 2-byte zero that ends UTF-16 text in memory: 22 characters, 44 bytes, plus 2.
+        expect(termed('Size', subject.children)).toMatchObject({ value: '46 bytes', raw: '46' });
+        expect(termed('Flags', subject.children)).toMatchObject({ value: 'Readable, writable', raw: '0x00000006' });
+        const sent = termed('PidTagClientSubmitTime', list.children)!;
+        expect(termed('Value', sent.children)).toMatchObject({ value: '1997-04-23 14:02:10 UTC' });
+        expect(termed('Value', sent.children)!.note).toMatch(/FILETIME/);
+    });
+
+    it('explains the compressed RTF body’s header', () => {
+        const rtf = termed('__substg1.0_10090102')!;
+        const header = rtf.children![0];
+        expect(header.children!.map((f) => [f.term, f.value])).toEqual([
+            ['COMPSIZE', `${rtf.children!.reduce((n, f) => n + (f.name === 'Slack' ? 0 : f.length), 0) - 4} bytes`],
+            ['RAWSIZE', '121 bytes'],
+            ['COMPTYPE', 'Compressed'],
+            ['CRC', expect.stringMatching(/^0x[0-9A-F]{8}$/)],
+        ]);
+    });
+
+    it('explains the named properties’ streams', () => {
+        const named = parse(outlookMessage({ ...outlookMessageParts(), named: [0x851f, 0x8552] }));
+        const list = flat(named.fields).find((f) => f.term === '__substg1.0_00030102')!;
+        expect(list.value).toBe('2 named properties');
+        expect(list.children!.filter((f) => f.name !== 'Slack').map((f) => f.value)).toEqual([
+            'Property 0x8000 is 0x851F (PidLidReminderFileParameter) in the common set (set 3)',
+            'Property 0x8001 is 0x8552 (PidLidCurrentVersion) in the common set (set 3)',
+        ]);
+        expect(list.children![1].children!.map((f) => [f.term, f.raw])).toEqual([
+            ['Name Identifier/String Offset', '0x00008552'],
+            ['GUID Index, Property Kind', '0x0006'],
+            ['Property Index', '1'],
+        ]);
+        expect(flat(named.fields).find((f) => f.term === '__substg1.0_00020102')!.children![0].value).toBe('The common set, {00062008-0000-0000-C000-000000000046}');
+    });
+
+    it('explains a multiple-valued property’s streams, its values’ sizes worked out from them', () => {
+        const words = ['one', 'three'];
+        const parts = outlookMessageParts();
+        parts.properties.push(
+            { id: 0x7001, type: 0x101f, value: Uint8Array.from(words.flatMap((w) => [w.length * 2 + 2, 0, 0, 0])) },
+            { id: 0x7002, type: 0x1003, value: Uint8Array.from([7, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]) }
+        );
+        parts.extra = words.map((w, i) => ({ name: `__substg1.0_7001101F-0000000${i}`, data: Uint8Array.from([...Array.from(w, (c) => [c.charCodeAt(0), 0]).flat(), 0, 0]) }));
+        const multi = parse(outlookMessage(parts));
+        expect(multi.warnings).toEqual([]);
+        const lengths = flat(multi.fields).find((f) => f.term === '__substg1.0_7001101F')!;
+        expect(lengths.children!.filter((f) => f.name !== 'Slack').map((f) => f.value)).toEqual(['8 bytes', '12 bytes']);
+        expect(flat(multi.fields).find((f) => f.term === '__substg1.0_7001101F-00000001')!.value).toBe('three');
+        expect(flat(multi.fields).find((f) => f.term === '__substg1.0_70021003')!.value).toBe('7; -1');
     });
 });
