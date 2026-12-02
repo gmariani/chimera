@@ -1277,9 +1277,10 @@ html {
     border-bottom: 1px solid var(--bp-rule);
 }
 
+/* The tree's size, with the monospace font's x-height matched to Lato's (0.54 of its size), so the two read the same whichever monospace font the system has. */
 .tree-name--term {
     font-family: var(--bs-font-monospace);
-    font-size: 0.85rem;
+    font-size-adjust: 0.54;
 }
 
 /* Hex view */
