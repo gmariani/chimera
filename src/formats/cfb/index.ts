@@ -510,7 +510,7 @@ const parser: FormatParser = {
                 if (!b.rtf) continue;
                 const label = i ? `${all.find((a) => a.message === b)!.label}: body.rtf` : 'body.rtf';
                 const at = list.find((l) => l.label === `${b.path ? `${b.path}/` : ''}__substg1.0_10090102`);
-                readable.push({ name: 'body.rtf', label, offset: at?.offset ?? 0, size: b.rtf.length, data: b.rtf, format: 'text' });
+                readable.push({ name: 'body.rtf', label, offset: at?.offset ?? 0, size: b.rtf.length, data: b.rtf, format: 'rtf' });
             }
         }
 

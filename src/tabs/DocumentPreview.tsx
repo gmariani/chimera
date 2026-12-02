@@ -98,6 +98,8 @@ export function DocumentPreview({ preview }: { preview: DocumentData }) {
     };
     const current = preview.pages[page];
     if (!current) return <Muted>It has no pages.</Muted>;
+    // Going from page to page is for documents of many (a help file's topics); one page (an RTF document) needs none of it.
+    const many = preview.pages.length > 1;
 
     return (
         <div className='cell-row cell-row--boxed'>
@@ -105,29 +107,31 @@ export function DocumentPreview({ preview }: { preview: DocumentData }) {
                 <div className='doc-stage'>
                     <div className='doc-window' ref={frame}>
                         <div className='doc-caption'>{preview.title}</div>
-                        <div className='doc-buttons'>
-                            <ButtonGroup size='sm'>
-                                <Button variant='outline-dark' onClick={() => open(preview.start)} disabled={page === preview.start}>
-                                    Contents
-                                </Button>
-                                <Button
-                                    variant='outline-dark'
-                                    disabled={!back.length}
-                                    onClick={() => {
-                                        setPage(back[back.length - 1]);
-                                        setBack(back.slice(0, -1));
-                                        setPopup(null);
-                                    }}>
-                                    Back
-                                </Button>
-                                <Button variant='outline-dark' disabled={page === 0} onClick={() => open(page - 1)} aria-label='Previous topic'>
-                                    &lt;&lt;
-                                </Button>
-                                <Button variant='outline-dark' disabled={page === preview.pages.length - 1} onClick={() => open(page + 1)} aria-label='Next topic'>
-                                    &gt;&gt;
-                                </Button>
-                            </ButtonGroup>
-                        </div>
+                        {many && (
+                            <div className='doc-buttons'>
+                                <ButtonGroup size='sm'>
+                                    <Button variant='outline-dark' onClick={() => open(preview.start)} disabled={page === preview.start}>
+                                        Contents
+                                    </Button>
+                                    <Button
+                                        variant='outline-dark'
+                                        disabled={!back.length}
+                                        onClick={() => {
+                                            setPage(back[back.length - 1]);
+                                            setBack(back.slice(0, -1));
+                                            setPopup(null);
+                                        }}>
+                                        Back
+                                    </Button>
+                                    <Button variant='outline-dark' disabled={page === 0} onClick={() => open(page - 1)} aria-label='Previous topic'>
+                                        &lt;&lt;
+                                    </Button>
+                                    <Button variant='outline-dark' disabled={page === preview.pages.length - 1} onClick={() => open(page + 1)} aria-label='Next topic'>
+                                        &gt;&gt;
+                                    </Button>
+                                </ButtonGroup>
+                            </div>
+                        )}
                         {current.fixed.length > 0 && (
                             <div className='doc-fixed' style={{ background: current.fixedBackground }}>
                                 <Blocks blocks={current.fixed} preview={preview} go={go} />
@@ -145,17 +149,21 @@ export function DocumentPreview({ preview }: { preview: DocumentData }) {
                 </div>
             </div>
             <div className='cell cell--side'>
-                <Form.Select size='sm' className='mb-3' value={page} onChange={(e) => open(Number(e.target.value))} aria-label='Topic'>
-                    {preview.pages.map((p, i) => (
-                        <option key={i} value={i}>
-                            {p.title}
-                        </option>
-                    ))}
-                </Form.Select>
-                <p className='small text-body-secondary mb-2'>
-                    Page {(page + 1).toLocaleString('en-US')} of {preview.pages.length.toLocaleString('en-US')}. Green text and pictures lead somewhere: underlined, to another topic; dotted, to a
-                    popup over this one. Pointing at one says where.
-                </p>
+                {many && (
+                    <>
+                        <Form.Select size='sm' className='mb-3' value={page} onChange={(e) => open(Number(e.target.value))} aria-label='Topic'>
+                            {preview.pages.map((p, i) => (
+                                <option key={i} value={i}>
+                                    {p.title}
+                                </option>
+                            ))}
+                        </Form.Select>
+                        <p className='small text-body-secondary mb-2'>
+                            Page {(page + 1).toLocaleString('en-US')} of {preview.pages.length.toLocaleString('en-US')}. Green text and pictures lead somewhere: underlined, to another topic; dotted,
+                            to a popup over this one. Pointing at one says where.
+                        </p>
+                    </>
+                )}
                 {preview.note && <p className='small text-body-secondary mb-0'>{preview.note}</p>}
             </div>
         </div>

@@ -224,7 +224,23 @@ function codePageName(codePage: number): string {
 }
 
 /** Code pages whose names in the Encoding Standard aren't "windows-" and the number. */
-const CODE_PAGE_LABELS: Record<number, string> = { 1200: 'utf-16le', 65001: 'utf-8', 10000: 'macintosh', 932: 'shift_jis', 936: 'gbk', 949: 'euc-kr', 950: 'big5', 20127: 'us-ascii', 28591: 'latin1' };
+const CODE_PAGE_LABELS: Record<number, string> = {
+    1200: 'utf-16le',
+    65001: 'utf-8',
+    10000: 'macintosh',
+    // The Mac's Japanese, traditional Chinese, Korean, simplified Chinese and Cyrillic, by the nearest the Encoding Standard has.
+    10001: 'shift_jis',
+    10002: 'big5',
+    10003: 'euc-kr',
+    10008: 'gbk',
+    10007: 'x-mac-cyrillic',
+    932: 'shift_jis',
+    936: 'gbk',
+    949: 'euc-kr',
+    950: 'big5',
+    20127: 'us-ascii',
+    28591: 'latin1',
+};
 
 /** A decoder for a Windows code page, or for Western (1252) when the browser doesn't know it. */
 export function decoder(codePage: number): TextDecoder {

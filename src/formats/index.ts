@@ -66,6 +66,7 @@ import { sniffCff, sniffFont as sniffSfnt } from './font/sniff';
 import { sniffMp3, sniffPbj, sniffSwf } from './swf/sniff';
 import { sniffSol } from './sol/sniff';
 import { sniffFlv } from './flv/sniff';
+import { sniffRtf } from './rtf/sniff';
 import {
     sniffAud,
     sniffBink,
@@ -411,6 +412,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'refpack', name: 'RefPack-packed file (EA)', extensions: ['refpack'], sniff: sniffRefPack, byNameAlone: false, wraps: true, load: parserOf(() => import('./refpack')) },
     { id: 'gzip', name: 'gzip-compressed file', extensions: ['gz', 'tgz', 'gzip'], sniff: (d) => d[0] === 0x1f && d[1] === 0x8b && d[2] === 8, load: parserOf(() => import('./gzip')) },
     { id: 'cab', name: 'Microsoft cabinet (CAB)', extensions: ['cab'], sniff: sniffCab, load: parserOf(() => import('./cab')) },
+    { id: 'rtf', name: 'RTF document', extensions: ['rtf'], alsoNamed: ['doc', 'wri'], sniff: sniffRtf, load: parserOf(() => import('./rtf')) },
     // Word opens RTF under .doc, and readmes ship that way (Counterstrike's README.DOC is RTF): the name alone doesn't make a file a compound file.
     {
         id: 'cfb',

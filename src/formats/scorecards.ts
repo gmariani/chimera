@@ -248,6 +248,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'other externalizable classes (their data is in a layout only the class knows)',
         against: 'BlazeDS and .minerva on .minerva’s 101 sample files, and files Flash Player 11 wrote',
     },
+    rtf: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every group and destination; text, formatting, tables, pictures, objects (OLE 1.0, packages), fields; what exploit documents do',
+        missing: 'page layout, headers and footers, shapes and lists aren’t drawn; WMF and EMF pictures aren’t drawn',
+        against: 'rtfdump (objects, by their bytes) and LibreOffice (text) on 23 real documents',
+    },
     flv: {
         depth: 'thorough',
         checked: 'reference',
