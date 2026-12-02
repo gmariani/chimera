@@ -6,6 +6,15 @@ import { pathKey, type FieldPath } from '../lib/fields';
 /** Long lists (a MIX index can have thousands of entries) show this many until asked for more. */
 const PAGE = 200;
 
+/** How the tree names a file's parts: in words, or as the format's specification names them. */
+export type Naming = 'words' | 'format';
+
+/** A field's name and value, as the tree shows them. */
+export function shownAs(field: Field, naming: Naming): { name: string; value: string | undefined } {
+    if (naming === 'format' && field.term) return { name: field.term, value: field.raw ?? field.value };
+    return { name: field.name, value: field.value };
+}
+
 /** The file as a tree of labeled byte ranges. */
 export function StructureTree({
     fields,
@@ -14,6 +23,7 @@ export function StructureTree({
     onSelect,
     onToggle,
     onHover,
+    naming,
 }: {
     fields: Field[];
     selected: FieldPath | null;
@@ -21,6 +31,7 @@ export function StructureTree({
     onSelect: (path: FieldPath) => void;
     onToggle: (path: FieldPath) => void;
     onHover: (field: Field | null) => void;
+    naming: Naming;
 }) {
     const root = useRef<HTMLDivElement>(null);
     const selectedKey = selected ? pathKey(selected) : null;
@@ -99,7 +110,7 @@ export function StructureTree({
             onKeyDown={onKeyDown}
             onClick={onClick}
             onMouseLeave={() => onHover(null)}>
-            <Nodes fields={fields} path={[]} depth={0} selectedKey={selectedKey} expanded={expanded} onToggle={onToggle} onHover={onHover} />
+            <Nodes fields={fields} path={[]} depth={0} selectedKey={selectedKey} expanded={expanded} onToggle={onToggle} onHover={onHover} naming={naming} />
         </div>
     );
 }
@@ -112,6 +123,7 @@ function Nodes({
     expanded,
     onToggle,
     onHover,
+    naming,
 }: {
     fields: Field[];
     path: FieldPath;
@@ -120,6 +132,7 @@ function Nodes({
     expanded: Set<string>;
     onToggle: (path: FieldPath) => void;
     onHover: (field: Field | null) => void;
+    naming: Naming;
 }) {
     const [shown, setShown] = useState(PAGE);
     // Keep a selected field visible even past the page.
@@ -134,6 +147,7 @@ function Nodes({
                 const key = pathKey(here);
                 const open = expanded.has(key);
                 const hasChildren = !!field.children?.length;
+                const shown = shownAs(field, naming);
                 return (
                     <div key={i} id={`field-${key}`} role='treeitem' aria-expanded={hasChildren ? open : undefined} aria-selected={key === selectedKey}>
                         <div
@@ -155,11 +169,13 @@ function Nodes({
                                 }}>
                                 <i className={`bi ${open ? 'bi-caret-down-fill' : 'bi-caret-right-fill'}`} />
                             </button>
-                            <span className='tree-name'>{field.name}</span>
-                            {field.value !== undefined && <span className='tree-value'>{field.value}</span>}
+                            <span className={`tree-name ${naming === 'format' && field.term ? 'tree-name--term' : ''}`}>{shown.name}</span>
+                            {shown.value !== undefined && shown.value !== '' && <span className='tree-value'>{shown.value}</span>}
                             <span className='tree-offset'>{hex(field.offset, 6)}</span>
                         </div>
-                        {hasChildren && open && <Nodes fields={field.children!} path={here} depth={depth + 1} selectedKey={selectedKey} expanded={expanded} onToggle={onToggle} onHover={onHover} />}
+                        {hasChildren && open && (
+                            <Nodes fields={field.children!} path={here} depth={depth + 1} selectedKey={selectedKey} expanded={expanded} onToggle={onToggle} onHover={onHover} naming={naming} />
+                        )}
                     </div>
                 );
             })}

@@ -1204,6 +1204,84 @@ html {
     overflow-wrap: anywhere;
 }
 
+/* A long value (a piece of HTML, a run of text) scrolls in its box, line breaks and all. */
+.field-facts .field-value {
+    max-height: 12rem;
+    overflow-y: auto;
+    white-space: pre-wrap;
+}
+
+/* A picked part: its name and value, each with a small label before it; then what the format says of it; then where. */
+.field-facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    column-gap: 0.75rem;
+    row-gap: 0.25rem;
+    align-items: baseline;
+    margin: 0;
+}
+
+.field-facts dt {
+    font-family: var(--bs-font-monospace);
+    font-size: 0.65rem;
+    font-weight: normal;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--bs-tertiary-color);
+}
+
+.field-facts dd {
+    margin: 0;
+    min-width: 0;
+}
+
+.field-name {
+    display: inline;
+    margin: 0;
+    font-size: 1rem;
+}
+
+.field-term {
+    margin-left: 0.6rem;
+    font-family: var(--bs-font-monospace);
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+}
+
+.field-note {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.6rem 0 0;
+    font-size: 0.85rem;
+}
+
+.field-note .bi {
+    flex: 0 0 auto;
+    color: var(--bp-accent);
+}
+
+.field-where {
+    margin-top: 0.6rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--bp-rule);
+    font-size: 0.75rem;
+    color: var(--bs-tertiary-color);
+}
+
+/* The switch between naming the parts in words and as the format does. */
+.tree-naming {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--bp-rule);
+}
+
+.tree-name--term {
+    font-family: var(--bs-font-monospace);
+    font-size: 0.85rem;
+}
+
 /* Hex view */
 .hex-view {
     border: 1px solid var(--bs-border-color);

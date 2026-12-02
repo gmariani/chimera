@@ -7,7 +7,9 @@ import png from '../png';
 import { DocumentBuilder, plainChar, plainPara, type CharFormat, type Font, type ParaFormat } from './document';
 import { compoundClass, linkedUrl, readOle1, readPackage } from './ole1';
 import { sniffRtf } from './sniff';
+import { outline } from './outline';
 import { SYMBOL_FONT } from './symbol-font';
+import { WORDS } from './words';
 
 /**
  * RTF, Rich Text Format: Microsoft's text format for exchanging documents (1987 to 2008), which Word opens under .doc
@@ -189,11 +191,6 @@ const CLASS_IDS: Record<string, string> = {
     '{F20DA720-C02F-11CE-927B-0800095AE340}': 'Package',
 };
 
-/** Fields past this many aren't made: a long document has hundreds of thousands of groups. */
-const MOST_FIELDS = 20_000;
-/** Groups nested deeper than this are read, but not broken into fields. */
-const MOST_FIELD_DEPTH = 64;
-
 /** Bytes, gathered a few at a time. */
 class Bytes {
     data = new Uint8Array(256);
@@ -287,7 +284,6 @@ interface Group {
     /** Whether a control word has been seen in it yet: the first can make it a destination. */
     started: boolean;
     star: boolean;
-    field: Field | null;
     depth: number;
     picture: Picture | null;
     object: RtfObject | null;
@@ -323,10 +319,8 @@ const parser: FormatParser = {
         let para: ParaFormat = plainPara();
         let skipChars = 0;
         let deepest = 0;
-        let fieldCount = 0;
         let time: Record<string, number> = {};
 
-        const root: Field = { name: 'Document', offset: 0, length: data.length, value: '', children: [] };
         const stack: Group[] = [];
         let end = -1;
         // Bytes in a code page, waiting to be decoded together (two-byte code pages split a character across \'hh pairs).
@@ -393,26 +387,17 @@ const parser: FormatParser = {
             flush();
             const parent = top();
             const g: Group = parent
-                ? { ...parent, at, started: false, star: false, field: null, depth: parent.depth + 1, char: { ...parent.char }, text: parent.text }
-                : { at, dest: 'body', name: null, char: plainChar(0), uc: 1, started: false, star: false, field: null, depth: 0, picture: null, object: null, rtfField: null, text: null };
+                ? { ...parent, at, started: false, star: false, depth: parent.depth + 1, char: { ...parent.char }, text: parent.text }
+                : { at, dest: 'body', name: null, char: plainChar(0), uc: 1, started: false, star: false, depth: 0, picture: null, object: null, rtfField: null, text: null };
             // Text gathered for a destination goes on into its groups; a picture's and an object's don't make new ones.
             stack.push(g);
             deepest = Math.max(deepest, g.depth);
-        };
-        const fieldParent = (): Field => {
-            for (let i = stack.length - 2; i >= 0; i--) if (stack[i].field) return stack[i].field!;
-            return root;
         };
         /** The group becomes destination `name`: what it is, and its field. */
         const destination = (g: Group, name: string) => {
             g.name = name;
             /** Whether it's where the text shown is, before it becomes something else. */
             const inBody = g.dest === 'body';
-            if (fieldCount < MOST_FIELDS && g.depth <= MOST_FIELD_DEPTH) {
-                fieldCount++;
-                g.field = { name: DESTINATIONS[name] ?? `\\${name}`, offset: g.at, length: 0, value: '', children: [] };
-                fieldParent().children!.push(g.field);
-            }
             if (name === 'fonttbl') g.dest = 'fonttbl';
             else if (name === 'colortbl') g.dest = 'colortbl';
             else if (INFO_TEXT.has(name)) {
@@ -463,10 +448,6 @@ const parser: FormatParser = {
             flush();
             const g = stack.pop()!;
             skipChars = 0;
-            if (g.field) {
-                g.field.length = at + 1 - g.at;
-                if (!g.field.children!.length) delete g.field.children;
-            }
             const text = () => (g.text ?? []).join('');
             switch (g.name) {
                 case 'fonttbl':
@@ -497,7 +478,6 @@ const parser: FormatParser = {
                 case 'pict':
                     if (g.picture) {
                         pictures.push(g.picture);
-                        if (g.field) g.field.value = `${g.picture.kind}, ${bytesLabel(g.picture.hex.out.length)}`;
                         const parent = top();
                         // A picture in the text (not one for older readers, nor a shape's other form) is shown there.
                         if (parent && (parent.dest === 'body' || parent.dest === 'shape')) placePicture(g.picture);
@@ -507,7 +487,6 @@ const parser: FormatParser = {
                     showSymbol(g);
                     break;
                 case 'object':
-                    if (g.object && g.field) g.field.value = g.object.className || 'no class';
                     if (g.object?.shown && !g.object.resultShown) doc.run({ kind: 'object', text: `[an object: ${g.object.className || 'no class given'}]` });
                     break;
                 default:
@@ -604,7 +583,8 @@ const parser: FormatParser = {
                     font = { id: param ?? 0, name: [], codePage };
                 } else if (font && FAMILIES[name]) font.family = FAMILIES[name];
                 else if (font && name === 'fcharset') {
-                    font.codePage = param === 0 || param === 1 ? codePage : (CHARSETS[param ?? 0] ?? (param === 2 ? 1252 : codePage));
+                    // 0 is ANSI_CHARSET, Western (1252) whatever the document's code page; 1 is the default, the document's.
+                    font.codePage = param === 0 ? 1252 : param === 1 ? codePage : (CHARSETS[param ?? 0] ?? (param === 2 ? 1252 : codePage));
                 }
                 return;
             }
@@ -871,8 +851,7 @@ const parser: FormatParser = {
             end = n;
         }
         if (end < 0) end = n;
-        root.length = end;
-        root.value = `${doc.characters.toLocaleString('en-US')} characters`;
+        const rootEnd = end;
         // What follows the last brace: Word ignores it. Line ends and zeros after it are how writers end the file.
         const after = data.subarray(end);
         if (after.every((b) => b === 0x0d || b === 0x0a || b === 0 || b === 0x20)) end = n;
@@ -1006,8 +985,13 @@ const parser: FormatParser = {
             });
         if (fieldRows.length) items.push({ title: 'Fields', preview: { kind: 'table', columns: [{ key: 'instruction', label: 'Instruction' }], groups: ['Fields'], rows: fieldRows } });
 
-        const fields: Field[] = [root];
-        if (end < n && root.length < n) fields.push(field('After the document', root.length, n - root.length, bytesLabel(n - root.length), 'After its last brace: Word ignores it.'));
+        // The structure: every group and token, in a second pass, now the fonts and colors are known.
+        const shape = outline(data, rootEnd, { fonts, colors, codePage, isDestination: (w) => DESTINATIONS[w] !== undefined, groupName: (w) => WORDS[w]?.label ?? DESTINATIONS[w] ?? `\\${w}` });
+        shape.root.value = `${doc.characters.toLocaleString('en-US')} characters`;
+        shape.root.note = 'The whole document is one group: “{\\rtf1”, the header’s control words, the tables, then the text.';
+        const fields: Field[] = [shape.root];
+        if (end < n && rootEnd < n) fields.push(field('After the document', rootEnd, n - rootEnd, bytesLabel(n - rootEnd), 'After its last brace: Word ignores it.'));
+        if (shape.html) items.splice(1, 0, { title: 'HTML (as Outlook kept it)', preview: { kind: 'text', text: shape.html } });
         return {
             title: objects.length ? 'RTF document, with objects' : 'RTF document',
             summary,

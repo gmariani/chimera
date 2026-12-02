@@ -16,6 +16,13 @@ export interface Field {
     value?: string;
     /** What the value means, or why it's there. */
     note?: string;
+    /**
+     * What the format's own specification calls it, when it names it: RTF's \\ansicpg, PE's e_lfanew. The Structure
+     * view can name the file's parts this way, to follow the specification along.
+     */
+    term?: string;
+    /** The value as the format stores it, in its own terms (1252, 0x80), shown with `term`; `value` when there's none. */
+    raw?: string;
     children?: Field[];
 }
 

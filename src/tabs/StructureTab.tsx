@@ -1,17 +1,46 @@
 import { useMemo, useState } from 'react';
-import { Button } from 'react-bootstrap';
+import { Button, ButtonGroup } from 'react-bootstrap';
 import { bytesLabel, hex } from '../core/bytes';
 import type { Field, Parsed } from '../core/types';
 import { HexView } from '../components/HexView';
-import { StructureTree } from '../components/StructureTree';
+import { StructureTree, type Naming } from '../components/StructureTree';
 import { Muted } from '../components/ui';
 import { download, safeName } from '../lib/download';
 import { fieldAt, leaves, pathAt, pathKey, type FieldPath } from '../lib/fields';
+
+// How the tree names a file's parts, kept between visits.
+const NAMING_KEY = 'chimera:structure-naming';
+
+function storedNaming(): Naming {
+    try {
+        return localStorage.getItem(NAMING_KEY) === 'format' ? 'format' : 'words';
+    } catch {
+        return 'words';
+    }
+}
+
+function storeNaming(naming: Naming) {
+    try {
+        localStorage.setItem(NAMING_KEY, naming);
+    } catch {
+        // Private mode or storage full: it lasts until the tab closes.
+    }
+}
 
 /** The structure tree beside the hex dump: pick a field to see its bytes, or a byte to see its field. */
 export function StructureTab({ data, parsed, fileName }: { data: Uint8Array; parsed: Pick<Parsed, 'fields' | 'overlays'>; fileName: string }) {
     const [selected, setSelected] = useState<FieldPath | null>(null);
     const [hovered, setHovered] = useState<Field | null>(null);
+    const [naming, setNaming] = useState<Naming>(storedNaming);
+    const name = (n: Naming) => {
+        setNaming(n);
+        storeNaming(n);
+    };
+    // The switch only means something when some of its parts have the format's own names.
+    const hasTerms = useMemo(() => {
+        const any = (fs: Field[]): boolean => fs.some((f) => f.term !== undefined || (f.children !== undefined && any(f.children)));
+        return any(parsed.fields);
+    }, [parsed.fields]);
     // Open the top level when it's short enough to take in at a glance.
     const [expanded, setExpanded] = useState<Set<string>>(() => new Set(parsed.fields.length <= 6 ? parsed.fields.map((_, i) => String(i)) : []));
     const leafList = useMemo(() => leaves(parsed.fields), [parsed.fields]);
@@ -41,7 +70,20 @@ export function StructureTab({ data, parsed, fileName }: { data: Uint8Array; par
         // Two cells of the frame: the fields on the left; what's picked, over its bytes, on the right.
         <div className='cell-row cell-row--structure'>
             <div className='cell cell--tree'>
-                <StructureTree fields={parsed.fields} selected={selected} expanded={expanded} onSelect={setSelected} onToggle={toggle} onHover={setHovered} />
+                {hasTerms && (
+                    <div className='tree-naming'>
+                        <span className='small text-body-secondary'>Names</span>
+                        <ButtonGroup size='sm' aria-label='How the parts are named'>
+                            <Button variant={naming === 'words' ? 'light' : 'outline-light'} onClick={() => name('words')} aria-pressed={naming === 'words'}>
+                                In words
+                            </Button>
+                            <Button variant={naming === 'format' ? 'light' : 'outline-light'} onClick={() => name('format')} aria-pressed={naming === 'format'}>
+                                As the format names them
+                            </Button>
+                        </ButtonGroup>
+                    </div>
+                )}
+                <StructureTree fields={parsed.fields} selected={selected} expanded={expanded} onSelect={setSelected} onToggle={toggle} onHover={setHovered} naming={hasTerms ? naming : 'words'} />
             </div>
             <div className='cell cell--bytes'>
                 <FieldDetails field={field} data={data} fileName={fileName} />
@@ -63,10 +105,30 @@ function FieldDetails({ field, data, fileName }: { field: Field | null; data: Ui
     return (
         <div className='field-details'>
             <div className='d-flex align-items-start gap-2'>
-                <div className='flex-grow-1'>
-                    <h3 className='h6 mb-1'>{field.name}</h3>
-                    {field.value !== undefined && <div className='field-value'>{field.value}</div>}
-                </div>
+                <dl className='field-facts flex-grow-1'>
+                    <dt>Name</dt>
+                    <dd>
+                        <h3 className='field-name'>{field.name}</h3>
+                        {field.term && field.term !== field.name && (
+                            <span className='field-term' title='What the format’s specification calls it'>
+                                {field.term}
+                            </span>
+                        )}
+                    </dd>
+                    {field.value !== undefined && field.value !== '' && (
+                        <>
+                            <dt>Value</dt>
+                            <dd className='field-value'>{field.value}</dd>
+                        </>
+                    )}
+                    {/* The value as stored, when the value in words doesn't already start with it. */}
+                    {field.raw !== undefined && field.raw !== '' && !field.value?.startsWith(field.raw) && (
+                        <>
+                            <dt>As stored</dt>
+                            <dd className='field-value'>{field.raw}</dd>
+                        </>
+                    )}
+                </dl>
                 {field.length > 0 && (
                     <Button
                         size='sm'
@@ -77,11 +139,17 @@ function FieldDetails({ field, data, fileName }: { field: Field | null; data: Ui
                     </Button>
                 )}
             </div>
-            <div className='small text-body-secondary mt-1'>
+            {field.note && (
+                // About the format, not this value: marked as such.
+                <p className='field-note'>
+                    <i className='bi bi-book' aria-label='About the format' />
+                    <span>{field.note}</span>
+                </p>
+            )}
+            <div className='field-where'>
                 Offset 0x{hex(field.offset, 8)} ({field.offset.toLocaleString('en-US')}) · {bytesLabel(field.length)}
                 {field.length > 1 && ` · ends at 0x${hex(end - 1, 8)}`}
             </div>
-            {field.note && <p className='small mb-0 mt-2'>{field.note}</p>}
         </div>
     );
 }

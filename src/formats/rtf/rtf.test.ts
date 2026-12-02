@@ -154,4 +154,121 @@ describe('RTF', () => {
         // From Unicode's "Adobe Symbol Encoding to Unicode": alpha, bullet, the infinity sign, the minus sign.
         expect([SYMBOL_FONT[0x61], SYMBOL_FONT[0xb7], SYMBOL_FONT[0xa5], SYMBOL_FONT[0x2d]]).toEqual([0x03b1, 0x2022, 0x221e, 0x2212]);
     });
+
+    // [MS-OXRTFEX] 3.1: the specification's own example of HTML Outlook wrapped in RTF.
+    const OXRTFEX = [
+        '{\\rtf1\\ANSI\\ansicpg1251\\fromhtml1 \\deff0',
+        '{\\fonttbl {\\f0\\fmodern Courier New;}{\\f1\\fswiss Arial;}{\\f2\\fswiss\\fcharset0 Arial;}}',
+        '{\\colortbl\\red0\\green0\\blue0;\\red0\\green0\\blue255;}',
+        '{\\*\\htmltag64}',
+        '\\uc1\\pard\\plain\\deftab360 \\f0\\fs24',
+        '{\\*\\htmltag <HTML><head>\\par',
+        '<style>\\par',
+        '<!--\\par',
+        ' /* Style Definitions */\\par',
+        ' p.MsoNormal, li.MsoNormal \\{font-family:Arial;\\}\\par',
+        '-->\\par',
+        '</style>\\par',
+        '\\tab <!-- This is a HTML comment.\\par',
+        'There is a horizontal tab (%x09) character before the comment, \\par',
+        'and some new lines inside the comment. -->\\par',
+        '</head>\\par',
+        '<body>\\par',
+        '<p\\par',
+        'class="MsoNormal">}',
+        '{\\htmlrtf \\f1 \\htmlrtf0 Note the line break inside a P tag. {\\*\\htmltag <b>}{\\htmlrtf \\b',
+        '\\htmlrtf0 This is a bold text{\\*\\htmltag </b>}} \\htmlrtf\\par\\htmlrtf0}',
+        '\\htmlrtf \\par \\htmlrtf0',
+        '{\\*\\htmltag </p>\\par',
+        '<p class="MsoNormal">\\par}',
+        '{\\htmlrtf \\f1 \\htmlrtf0 This is a normal text with a character references:',
+        "{\\*\\htmltag &nbsp;}\\htmlrtf \\'a0\\htmlrtf0 {\\*\\htmltag &lt;}\\htmlrtf <\\htmlrtf0 {\\*\\htmltag",
+        "&uml;}\\htmlrtf {\\f2\\'a8}\\htmlrtf0{\\*\\htmltag <br>\\par}\\htmlrtf\\line\\htmlrtf0",
+        'characters which have special meaning in RTF: \\{\\}\\\\{\\*\\htmltag',
+        '<br>\\par}\\htmlrtf\\line\\htmlrtf0\\htmlrtf\\par\\htmlrtf0}',
+        '{\\*\\htmltag </p>\\par',
+        '<ol>\\par',
+        '<li class="MsoNormal">}{\\htmlrtf',
+        '{{\\*\\pn\\pnlvlbody\\pndec\\pnstart1\\pnindent360{\\pntxta.}}\\li360\\fi-360{\\pntext 1.\\tab} \\f1',
+        '\\htmlrtf0 This is a list item}\\htmlrtf\\par\\htmlrtf0}',
+        '{\\*\\htmltag \\par',
+        '</ol>\\par',
+        '</body>\\par',
+        '</HTML>\\par }}',
+    ].join('\r\n');
+
+    it('rebuilds the HTML Outlook wrapped in RTF, as the specification’s example has it', () => {
+        const r = parse(OXRTFEX);
+        expect(r.warnings).toEqual([]);
+        const html = r.preview?.kind === 'stack' ? r.preview.items.find((i) => i.title === 'HTML (as Outlook kept it)')?.preview : undefined;
+        // The example's source HTML, as its RTF carries it: its RTF says "a bold text" and "which have" where the source
+        // says "bold text" and "that have", and has no spaces around &nbsp;, &lt; and &uml; (each space after \htmlrtf0
+        // ends that word, and isn't text).
+        expect(html?.kind === 'text' && html.text).toBe(
+            [
+                '<HTML><head>',
+                '<style>',
+                '<!--',
+                ' /* Style Definitions */',
+                ' p.MsoNormal, li.MsoNormal {font-family:Arial;}',
+                '-->',
+                '</style>',
+                '\t<!-- This is a HTML comment.',
+                'There is a horizontal tab (%x09) character before the comment, ',
+                'and some new lines inside the comment. -->',
+                '</head>',
+                '<body>',
+                '<p',
+                'class="MsoNormal">Note the line break inside a P tag. <b>This is a bold text</b> </p>',
+                '<p class="MsoNormal">',
+                'This is a normal text with a character references:&nbsp;&lt;&uml;<br>',
+                'characters which have special meaning in RTF: {}\\<br>',
+                '</p>',
+                '<ol>',
+                '<li class="MsoNormal">This is a list item',
+                '</ol>',
+                '</body>',
+                '</HTML>',
+                '',
+            ].join('\r\n')
+        );
+    });
+
+    it('explains every part of its structure, in words and as the format names it', () => {
+        const r = parse(OXRTFEX);
+        const root = r.fields[0];
+        const named = (f: { name: string; value?: string }) => `${f.name} = ${f.value}`;
+        const termed = (f: { term?: string; raw?: string; value?: string }) => `${f.term} = ${f.raw ?? f.value}`;
+        // The header's words, each with what it means; and as RTF names them, the word and its number.
+        expect(root.children!.slice(0, 5).map(named)).toEqual(['RTF version = 1', 'Character set: ANSI = ', 'Code page = 1251 (Cyrillic)', 'Made from HTML = ', 'Default font = 0 (Courier New)']);
+        expect(root.children!.slice(0, 5).map(termed)).toEqual(['\\rtf = 1', '\\ANSI = ', '\\ansicpg = 1251', '\\fromhtml = 1', '\\deff = 0']);
+        expect(root.term).toBe('{\\rtf …}');
+        const group = (name: string) => root.children!.find((f) => f.name === name)!;
+        const fonts = group('Font table').children!.filter((f) => /^Font \d/.test(f.name));
+        expect(fonts.map(named)).toEqual(['Font 0 = Courier New, monospace', 'Font 1 = Arial, sans-serif', 'Font 2 = Arial, sans-serif, code page 1252']);
+        expect(fonts.map(termed)).toEqual(['{\\f0 …} = Courier New, monospace', '{\\f1 …} = Arial, sans-serif', '{\\f2 …} = Arial, sans-serif, code page 1252']);
+        const colors = group('Color table').children!.filter((f) => f.name.startsWith('End of'));
+        expect(colors.map(named)).toEqual(['End of color 0 = rgb(0, 0, 0)', 'End of color 1 = rgb(0, 0, 255)']);
+        expect(colors.map(termed)).toEqual(['; = rgb(0, 0, 0)', '; = rgb(0, 0, 255)']);
+        // Each piece of HTML, decoded, with what Outlook's number says of it.
+        const html = root.children!.filter((f) => f.name === 'HTML');
+        // The whole piece, line breaks and all.
+        expect(html[1].value).toBe(
+            '<HTML><head>\n<style>\n<!--\n /* Style Definitions */\n p.MsoNormal, li.MsoNormal {font-family:Arial;}\n-->\n</style>\n\t<!-- This is a HTML comment.\nThere is a horizontal tab (%x09) character before the comment, \nand some new lines inside the comment. -->\n</head>\n<body>\n<p\nclass="MsoNormal">'
+        );
+        expect(html[0].term).toBe('{\\*\\htmltag64}');
+        expect(html[0].children!.map(named)).toEqual(['Skippable destination = Skip this group if the word after it isn’t known', 'HTML = <p>, in the body']);
+        // Characters by their bytes, in their font's code page.
+        const characters = (f: typeof root): (typeof root)[] => [...(f.term?.startsWith("\\'") ? [f] : []), ...(f.children ?? []).flatMap(characters)];
+        expect(characters(root).map(named)).toEqual(['Character = “\u00a0” (byte 0xA0 in code page 1251)', 'Character = “¨” (byte 0xA8 in code page 1252)']);
+        expect(characters(root).map(termed)).toEqual(["\\'a0 = \u00a0", "\\'a8 = ¨"]);
+    });
+
+    it('marks every byte even when there are too many parts to list one by one', () => {
+        const long = `{\\rtf1 ${'\\b x\\b0 y'.repeat(40_000)}\\par}`;
+        const r = parse(long);
+        const rest = r.fields[0].children!.find((f) => f.name === 'Not listed one by one')!;
+        expect(rest.offset + rest.length).toBe(long.length);
+        expect(r.fields[0].length).toBe(long.length);
+    });
 });
