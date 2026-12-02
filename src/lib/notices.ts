@@ -13,6 +13,7 @@ const sources = import.meta.glob<string>(
         '../formats/westwood/adpcm.ts',
         '../formats/voc.ts',
         '../formats/swf/nellymoser.ts',
+        '../formats/sol/amf.ts',
         '../formats/rtpatch/program.ts',
         '../formats/dune2000/mission-kinds.ts',
         '../formats/dune2000/mission-ai.ts',

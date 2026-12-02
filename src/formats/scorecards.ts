@@ -241,6 +241,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         against: 'FFmpeg (its RLE pictures), Microsoft’s worked examples, and TS’s, RA2’s and Internet Explorer 3’s',
     },
     png: { depth: 'thorough', checked: 'reference', reads: 'every color type and depth, Adam7, every chunk', against: 'Pillow' },
+    sol: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'AMF0 and AMF3: every type, every byte; AMF0’s references as Flash Player numbers them for ActionScript 2 and 3; Flex’s collections and proxies',
+        missing: 'other externalizable classes (their data is in a layout only the class knows)',
+        against: 'BlazeDS and .minerva on .minerva’s 101 sample files, and files Flash Player 11 wrote',
+    },
     swf: {
         depth: 'solid',
         checked: 'reference',

@@ -3884,6 +3884,155 @@ function jascPalette(): Uint8Array {
     return Uint8Array.from(text(`${lines.join('\r\n')}\r\n`));
 }
 
+// ---- Flash shared objects ----------------------------------------------------------------------------------------
+
+const be16 = (v: number) => [(v >> 8) & 0xff, v & 0xff];
+const f64be = (v: number) => {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setFloat64(0, v);
+    return Array.from(b);
+};
+/** AMF0's string: a 16-bit length and UTF-8. */
+const utf0 = (s: string) => {
+    const b = text(s);
+    return [...be16(b.length), ...b];
+};
+
+/** AMF0 values ("Action Message Format -- AMF 0"), as Flash Player writes them. */
+export const amf0 = {
+    number: (v: number) => [0x00, ...f64be(v)],
+    boolean: (v: boolean) => [0x01, v ? 1 : 0],
+    string: (s: string) => [0x02, ...utf0(s)],
+    object: (members: [string, number[]][]) => [0x03, ...members.flatMap(([k, v]) => [...utf0(k), ...v]), 0, 0, 0x09],
+    null: () => [0x05],
+    undefined: () => [0x06],
+    reference: (n: number) => [0x07, ...be16(n)],
+    ecmaArray: (length: number, members: [string, number[]][]) => [0x08, ...be32(length), ...members.flatMap(([k, v]) => [...utf0(k), ...v]), 0, 0, 0x09],
+    array: (values: number[][]) => [0x0a, ...be32(values.length), ...values.flat()],
+    date: (ms: number, zone: number) => [0x0b, ...f64be(ms), ...be16(zone & 0xffff)],
+    xml: (s: string) => [0x0f, ...be32(text(s).length), ...text(s)],
+    typed: (cls: string, members: [string, number[]][]) => [0x10, ...utf0(cls), ...members.flatMap(([k, v]) => [...utf0(k), ...v]), 0, 0, 0x09],
+};
+
+/** AMF3's variable-length integer: 7 bits a byte for up to three bytes, then 8. */
+function u29(v: number): number[] {
+    v &= 0x1fffffff;
+    if (v < 0x80) return [v];
+    if (v < 0x4000) return [(v >> 7) | 0x80, v & 0x7f];
+    if (v < 0x200000) return [(v >> 14) | 0x80, ((v >> 7) & 0x7f) | 0x80, v & 0x7f];
+    return [(v >> 22) | 0x80, ((v >> 15) & 0x7f) | 0x80, ((v >> 8) & 0x7f) | 0x80, v & 0xff];
+}
+
+/** AMF3 values ("Action Message Format -- AMF 3"). Strings, objects and classes are written new, or by their number (`ref`). */
+export const amf3 = {
+    /** A string where a name goes: new, or the number of one already written. */
+    name: (s: string | number) => (typeof s === 'number' ? u29(s << 1) : [...u29((text(s).length << 1) | 1), ...text(s)]),
+    undefined: () => [0x00],
+    null: () => [0x01],
+    boolean: (v: boolean) => [v ? 0x03 : 0x02],
+    integer: (v: number) => [0x04, ...u29(v)],
+    double: (v: number) => [0x05, ...f64be(v)],
+    string: (s: string | number) => [0x06, ...amf3.name(s)],
+    xmlDocument: (s: string) => [0x07, ...u29((text(s).length << 1) | 1), ...text(s)],
+    date: (ms: number) => [0x08, 0x01, ...f64be(ms)],
+    array: (dense: number[][], named: [string, number[]][] = []) => [0x09, ...u29((dense.length << 1) | 1), ...named.flatMap(([k, v]) => [...amf3.name(k), ...v]), 0x01, ...dense.flat()],
+    /** An object of a class described here (`members` its sealed members' names) or by number, its values, and its dynamic members. */
+    object: (cls: { name: string; members: string[]; dynamic: boolean } | number, values: number[][], dynamic: [string | number, number[]][] = []) => [
+        0x0a,
+        ...(typeof cls === 'number' ? u29((cls << 2) | 1) : [...u29((cls.members.length << 4) | (cls.dynamic ? 8 : 0) | 3), ...amf3.name(cls.name), ...cls.members.flatMap((m) => amf3.name(m))]),
+        ...values.flat(),
+        ...(typeof cls === 'number' || cls.dynamic ? [...dynamic.flatMap(([k, v]) => [...amf3.name(k), ...v]), 0x01] : []),
+    ],
+    reference: (marker: number, n: number) => [marker, ...u29(n << 1)],
+    xml: (s: string) => [0x0b, ...u29((text(s).length << 1) | 1), ...text(s)],
+    byteArray: (b: number[]) => [0x0c, ...u29((b.length << 1) | 1), ...b],
+    vectorInt: (v: number[]) => [0x0d, ...u29((v.length << 1) | 1), 0, ...v.flatMap((n) => be32(n >>> 0))],
+    vectorUint: (v: number[]) => [0x0e, ...u29((v.length << 1) | 1), 0, ...v.flatMap((n) => be32(n))],
+    vectorNumber: (v: number[]) => [0x0f, ...u29((v.length << 1) | 1), 1, ...v.flatMap((n) => f64be(n))],
+    vectorObject: (cls: string, values: number[][]) => [0x10, ...u29((values.length << 1) | 1), 0, ...amf3.name(cls), ...values.flat()],
+    dictionary: (pairs: [number[], number[]][]) => [0x11, ...u29((pairs.length << 1) | 1), 0, ...pairs.flat(2)],
+};
+
+/**
+ * A Flash shared object: the tag (type 2, its length as 32 bits), "TCSO", 00 04 00 00 00 00, the name, the AMF version,
+ * then each variable (its name, in AMF0 a 16-bit length and UTF-8, in AMF3 an AMF3 string; its value; a byte 0).
+ */
+export function sharedObject(name: string, version: 0 | 3, variables: [string | number, number[]][], after: number[] = []): Uint8Array {
+    const body = [...text('TCSO'), 0, 4, 0, 0, 0, 0, ...utf0(name), ...be32(version), ...variables.flatMap(([k, v]) => [...(version === 3 ? amf3.name(k) : utf0(k as string)), ...v, 0])];
+    return Uint8Array.from([0x00, 0xbf, ...be32(body.length), ...body, ...after]);
+}
+
+/** 1997-04-23 14:02:10 UTC. */
+const SAVED = Date.UTC(1997, 3, 23, 14, 2, 10);
+
+/**
+ * An ActionScript 2 save, in AMF0: a string, a number and a boolean; an object holding a reference to itself (#1, as
+ * ActionScript 2 numbers it: the data is #0), an array, a sparse associative array, a date saved 5 hours west of UTC,
+ * an XML document, an object of a class, a reference back to the first object, and undefined.
+ */
+export function as2SharedObject(): Uint8Array {
+    return sharedObject('chimera-as2', 0, [
+        ['name', amf0.string('Ace')],
+        ['level', amf0.number(12)],
+        ['alive', amf0.boolean(true)],
+        [
+            'player',
+            amf0.object([
+                ['x', amf0.number(1.5)],
+                ['me', amf0.reference(1)],
+            ]),
+        ],
+        ['items', amf0.array([amf0.string('sword'), amf0.string('shield')])],
+        [
+            'map',
+            amf0.ecmaArray(3, [
+                ['0', amf0.string('a')],
+                ['2', amf0.string('c')],
+                ['extra', amf0.null()],
+            ]),
+        ],
+        ['saved', amf0.date(SAVED, 300)],
+        ['layout', amf0.xml('<level id="1"/>')],
+        ['hero', amf0.typed('Hero', [['hp', amf0.number(10)]])],
+        ['again', amf0.reference(1)],
+        ['nothing', amf0.undefined()],
+    ]);
+}
+
+/**
+ * An ActionScript 3 save, in AMF3: an integer and a double; an object of a class with sealed and dynamic members, and
+ * another of the same class by its description's number, a member name by its string's number; an array with dense and
+ * named elements, a date, a byte array of text, vectors of int, uint, Number and objects (references to the two
+ * objects), a dictionary keyed by a string and by an object, XML, a reference back to the first object, and null.
+ */
+export function as3SharedObject(): Uint8Array {
+    // Strings so far, by number: level 0, score 1, player 2, com.example.Player 3, name 4, health 5, Ace 6, title 7, Hero 8, enemy 9.
+    const player = { name: 'com.example.Player', members: ['name', 'health'], dynamic: true };
+    return sharedObject('chimera-as3', 3, [
+        ['level', amf3.integer(12)],
+        ['score', amf3.double(1234.5)],
+        ['player', amf3.object(player, [amf3.string('Ace'), amf3.integer(100)], [['title', amf3.string('Hero')]])],
+        ['enemy', amf3.object(0, [amf3.string('Orc'), amf3.integer(-30)], [[7, amf3.string('Brute')]])],
+        ['inventory', amf3.array([amf3.string('sword'), amf3.string('shield')], [['gold', amf3.integer(50)]])],
+        ['saved', amf3.date(SAVED)],
+        ['notes', amf3.byteArray(text('Notes kept in a byte array.\n'))],
+        ['scores', amf3.vectorInt([3, -1, 7])],
+        ['ids', amf3.vectorUint([1, 4000000000])],
+        ['speeds', amf3.vectorNumber([0.5, 2])],
+        ['party', amf3.vectorObject('com.example.Player', [amf3.reference(0x0a, 0), amf3.reference(0x0a, 1)])],
+        [
+            'flags',
+            amf3.dictionary([
+                [amf3.string('a'), amf3.boolean(true)],
+                [amf3.reference(0x0a, 0), amf3.integer(1)],
+            ]),
+        ],
+        ['layout', amf3.xml('<level id="1"/>')],
+        ['again', amf3.reference(0x0a, 0)],
+        ['nothing', amf3.null()],
+    ]);
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -3972,6 +4121,18 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu',
             data: outlookMessage(),
+        },
+        {
+            name: 'save-as2.sol',
+            format: 'sol',
+            about: 'Flash shared object from ActionScript 2, in AMF0: every type, a typed object, a sparse array, a dated time zone, an object referring to itself',
+            data: as2SharedObject(),
+        },
+        {
+            name: 'save-as3.sol',
+            format: 'sol',
+            about: 'Flash shared object from ActionScript 3, in AMF3: every type, a class described once and used again, strings and objects by reference, vectors, a dictionary, a byte array',
+            data: as3SharedObject(),
         },
         { name: 'cabinet.cab', format: 'cab', about: 'Microsoft cabinet: a folder stored, a folder in MSZIP whose second block reaches back into the first, checksums', data: cabinet() },
         {
