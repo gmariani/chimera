@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Parsed } from '../../core/types';
+import type { Field, Parsed } from '../../core/types';
 import { amf0, amf3, as2SharedObject, as3SharedObject, sharedObject } from '../../testing/samples';
 import { detect } from '../index';
 import { inspect } from '../inspect';
@@ -11,6 +11,33 @@ const summary = (r: Parsed, key: string) => r.summary.find(([k]) => k === key)?.
 /** The values table, as [where, type, what it holds]. */
 const rows = (r: Parsed) => (r.preview?.kind === 'table' ? r.preview.rows.map((x) => [x.cells.path, x.cells.type, x.cells.value]) : []);
 const covered = (r: Parsed) => r.fields.reduce((n, f) => n + f.length, 0);
+/** Each byte in exactly one field without children, and each field inside its parent: what the Structure view needs. */
+function marked(r: Parsed, length: number) {
+    const hits = new Uint8Array(length);
+    const outside: string[] = [];
+    const walk = (list: Field[], parent: Field | null) => {
+        for (const f of list) {
+            if (parent && (f.offset < parent.offset || f.offset + f.length > parent.offset + parent.length)) outside.push(f.name);
+            if (f.children?.length) walk(f.children, f);
+            else for (let i = f.offset; i < f.offset + f.length; i++) hits[i]++;
+        }
+    };
+    walk(r.fields, null);
+    return { unmarked: hits.filter((h) => h === 0).length, twice: hits.filter((h) => h > 1).length, outside };
+}
+/** A field by its names from the top: "player", "x", "Value". */
+function at(r: Parsed, ...names: string[]): Field {
+    let list = r.fields;
+    let found: Field | undefined;
+    for (const n of names) {
+        found = list.find((f) => f.name === n);
+        if (!found) throw new Error(`No field ${names.join(' › ')}`);
+        list = found.children ?? [];
+    }
+    return found!;
+}
+/** A field's name, value and the specification's names for both. */
+const named = (f: Field) => [f.name, f.value, f.term, f.raw];
 /** One AMF0 variable named v. */
 const one0 = (value: number[]) => sharedObject('t', 0, [['v', value]]);
 const one3 = (value: number[]) => sharedObject('t', 3, [['v', value]]);
@@ -223,5 +250,83 @@ describe('Flash shared objects', () => {
         expect(parse(one0([0x02, 0, 2, 0xc3, 0x28])).warnings).toEqual([
             '1 of its strings aren’t valid UTF-8 (the first at byte 29): Flash Player writes UTF-8, so they’re shown with the bytes that don’t fit replaced.',
         ]);
+    });
+
+    describe('its structure', () => {
+        it('marks every byte once, each inside what it’s part of', () => {
+            for (const data of [hex(FLASH_AS2), hex(FLASH_AS3), as2SharedObject(), as3SharedObject()]) expect(marked(parse(data), data.length)).toEqual({ unmarked: 0, twice: 0, outside: [] });
+        });
+
+        it('names the header’s parts, the tag’s as the SWF specification does', () => {
+            const r = parse(as3SharedObject());
+            expect(at(r, 'Header').children!.map(named)).toEqual([
+                ['Tag', 'type 2, a shared object; its length follows', 'TagCodeAndLength', '0x00BF'],
+                ['Length', '392 bytes', 'Length', '392'],
+                ['Signature', 'TCSO', undefined, undefined],
+                ['Reserved', '00 04 00 00 00 00', undefined, undefined],
+                ['Name length', '11 bytes', undefined, '11'],
+                ['Name', 'chimera-as3', undefined, undefined],
+                ['AMF version', 'AMF3', undefined, '3'],
+            ]);
+        });
+
+        it('breaks an AMF0 value into its marker and parts, as the AMF 0 specification names them', () => {
+            const r = parse(as2SharedObject());
+            expect(at(r, 'player').children!.map((f) => [f.name, f.term])).toEqual([
+                ['Name', 'UTF-8'],
+                ['Type', 'object-marker'],
+                ['x', undefined],
+                ['me', undefined],
+                ['End', undefined],
+                ['End', undefined],
+            ]);
+            expect(at(r, 'player', 'Name').children!.map(named)).toEqual([
+                ['Length', '6 bytes', 'U16', '6'],
+                ['Text', 'player', 'UTF8-char', undefined],
+            ]);
+            expect(named(at(r, 'player', 'x', 'Value'))).toEqual(['Value', '1.5', 'DOUBLE', undefined]);
+            expect(named(at(r, 'player', 'me', 'Type'))).toEqual(['Type', 'Reference', 'reference-marker', '0x07']);
+            // The reference says what it points at, and how references are counted in this file.
+            const ref = at(r, 'player', 'me', 'Reference');
+            expect(named(ref)).toEqual(['Reference', '#1: player', 'U16', '1']);
+            expect(ref.note).toContain('counting the shared object’s own data as 0');
+            expect(at(r, 'player', 'me').note).toBe('The same object as player, by reference: not a copy of it, but it.');
+            // An object's end: an empty name and the marker 0x09.
+            expect(at(r, 'player').children![4].children!.map(named)).toEqual([
+                ['Name', 'none: the empty string', 'UTF-8-empty', '0'],
+                ['End marker', 'Object end', 'object-end-marker', '0x09'],
+            ]);
+            const when = at(parse(hex(FLASH_AS3)), 'when');
+            expect(when.children!.slice(2, 4).map(named)).toEqual([
+                ['Time', '1970-01-01 00:00:00 UTC', 'DOUBLE', '0'],
+                ['Time zone', 'UTC−05:00', 'time-zone', '300'],
+            ]);
+        });
+
+        it('says what each AMF3 U29 holds: a length, a reference, a class described here or already', () => {
+            const r = parse(as3SharedObject());
+            expect(at(r, 'player', 'Type').term).toBe('object-marker');
+            const traits = at(r, 'player', 'Class');
+            expect(named(traits)).toEqual(['Class', 'described here; dynamic, 2 sealed members', 'U29O-traits', '0x2B']);
+            expect(traits.note).toContain('The next bit, 0, says it doesn’t write its own data; the next, 1, that it is dynamic');
+            expect(named(at(r, 'player', 'Class name'))).toEqual(['Class name', 'com.example.Player', 'class-name', undefined]);
+            expect(at(r, 'player', 'Sealed member names').children!.map((f) => f.value)).toEqual(['name', 'health']);
+            expect(named(at(r, 'player', 'Class name', 'Length'))).toEqual(['Length', '18 bytes', 'U29S-value', '0x25']);
+            // The second object of the class, by its description's number; a member's name already read, by the string's.
+            expect(named(at(r, 'enemy', 'Class'))).toEqual(['Class', 'com.example.Player (description #0)', 'U29O-traits-ref', '0x01']);
+            expect(named(at(r, 'enemy', 'title', 'Name'))).toEqual(['Name', 'string #7: “title”', 'U29S-ref', '0x0E']);
+            expect(named(at(r, 'enemy', 'End of dynamic members'))).toEqual(['End of dynamic members', 'the empty string', 'UTF-8-empty', '0x01']);
+            expect(named(at(r, 'party', '[1]', 'Reference'))).toEqual(['Reference', '#1: enemy', 'U29O-ref', '0x02']);
+            expect(named(at(r, 'scores', '[0]'))).toEqual(['[0]', '3', 'U32', undefined]);
+            expect(named(at(r, 'level', 'Value'))).toEqual(['Value', '12', 'U29', '0x0C']);
+        });
+
+        it('marks the bytes of values past those broken down, in a file with more than are', () => {
+            const data = one3(amf3.array(Array.from({ length: 20_000 }, () => amf3.integer(1))));
+            const r = parse(data);
+            expect(r.warnings).toEqual([]);
+            expect(marked(r, data.length)).toEqual({ unmarked: 0, twice: 0, outside: [] });
+            expect(at(r, 'v', 'Not broken down').note).toBe('More of it, not shown part by part: a file this big has more values than are broken down here.');
+        });
     });
 });

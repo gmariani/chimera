@@ -1,6 +1,6 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { Entry, Field, FormatParser, TableRow } from '../../core/types';
-import { amfField, AmfReader, Cut, memberPath, Stop, type AmfValue, type ReferenceRule } from './amf';
+import { amfField, AmfReader, Cut, grouped, memberPath, Stop, type AmfValue, type ReferenceRule } from './amf';
 import { sniffSol } from './sniff';
 
 /**
@@ -33,6 +33,8 @@ const RULES: Record<ReferenceRule, string> = {
 interface Variable {
     name: string;
     at: number;
+    /** Its name's bytes. */
+    nameField: Field;
     value: AmfValue;
     /** Where its ending byte is, and what it is. */
     end: number;
@@ -55,11 +57,13 @@ function readBody(data: Uint8Array, start: number, end: number, amf3: boolean, r
         const at = reader.pos;
         let name = '';
         try {
-            name = amf3 ? reader.string3().text : reader.utf();
+            const read = amf3 ? reader.string3() : reader.utf();
+            name = read.text;
+            const nameField = grouped('Name', read.fields, name, amf3 ? 'UTF-8-vr' : 'UTF-8');
             const value = amf3 ? reader.read3(memberPath('', name), 0) : reader.read0(memberPath('', name), 0);
             const trailerAt = reader.pos;
             const trailer = reader.u8();
-            variables.push({ name, at, value, end: trailerAt, trailer });
+            variables.push({ name, at, nameField, value, end: trailerAt, trailer });
         } catch (e) {
             if (e instanceof Cut) stopped = `It ends partway through ${name ? `the variable “${name}”` : 'a variable'}: it’s been cut short, and only the variables before it are shown.`;
             else if (e instanceof Stop) stopped = e.message;
@@ -96,19 +100,34 @@ const parser: FormatParser = {
                 offset: 0,
                 length: bodyAt,
                 value: name,
+                note: 'The tag the shared object is in, its name, and the version of AMF its values are written in.',
                 children: [
-                    field('Tag', 0, 2, 'type 2, a shared object', 'Its type (the top 10 bits) and 0x3F: the length follows, as 32 bits.'),
-                    field('Length', 2, 4, bytesLabel(said), 'What follows, to the end of the tag.'),
-                    field('Signature', 6, 4, 'TCSO'),
-                    field('Reserved', 10, 6, hexBytes(pad), 'Always 00 04 00 00 00 00.'),
-                    field('Name length', 16, 2, bytesLabel(nameLength)),
-                    field('Name', 18, nameLength, name, 'The name the movie gave it.'),
+                    field(
+                        'Tag',
+                        0,
+                        2,
+                        'type 2, a shared object; its length follows',
+                        'Its type in the top 10 bits (2, a shared object), and in the bottom 6 its length, or 0x3F (63) when the length follows as 32 bits, as it always does here. Big-endian, unlike a SWF’s tags.',
+                        'TagCodeAndLength',
+                        '0x00BF'
+                    ),
+                    field('Length', 2, 4, bytesLabel(said), 'How many bytes of the shared object follow, to the end of its tag: big-endian.', 'Length', said),
+                    field('Signature', 6, 4, 'TCSO', 'What says it’s a shared object.'),
+                    field('Reserved', 10, 6, hexBytes(pad), 'Always 00 04 00 00 00 00: what it means isn’t known.'),
+                    field('Name length', 16, 2, bytesLabel(nameLength), 'How many bytes the name is, as 16 bits.', undefined, nameLength),
+                    ...(nameLength ? [field('Name', 18, nameLength, name, 'The name the movie gave it, in UTF-8: Flash Player saves it as this name, with .sol after it.')] : []),
                     field(
                         'AMF version',
                         versionAt,
                         4,
-                        version,
-                        version === 3 ? 'AMF3: written by ActionScript 3.' : version === 0 ? 'AMF0: written by ActionScript 1 or 2, or 3 told to use AMF0.' : 'Not a version there is.'
+                        version === 3 ? 'AMF3' : version === 0 ? 'AMF0' : version,
+                        version === 3
+                            ? 'Its values are in AMF3, as ActionScript 3 writes them.'
+                            : version === 0
+                              ? 'Its values are in AMF0, as ActionScript 1 and 2 write them, and 3 when told to.'
+                              : 'Not a version there is: there are only 0 and 3.',
+                        undefined,
+                        version
                     ),
                 ],
             },
@@ -162,7 +181,7 @@ const parser: FormatParser = {
                 values++;
                 if (rows.length < MOST_ROWS) rows.push({ group: 'Values', cells: { path: v.path, type: v.type, value: shortened(v.text) } });
                 if (v.bytes && !v.target)
-                    entries.push({ name: `${v.path || 'data'}.bin`, label: v.path, offset: v.parts.find((p) => p.name === 'Bytes')?.at ?? v.at, size: v.bytes.length, data: v.bytes });
+                    entries.push({ name: `${v.path || 'data'}.bin`, label: v.path, offset: v.parts.find((p) => p.name === 'Bytes')?.offset ?? v.at, size: v.bytes.length, data: v.bytes });
                 if (!v.target) for (const c of v.children ?? []) walk(c.value, depth + 1);
             };
             for (const v of variables) walk(v.value, 0);
@@ -177,9 +196,9 @@ const parser: FormatParser = {
             const readTo = variables.length ? variables[variables.length - 1].end + 1 : bodyAt;
             if (stopped && readTo < end) notRead = field('Not read', readTo, end - readTo, bytesLabel(end - readTo), 'The variable reading stopped in, and what follows it (see the warning).');
             for (const v of variables) {
-                const f = valueField(v.name, v.at, v.value, [{ name: 'Name', offset: v.at, length: v.value.at - v.at, value: v.name }]);
+                const f = valueField(v.name, v.at, v.value, [v.nameField]);
                 f.length = v.end + 1 - v.at;
-                f.children?.push(field('End', v.end, 1, v.trailer, 'A byte 0 after each variable.'));
+                f.children?.push(field('End', v.end, 1, v.trailer, v.trailer ? 'Not the byte 0 that ends every variable.' : 'The byte 0 that ends every variable.'));
                 fields.push(f);
             }
         }
@@ -206,11 +225,20 @@ const parser: FormatParser = {
                 offset: p,
                 length: headLength + length,
                 value: path,
+                note: 'A second tag, which some files have: the path the shared object was saved under.',
                 children: [
-                    field('Tag', p, 2, 'type 3, a path'),
-                    ...(headLength === 6 ? [field('Length', p + 2, 4, bytesLabel(length))] : []),
-                    field('Path length', p + headLength, 2, bytesLabel(pathLength)),
-                    field('Path', p + headLength + 2, length - 2, path, 'Where the shared object was saved: the movie’s address and the name.'),
+                    field(
+                        'Tag',
+                        p,
+                        2,
+                        `type 3, a path${headLength === 6 ? '; its length follows' : `, ${bytesLabel(length)}`}`,
+                        `Its type in the top 10 bits (3, a path), and in the bottom 6 its length${headLength === 6 ? ', or 0x3F (63) when the length follows as 32 bits, as it does here' : ''}. Big-endian.`,
+                        'TagCodeAndLength',
+                        `0x${head.toString(16).toUpperCase().padStart(4, '0')}`
+                    ),
+                    ...(headLength === 6 ? [field('Length', p + 2, 4, bytesLabel(length), 'How many bytes of the tag follow: big-endian.', 'Length', length)] : []),
+                    ...(length >= 2 ? [field('Path length', p + headLength, 2, bytesLabel(pathLength), 'How many bytes the path is, as 16 bits.', undefined, pathLength)] : []),
+                    ...(length > 2 ? [field('Path', p + headLength + 2, length - 2, path, 'Where the shared object was saved: the movie’s address and the name, in UTF-8.')] : []),
                 ],
             });
             summary.push(['Saved under', path]);
