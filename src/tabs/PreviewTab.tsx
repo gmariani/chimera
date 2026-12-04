@@ -52,12 +52,15 @@ export function PreviewTab({
     fileName,
     data,
     onOpenName,
+    onShowPlace,
 }: {
     preview: UiPreview;
     fileName: string;
     /** The file's bytes: what a Flash movie's preview plays. */
     data: Uint8Array;
     /** Opens the first of these files found among the files in use; false if none is. */ onOpenName?: (names: string[]) => Promise<boolean>;
+    /** Shows these bytes in the Structure view. */
+    onShowPlace?: (place: { offset: number; length: number }) => void;
 }) {
     switch (preview.kind) {
         case 'images':
@@ -87,7 +90,7 @@ export function PreviewTab({
         case 'flash':
             return <FlashPreview width={preview.width} height={preview.height} data={data} />;
         case 'table':
-            return <TablePreview columns={preview.columns} groups={preview.groups} rows={preview.rows} onOpenName={onOpenName} />;
+            return <TablePreview columns={preview.columns} groups={preview.groups} rows={preview.rows} onOpenName={onOpenName} onShowPlace={onShowPlace} />;
         case 'dialog':
             return <DialogPreview preview={preview} />;
         case 'document':
@@ -106,7 +109,7 @@ export function PreviewTab({
                     {preview.items.map((item, i) => (
                         <section key={i} className='mb-5'>
                             <SectionTitle className='mb-3'>{item.title}</SectionTitle>
-                            <PreviewTab preview={item.preview} fileName={fileName} data={data} onOpenName={onOpenName} />
+                            <PreviewTab preview={item.preview} fileName={fileName} data={data} onOpenName={onOpenName} onShowPlace={onShowPlace} />
                         </section>
                     ))}
                 </>

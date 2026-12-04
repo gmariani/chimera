@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Parsed } from '../../core/types';
+import type { Field, Parsed } from '../../core/types';
 import { gameDir } from '../../testing/game-data';
 import { detect } from '../index';
 import { inspect } from '../inspect';
@@ -17,6 +17,8 @@ async function read(data: Uint8Array, name = 'test.pdf') {
     return { ...r, parsed: r.parsed, alerts: r.checks.filter((c) => c.level === 'danger').map((c) => c.text) };
 }
 const summary = (p: Parsed, key: string) => p.summary.find(([k]) => k === key)?.[1];
+/** Every field, depth first. */
+const flatten = (fields: Field[]): Field[] => fields.flatMap((f) => [f, ...flatten(f.children ?? [])]);
 function preview(p: Parsed, title: string) {
     const items = p.preview?.kind === 'stack' ? p.preview.items : [];
     return items.find((i) => i.title.startsWith(title))?.preview;
@@ -53,7 +55,18 @@ describe('PDF: reading', () => {
         expect(summary(r.parsed, 'Created')).toBe('2026-11-28 12:00:00 UTC');
         expect(pageText(r.parsed)).toBe('Page 1\n\nHello from Chimera.\n\n\nPage 2\n\nThe second page.');
         const fields = r.parsed.fields;
-        expect(fields[0]).toMatchObject({ name: 'Header', offset: 0, value: '%PDF-1.7' });
+        // Laid out as section 7.5.1 has it: a header, a body, a cross-reference table and a trailer.
+        expect(fields.map((f) => [f.name, f.term])).toEqual([
+            ['Header', 'File Header'],
+            ['Body', 'File Body'],
+            ['Cross-reference table', 'Cross-Reference Table'],
+            ['Trailer', 'File Trailer'],
+        ]);
+        expect(fields[0].children).toMatchObject([
+            { name: 'Version', offset: 0, value: 'PDF 1.7', term: 'Header Line', raw: '%PDF-1.7' },
+            { name: 'Binary marker', term: 'Binary Marker' },
+        ]);
+        expect(fields[3].children!.map((f) => f.term)).toEqual(['trailer', '<< >>', 'startxref', '%%EOF']);
         // Nothing is left over: the fields run to the file's end.
         const last = fields.at(-1)!;
         expect(last.offset + last.length).toBe(document('').length);
@@ -74,7 +87,16 @@ describe('PDF: reading', () => {
         expect(r.parsed.warnings).toEqual([]);
         expect(summary(r.parsed, 'Updates')).toBe('1 after the original: 1 object changed, 0 added');
         expect(pageText(r.parsed)).toContain('Changed later.');
-        expect(r.parsed.fields.map((f) => f.name)).toEqual(['Header', 'Binary marker', 'Original', 'Update 1']);
+        // Laid out as section 7.5.6's figure 3 has it: the original parts, then a body, cross-reference section and trailer for each update.
+        expect(r.parsed.fields.map((f) => f.term)).toEqual([
+            'File Header',
+            'Original Body',
+            'Original Cross-Reference Section',
+            'Original Trailer',
+            'Body Update 1',
+            'Cross-Reference Section 1',
+            'Updated Trailer 1',
+        ]);
     });
 
     it('shows the XMP metadata as XML', async () => {
@@ -320,6 +342,29 @@ describe('PDF: what it does', () => {
         expect(table?.kind === 'table' && table.rows[0].cells).toMatchObject({ what: 'JavaScript', trigger: 'when it opens', object: '20' });
     });
 
+    it('says what a named action does where it’s referred to, and where its object is for the structure', async () => {
+        const data = document('/OpenAction 20 0 R', [{ num: 20, value: '<< /S /Named /N /Print >>' }]);
+        const r = await read(data);
+        expect(r.alerts).toEqual([]);
+        const table = preview(r.parsed, 'Active content');
+        const row = table?.kind === 'table' ? table.rows[0] : null;
+        expect(row?.cells).toMatchObject({ what: 'Named', trigger: 'when it opens', detail: 'Does the reader’s “Print”', object: '20' });
+        // The place is the whole object, from "20 0 obj" to its "endobj".
+        const place = row!.places!.object;
+        expect(asText(data.subarray(place.offset, place.offset + place.length)).trim()).toBe('20 0 obj\n<< /S /Named /N /Print >>\nendobj');
+        // In the structure: the catalog's reference says what it leads to, the object what it does, and /N what it is here.
+        const all = flatten(r.parsed.fields);
+        expect(all.find((f) => f.term === '/OpenAction')?.value).toBe('20 0 R → Action (Named): does the reader’s “Print”');
+        expect(all.find((f) => f.name === 'Object 20')?.value).toBe('Action (Named): does the reader’s “Print”');
+        expect(all.find((f) => f.term === '/N')?.note).toMatch(/^Which of the reader’s own commands it runs/);
+        expect(all.find((f) => f.term === '/Pages')?.value).toBe('2 0 R → Page tree node');
+        // An object in an object stream is shown by the stream it's in.
+        const packed = await read(document('/OpenAction 20 0 R', [{ num: 20, value: '<< /S /Named /N /Print >>' }], { version: '1.5', xrefStream: 22, objectStream: { num: 21, objects: [1, 20] } }));
+        const inStream = preview(packed.parsed, 'Active content');
+        const at = inStream?.kind === 'table' ? inStream.rows[0].places?.object : undefined;
+        expect(flatten(packed.parsed.fields).find((f) => f.offset === at?.offset && f.length === at?.length)?.name).toBe('Object 21');
+    });
+
     it('finds document-level scripts in the names tree', async () => {
         const r = await read(document('/Names << /JavaScript 20 0 R >>', [{ num: 20, value: '<< /Names [(init) << /S /JavaScript /JS (this.print\\(\\);) >>] >>' }]));
         const table = preview(r.parsed, 'Active content');
@@ -498,5 +543,118 @@ describe.skipIf(!manuals.length)('PDF: the C&C manuals', () => {
             expect(f.format.id, e.label).toBe('cff');
             expect([...f.parsed.warnings, ...f.checks.filter((c) => c.level !== 'info').map((c) => c.text)], e.label).toEqual([]);
         }
+    });
+});
+
+describe('PDF: its structure', () => {
+    /** The first field with this term under the object numbered `num`. */
+    const inObject = (p: Parsed, num: number, term: string) => {
+        const object = flatten(p.fields).find((f) => f.name === `Object ${num}`);
+        expect(object, `object ${num} is in the structure`).toBeDefined();
+        return flatten(object!.children ?? []).find((f) => f.term === term);
+    };
+
+    it('names each key for the dictionary it’s in, which it can only know by what refers to it', async () => {
+        const r = await read(
+            document('/Outlines 20 0 R', [
+                { num: 20, value: '<< /Type /Outlines /First 21 0 R /Last 21 0 R /Count 1 >>' },
+                { num: 21, value: '<< /Title (One) /Parent 20 0 R /Dest [3 0 R /Fit] >>' },
+            ])
+        );
+        // /First is an object stream's “where the objects start” elsewhere; in the outline root it's the first bookmark.
+        expect(inObject(r.parsed, 20, '/First')).toMatchObject({ name: 'First bookmark', value: '21 0 R → Bookmark', raw: '21 0 R' });
+        expect(inObject(r.parsed, 20, '/Count')?.name).toBe('Open bookmarks');
+        // The bookmark has no /Type: it's known by the root's /First, and the trailer's /Info leads to the document information.
+        const all = flatten(r.parsed.fields);
+        expect(all.find((f) => f.name === 'Object 21')?.value).toBe('Bookmark');
+        expect(all.find((f) => f.name === 'Object 8')?.value).toBe('Document information');
+        expect(inObject(r.parsed, 21, '/Dest')).toMatchObject({ name: 'Goes to', value: '3 0 R → Page, showing the whole page' });
+        expect(inObject(r.parsed, 8, '/CreationDate')).toMatchObject({ name: 'Created', value: '2026-11-28 12:00:00 UTC', raw: '(D:20261128120000Z)' });
+        expect(inObject(r.parsed, 8, '/Producer')?.note).toMatch(/UTF-16: its first two bytes, FE FF/);
+        expect(inObject(r.parsed, 2, '/MediaBox')?.value).toBe('612 × 792 points: 8.5 × 11 inches (Letter)');
+        expect(inObject(r.parsed, 4, '/Filter')).toMatchObject({ name: 'Filters', value: 'Deflate (zlib) compression', raw: '/FlateDecode' });
+        expect(inObject(r.parsed, 2, '/Type')).toMatchObject({ value: 'Page tree node', raw: '/Pages' });
+    });
+
+    it('says what flags and named values mean, and which bits mean nothing', async () => {
+        const r = await read(
+            document('/AcroForm << /Fields [] /SigFlags 3 >>', [
+                { num: 20, value: '<< /Type /FontDescriptor /FontName /Serif /Flags 34 /ItalicAngle 0 >>' },
+                { num: 21, value: '<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /F 4100 >>' },
+            ])
+        );
+        expect(inObject(r.parsed, 20, '/Flags')?.value).toBe('Serif, nonsymbolic');
+        expect(inObject(r.parsed, 21, '/F')?.value).toBe('Printed; and bit 13, which mean nothing');
+        expect(inObject(r.parsed, 21, '/Subtype')?.value).toBe('A note (a sticky note’s icon)');
+        expect(inObject(r.parsed, 1, '/SigFlags')?.value).toBe('Has signatures, may only be added to');
+    });
+
+    it('says what an encryption dictionary’s permissions and filter are, not a stream’s', async () => {
+        const r = await read(document('', [], { encrypt: 'rc4' }));
+        const encrypt = flatten(r.parsed.fields).find((f) => f.term === '/Encrypt');
+        const num = Number(/^(\d+) 0 R/.exec(encrypt?.raw ?? '')?.[1]);
+        expect(inObject(r.parsed, num, '/Filter')).toMatchObject({ name: 'Security handler', value: 'Standard (passwords)' });
+        expect(inObject(r.parsed, num, '/P')?.value).toMatch(/^May print/);
+        expect(inObject(r.parsed, num, '/O')?.value).toMatch(/^32 bytes: /);
+    });
+
+    it('breaks the header, keywords and cross-reference entries into their parts, every byte in one', async () => {
+        const data = document('');
+        const r = await read(data);
+        const object = flatten(r.parsed.fields).find((f) => f.name === 'Object 1')!;
+        expect(object.term).toBe('1 0 obj');
+        const header = object.children![0];
+        expect(header.children!.map((f) => [f.term, asText(data.subarray(f.offset, f.offset + f.length))])).toEqual([
+            ['Object Number', '1 '],
+            ['Generation Number', '0 '],
+            ['obj', 'obj\n'],
+        ]);
+        const dict = object.children![1];
+        expect([dict.children![0].term, dict.children!.at(-1)!.term]).toEqual(['<<', '>>']);
+        expect(object.children!.at(-1)?.term).toBe('endobj');
+        const stream = flatten(r.parsed.fields).find((f) => f.name === 'Object 4')!;
+        expect(stream.children!.map((f) => f.term)).toEqual(['4 0 obj', '<< >>', 'stream', 'Stream Data', 'endstream', 'endobj']);
+        // A cross-reference entry: 10 digits, 5 digits, n or f, two bytes of end of line, 20 bytes in all.
+        const entry = flatten(r.parsed.fields).find((f) => f.name === 'Entry for object 1')!;
+        expect(entry.children!.map((f) => [f.term, f.raw ?? asText(data.subarray(f.offset, f.offset + f.length))])).toEqual([
+            ['nnnnnnnnnn', '0000000015'],
+            ['ggggg', '00000'],
+            ['n', 'n'],
+            ['eol', '\r\n'],
+        ]);
+        expect(entry.children!.at(-1)?.value).toBe('CR LF');
+        expect(entry.children!.reduce((t, f) => t + f.length, 0)).toBe(20);
+        expect(flatten(r.parsed.fields).find((f) => f.term === 'startxref')?.value).toMatch(/^byte \d/);
+    });
+
+    it('keeps a cross-reference stream in the body, as the object it is, and leaves the trailer only startxref and %%EOF', async () => {
+        const r = await read(document('', [], { version: '1.5', xrefStream: 10, objectStream: { num: 9, objects: [1, 2, 3, 5, 7, 8] } }));
+        const fields = r.parsed.fields;
+        expect(fields.map((f) => f.term)).toEqual(['File Header', 'File Body', 'File Trailer']);
+        expect(fields[1].children!.at(-1)).toMatchObject({ name: 'Object 10', value: 'XRef stream' });
+        expect(fields[2].children!.map((f) => f.term)).toEqual(['startxref', '%%EOF']);
+        expect(fields[2].note).toMatch(/the stream’s dictionary does the trailer dictionary’s work/);
+    });
+
+    it('knows an array’s items by the key that leads to it, even through a reference', async () => {
+        const icc = deflate(new Uint8Array(16));
+        // The first page's content is an array of both pages' streams, given by reference; its color space is an ICC profile.
+        const objects = plainDocument().map((o) =>
+            o.num === 3 ? { ...o, value: '<< /Type /Page /Parent 2 0 R /Contents 21 0 R /Resources << /Font << /F1 7 0 R >> /ColorSpace << /CS0 [/ICCBased 22 0 R] >> >> >>' } : o
+        );
+        const r = await read(buildPdf([...objects, { num: 21, value: '[4 0 R 6 0 R]' }, { num: 22, value: '<< /N 3 /Filter /FlateDecode >>', stream: icc }], { trailer: TRAILER }));
+        const all = flatten(r.parsed.fields);
+        expect(all.find((f) => f.name === 'Object 21')?.value).toBe('Page contents');
+        expect(all.find((f) => f.name === 'Object 22')?.value).toBe('ICC profile');
+        expect(inObject(r.parsed, 22, '/N')?.name).toBe('Components');
+    });
+
+    it('says a key isn’t one it knows for its dictionary, and what a key written with escapes is', async () => {
+        const r = await read(document('/MyOwnKey 1 /Open#41ction 20 0 R', [{ num: 20, value: '<< /S /Named /N /NextPage >>' }]));
+        expect(inObject(r.parsed, 1, '/MyOwnKey')?.note).toBe('Not one of the keys .chimera knows for a catalog: it may be a program’s own, which readers ignore.');
+        const escaped = inObject(r.parsed, 1, '/Open#41ction');
+        expect(escaped?.name).toBe('When it opens');
+        expect(escaped?.note).toMatch(/^Written with escapes \(#xx for a byte\), but it’s \/OpenAction/);
+        expect(inObject(r.parsed, 20, '/N')?.value).toBe('Go to the next page');
     });
 });

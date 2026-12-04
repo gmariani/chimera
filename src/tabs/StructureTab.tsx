@@ -6,7 +6,7 @@ import { HexView } from '../components/HexView';
 import { StructureTree, type Naming } from '../components/StructureTree';
 import { Muted } from '../components/ui';
 import { download, safeName } from '../lib/download';
-import { fieldAt, leaves, pathAt, pathKey, type FieldPath } from '../lib/fields';
+import { fieldAt, leaves, pathAt, pathKey, pathOf, type FieldPath } from '../lib/fields';
 
 // How the tree names a file's parts, kept between visits.
 const NAMING_KEY = 'chimera:structure-naming';
@@ -28,7 +28,18 @@ function storeNaming(naming: Naming) {
 }
 
 /** The structure tree beside the hex dump: pick a field to see its bytes, or a byte to see its field. */
-export function StructureTab({ data, parsed, fileName }: { data: Uint8Array; parsed: Pick<Parsed, 'fields' | 'overlays'>; fileName: string }) {
+export function StructureTab({
+    data,
+    parsed,
+    fileName,
+    place,
+}: {
+    data: Uint8Array;
+    parsed: Pick<Parsed, 'fields' | 'overlays'>;
+    fileName: string;
+    /** Bytes to show, asked for from elsewhere (a preview's table): the field that is them is picked and opened. */
+    place?: { offset: number; length: number; n: number } | null;
+}) {
     const [selected, setSelected] = useState<FieldPath | null>(null);
     const [hovered, setHovered] = useState<Field | null>(null);
     const [naming, setNaming] = useState<Naming>(storedNaming);
@@ -54,6 +65,19 @@ export function StructureTab({ data, parsed, fileName }: { data: Uint8Array; par
             else next.add(key);
             return next;
         });
+
+    // A request to show some bytes, taken once when it arrives: their field picked, and it and what it's in opened.
+    const [placed, setPlaced] = useState<typeof place>(null);
+    if (place && place !== placed) {
+        setPlaced(place);
+        const path = pathOf(parsed.fields, place.offset, place.length);
+        if (path) {
+            const next = new Set(expanded);
+            for (let i = 1; i <= path.length; i++) next.add(pathKey(path.slice(0, i)));
+            setExpanded(next);
+            setSelected(path);
+        }
+    }
 
     const pick = (offset: number) => {
         const path = pathAt(parsed.fields, offset);

@@ -52,6 +52,12 @@ export function Inspector({
     const allNames = library.names;
     const state = useParsed(file, allNames, { version: library.version, near });
     const [tab, setTab] = useRemembered<TabKey | null>(memory, 'tab', null);
+    // Bytes a preview asked the Structure view to show; `n` tells one request from the next for the same bytes.
+    const [place, setPlace] = useState<{ offset: number; length: number; n: number } | null>(null);
+    const showPlace = (p: { offset: number; length: number }) => {
+        setPlace((last) => ({ ...p, n: (last?.n ?? 0) + 1 }));
+        setTab('structure');
+    };
     // "See which": the linked files' list of what's missing, scrolled into view once it's shown (it may be the tab already).
     const [reveal, setReveal] = useState(0);
     const views = useRef<HTMLElement>(null);
@@ -254,7 +260,7 @@ export function Inspector({
                             {parsed.preview && (
                                 <Tab.Pane eventKey='preview' className='frame-pad'>
                                     <Guard what='preview'>
-                                        <PreviewTab preview={parsed.preview} fileName={file.name} data={file.data} onOpenName={openName} />
+                                        <PreviewTab preview={parsed.preview} fileName={file.name} data={file.data} onOpenName={openName} onShowPlace={showPlace} />
                                     </Guard>
                                 </Tab.Pane>
                             )}
@@ -268,7 +274,7 @@ export function Inspector({
                             {/* Edge to edge: the tree and the bytes are cells of the frame. */}
                             <Tab.Pane eventKey='structure'>
                                 <Guard what='structure view'>
-                                    <StructureTab data={file.data} parsed={parsed} fileName={file.name} />
+                                    <StructureTab data={file.data} parsed={parsed} fileName={file.name} place={place} />
                                 </Guard>
                             </Tab.Pane>
                         </Tab.Content>

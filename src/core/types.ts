@@ -123,6 +123,8 @@ export interface TableRow {
     cells: Record<string, string>;
     /** For a column, the files its cell can open: the first one found among the files in use. */
     files?: Record<string, string[]>;
+    /** For a column, where in the file what its cell names is: picking the cell shows those bytes in the Structure view. */
+    places?: Record<string, { offset: number; length: number }>;
 }
 
 export type Preview =

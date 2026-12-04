@@ -116,6 +116,8 @@ export interface PdfDocument {
     linearized: Dict | null;
     /** Every object a reader would see, and those only in older revisions or that the table doesn't list. */
     all: IndirectObject[];
+    /** Each object number's current version, as a reader finds it. */
+    current: Map<number, IndirectObject>;
     /**
      * Objects a reader would see that nothing refers to: no chain of references from the trailer reaches them, so no
      * reader shows or runs them (pdf-parser's "unreferenced objects"). Those found by place, not by reference, aren't
@@ -759,6 +761,7 @@ export function readDocument(file: PdfFile): PdfDocument {
         outlines,
         linearized,
         all,
+        current,
         unreferenced,
         warnings,
         alerts,

@@ -7,7 +7,8 @@ import { kindOf, readDocument } from './document';
 import { fileFields } from './fields';
 import { readFile, type IndirectObject, type PdfFile } from './file';
 import { pictureFile } from './images';
-import { Dict, Name, Str, Stream, WHITE, DELIMITER, type Value } from './syntax';
+import { DICTS, dictKind, roles } from './keys';
+import { Dict, Name, Ref, Str, Stream, WHITE, DELIMITER, type Value } from './syntax';
 import { pageText } from './text';
 
 /**
@@ -35,6 +36,8 @@ const ENTRY_BUDGET = 256 << 20;
 const TEXT_PAGES = 2000;
 /** Rows in the objects table, at most. */
 const TABLE_ROWS = 20_000;
+/** What kindOf says of objects it can't tell more about: what refers to them can. */
+const GENERIC_KINDS = new Set(['Dictionary', 'Stream', 'Array', 'Number']);
 
 /** Names worth counting, as stored and as read, and what each means (pdfid's list, and what it's for). */
 const KEYWORDS: [string, string][] = [
@@ -437,6 +440,12 @@ const parser: FormatParser = {
                     maxLines: 40,
                 },
             });
+        /** Where an object is, for the Structure view: its own bytes, or the object stream it's in. */
+        const placeOf = (num: number | null): TableRow['places'] => {
+            const o = num === null ? undefined : doc.current.get(num);
+            const at = o?.from ? doc.current.get(o.from.stream) : o;
+            return at && !at.from ? { object: { offset: at.at, length: at.end - at.at } } : undefined;
+        };
         const activeRows: TableRow[] = [];
         for (const a of doc.actions)
             activeRows.push({
@@ -447,6 +456,7 @@ const parser: FormatParser = {
                           ? 'Reaches outside the file'
                           : 'Other actions',
                 cells: { what: a.type, trigger: a.trigger ?? 'nothing sets it off', detail: a.detail, object: a.object !== null ? String(a.object) : '' },
+                places: placeOf(a.object),
             });
         for (const a of doc.attachments)
             activeRows.push({
@@ -457,6 +467,7 @@ const parser: FormatParser = {
                     detail: [a.size !== null ? bytesLabel(a.size) : a.data ? bytesLabel(a.data.length) : '', a.mime, a.runs, a.description, a.problem].filter(Boolean).join('; '),
                     object: a.object !== null ? String(a.object) : '',
                 },
+                places: placeOf(a.object),
             });
         for (const s of doc.signatures)
             activeRows.push({
@@ -477,6 +488,7 @@ const parser: FormatParser = {
                         .join('; '),
                     object: s.object !== null ? String(s.object) : '',
                 },
+                places: placeOf(s.object),
             });
         if (activeRows.length)
             items.push({
@@ -544,6 +556,7 @@ const parser: FormatParser = {
                         : '',
                     note: [...(notes.get(o) ?? []), o.stream?.problem ?? ''].filter(Boolean).join('; '),
                 },
+                ...(o.from ? {} : { places: { num: { offset: o.at, length: o.end - o.at } } }),
             });
         }
         items.push({
@@ -623,12 +636,27 @@ const parser: FormatParser = {
 
         const last = file.pieces.findLast((p) => p.kind !== 'junk');
         const end = last ? (last.kind === 'object' ? last.object.end : last.kind === 'xref' ? last.section.end : last.end) : file.headerEnd;
-        const fields = fileFields(file, revisionOf, revisions, (o) => {
-            const kind = kindOf(o.value);
+        // What an action does, by the object it's in, for the object's line in the structure ("Does" made "does", "JavaScript" kept).
+        const doing = new Map<number, string>();
+        for (const a of doc.actions) if (a.object !== null && !doing.has(a.object)) doing.set(a.object, a.detail);
+        // What objects with no /Type of their own are, by what refers to them: "Document information", not "Dictionary".
+        const objectRoles = roles(file.trailer, doc.current);
+        const about = (o: IndirectObject) => {
+            const own = kindOf(o.value);
+            const role = objectRoles.get(o.num);
             const d = o.value instanceof Stream ? o.value.dict : o.value instanceof Dict ? o.value : null;
-            const extra = d?.name('BaseFont') ?? (d?.name('S') ? '' : '');
+            // Its kind in words: "Bookmarks" for /Type /Outlines, "Document information" for the dictionary /Info leads to.
+            const known = d ? dictKind(d, o.value instanceof Stream, role) : role;
+            const kind = known && DICTS[known] && (GENERIC_KINDS.has(own) || own === d?.name('Type')) ? DICTS[known].name : own;
+            const does = doing.get(o.num);
+            const extra = d?.name('BaseFont') ?? (does && doc.current.get(o.num) === o ? (/^[A-Z][a-z]/.test(does) ? `${does[0].toLowerCase()}${does.slice(1)}` : does) : '');
             return extra ? `${kind}: ${extra}` : kind;
-        });
+        };
+        const refWords = (ref: Ref) => {
+            const o = doc.current.get(ref.num);
+            return o ? `${ref} → ${about(o)}` : `${ref} → nothing: there’s no object ${ref.num}`;
+        };
+        const fields = fileFields({ file, revisionOf, revisions, about, refWords, roles: objectRoles });
 
         return {
             title: `PDF document${security ? ', encrypted' : ''}`,

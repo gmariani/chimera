@@ -9,7 +9,20 @@ const PAGE = 500;
  * Rows of values in groups: pick a group, filter, sort by any column. A cell
  * that names files opens the first one found among the files in use.
  */
-export function TablePreview({ columns, groups, rows, onOpenName }: { columns: TableColumn[]; groups: string[]; rows: TableRow[]; onOpenName?: (names: string[]) => Promise<boolean> }) {
+export function TablePreview({
+    columns,
+    groups,
+    rows,
+    onOpenName,
+    onShowPlace,
+}: {
+    columns: TableColumn[];
+    groups: string[];
+    rows: TableRow[];
+    onOpenName?: (names: string[]) => Promise<boolean>;
+    /** Shows these bytes in the Structure view: what a cell with a place does when it's picked. */
+    onShowPlace?: (place: { offset: number; length: number }) => void;
+}) {
     const [group, setGroup] = useState('');
     const [filter, setFilter] = useState('');
     const [sort, setSort] = useState<{ key: string; descending: boolean } | null>(null);
@@ -75,9 +88,19 @@ export function TablePreview({ columns, groups, rows, onOpenName }: { columns: T
                                 {columns.map((c) => {
                                     const value = r.cells[c.key] ?? '';
                                     const files = r.files?.[c.key];
+                                    const place = onShowPlace && value ? r.places?.[c.key] : undefined;
                                     return (
                                         <td key={c.key} className={c.numeric ? 'text-end font-monospace' : c.key === 'id' ? 'font-monospace' : ''}>
-                                            {files?.length && value ? (
+                                            {place ? (
+                                                <button
+                                                    type='button'
+                                                    className='btn btn-link btn-sm p-0 font-monospace'
+                                                    title='Show it in the structure'
+                                                    aria-label={`${value}: show it in the structure`}
+                                                    onClick={() => onShowPlace!(place)}>
+                                                    {value}
+                                                </button>
+                                            ) : files?.length && value ? (
                                                 <button
                                                     type='button'
                                                     className={`btn btn-link btn-sm p-0 text-start font-monospace ${value.includes('(not in') ? 'link-secondary' : ''}`}

@@ -27,6 +27,23 @@ export function pathAt(fields: Field[], offset: number): FieldPath | null {
     return deeper ? [index, ...deeper] : [index];
 }
 
+/**
+ * The field that is exactly these bytes, the deepest when several are, or else the most specific covering the first of
+ * them: what a preview's "show it in the structure" picks.
+ */
+export function pathOf(fields: Field[], offset: number, length: number): FieldPath | null {
+    const index = fields.findIndex((f) => contains(f, offset) || (f.length === 0 && f.offset === offset && length === 0));
+    if (index < 0) return null;
+    const f = fields[index];
+    const deeper = f.children ? pathOf(f.children, offset, length) : null;
+    if (deeper) {
+        const inner = fieldAt(f.children!, deeper)!;
+        // Below an exact match, only another exact match is better.
+        if (!(f.offset === offset && f.length === length) || (inner.offset === offset && inner.length === length)) return [index, ...deeper];
+    }
+    return [index];
+}
+
 /** Fields with no children, in byte order: these are what the hex view colors. */
 export interface Leaf {
     offset: number;
