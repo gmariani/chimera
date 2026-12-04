@@ -164,3 +164,20 @@ export function inflate(
         }
     }
 }
+
+/** The Adler-32 check (RFC 1950) a zlib stream ends with. */
+export function adler32(data: Uint8Array): number {
+    let a = 1;
+    let b = 0;
+    for (let i = 0; i < data.length;) {
+        // 5552 bytes is the most that can be added before the sums need reducing (zlib's NMAX).
+        const stop = Math.min(data.length, i + 5552);
+        for (; i < stop; i++) {
+            a += data[i];
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+}

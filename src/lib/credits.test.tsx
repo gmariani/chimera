@@ -19,9 +19,10 @@ describe('credits', () => {
         expect(Object.keys(PORTED_SOURCES).sort()).toEqual([...files].sort());
         for (const f of files) {
             const notice = noticeOf(PORTED_SOURCES[f]);
-            // A copyright line, or (ScummVM's) its developers named as the owners, and the terms.
-            expect(notice, f).toMatch(/Copyright|legal property of its developers/);
-            expect(notice, f).toMatch(/Permission|General Public License/);
+            // A copyright line, or (ScummVM's) its developers named as the owners, and the terms; or (the LZMA SDK's) the
+            // author's dedication to the public domain, which has no copyright to claim.
+            expect(notice, f).toMatch(/Copyright|legal property of its developers|Public domain/);
+            expect(notice, f).toMatch(/Permission|General Public License|Public domain/);
             // Only the notice: not the reader's own words around it.
             expect(notice, f).not.toMatch(/Chimera takes it/);
         }

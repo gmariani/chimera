@@ -23,6 +23,11 @@ export interface Field {
     term?: string;
     /** The value as the format stores it, in its own terms (1252, 0x80), shown with `term`; `value` when there's none. */
     raw?: string;
+    /**
+     * More about the value, each a name and what it is ("Dynamic", "yes"), shown with it in the details: what's worked
+     * out from its parts, or said elsewhere in the file, that the value alone doesn't say.
+     */
+    facts?: [string, string][];
     children?: Field[];
 }
 

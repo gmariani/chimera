@@ -42,7 +42,9 @@
  */
 
 import { bytesLabel, field } from '../../core/bytes';
+import { Budget } from '../../core/limits';
 import type { Field } from '../../core/types';
+import { COMPRESSION, unpackByteArray, unpackedText, type Unpacked } from './byte-array';
 
 /** Values nested deeper than this aren't read: no real file comes near it, and a file can nest to overflow the stack. */
 export const MOST_DEPTH = 200;
@@ -57,18 +59,26 @@ export interface AmfValue {
     length: number;
     /** Where it is in the data, written as ActionScript would: "player.items[2]". */
     path: string;
-    /** For an object or array: its members or elements, by name, and the bytes of the name when it's written there. */
-    children?: { name: string; value: AmfValue; at: number; nameField?: Field }[];
+    /**
+     * For an object or array: its members or elements, by name, and the bytes of the name when it's written there.
+     * `term` is the production a member is, name and value together, when the specification names one (dynamic-member).
+     */
+    children?: { name: string; value: AmfValue; at: number; nameField?: Field; term?: string }[];
     /** The value it's a reference to, when it's one. */
     target?: AmfValue;
     /** A byte array's bytes. */
     bytes?: Uint8Array;
+    /** A byte array's bytes uncompressed, when they're compressed as ByteArray.compress() does. */
+    unpacked?: Unpacked;
     /** What a number, string, boolean or date (its milliseconds) is, as a value. */
     raw?: number | string | boolean;
     /** The parts of its bytes: the type marker, a length, a class name. */
     parts: Field[];
-    /** What it is, said in a sentence, and what the specifications call it, when that isn't said by its type (a vector's elements). */
+    /** What its type is, said in a sentence, from the specification's description of it. */
     note?: string;
+    /** More about it, each a name and what it is: an object's class and whether it's dynamic, a vector's base type. */
+    facts?: [string, string][];
+    /** The production of the specification's grammar it is: string-type, or for a vector's elements, DOUBLE. */
     term?: string;
 }
 
@@ -89,7 +99,7 @@ export function memberPath(parent: string, name: string): string {
     return `${parent}[${JSON.stringify(name)}]`;
 }
 
-const shown = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
+export const shown = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s);
 /** A byte or a U29 as stored: 0x0B. */
 const hexOf = (n: number) => `0x${n.toString(16).toUpperCase().padStart(2, '0')}`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
@@ -122,6 +132,8 @@ export class AmfReader {
     references = 0;
     /** What couldn't be read as written, said once each. */
     notes = new Set<string>();
+    /** What the file's compressed byte arrays may come to, uncompressed, in all. */
+    private unpacking = new Budget('The byte arrays, uncompressed,');
     /** AMF0's table of values read, and the rule it's numbered by. */
     private table0: (AmfValue | null)[] = [];
     // AMF3's tables, one set for the whole file.
@@ -240,8 +252,17 @@ export class AmfReader {
         // Under Ruffle's numbering every value takes a number; objects fill theirs in before reading their members.
         const slot = this.table0.length;
         if (this.rule === 'values') this.table0.push(null);
-        const [word, term] = MARKERS0[type] ?? [hexOf(type), undefined];
-        const v: AmfValue = { type: '', text: '', at, length: 0, path, parts: [field('Type', at, 1, word, 'Which of AMF0’s types the value is.', term, hexOf(type))] };
+        const [word, term, production] = MARKERS0[type] ?? [hexOf(type), undefined, 'value-type'];
+        const v: AmfValue = {
+            type: '',
+            text: '',
+            at,
+            length: 0,
+            path,
+            term: production,
+            note: NOTES0[type],
+            parts: [field('Type', at, 1, word, 'Which of AMF0’s types the value is.', term, hexOf(type))],
+        };
         const register = (counts: boolean) => {
             if (this.rule === 'values') this.table0[slot] = v;
             else if (counts) this.table0.push(v);
@@ -273,6 +294,7 @@ export class AmfReader {
                 v.text = s.text;
                 v.raw = s.text;
                 v.parts.push(...s.fields);
+                v.facts = [['Length', textLength(s.text, v.parts)]];
                 break;
             }
             case 0x0f: {
@@ -282,19 +304,26 @@ export class AmfReader {
                 v.text = s.text;
                 v.raw = s.text;
                 v.parts.push(...s.fields);
+                v.facts = [['Length', textLength(s.text, v.parts)]];
                 break;
             }
             case 0x03:
             case 0x10:
             case 0x08: {
+                let length: number | null = null;
                 if (type === 0x10) {
                     const name = this.utf();
                     v.parts.push(grouped('Class name', name.fields, shown(name.text), 'class-name'));
                     v.type = `Object (${name.text})`;
-                } else v.type = type === 0x08 ? 'Associative array' : 'Object';
+                    v.facts = [['Class', shown(name.text)]];
+                } else {
+                    v.type = type === 0x08 ? 'Associative array' : 'Object';
+                    if (type === 0x03) v.facts = [['Class', 'Object (anonymous)']];
+                }
                 if (type === 0x08) {
                     const p = this.pos;
                     const n = this.u32();
+                    length = n;
                     // Flash writes an array's length, which for a sparse one is more than its members: not checked.
                     part(
                         'Length',
@@ -320,6 +349,7 @@ export class AmfReader {
                             length: this.pos - p,
                             value: 'the end of its members',
                             note: 'An empty name and the marker 0x09: no more members.',
+                            term: 'object-end-type',
                             children: [
                                 { ...grouped('Name', name.fields, shown(name.text), 'UTF-8'), ...(name.text ? {} : { note: 'A length of 0: no name, which ends the members.' }) },
                                 field('End marker', markerAt, 1, mWord, 'The marker that ends an object.', mTerm, hexOf(m)),
@@ -332,9 +362,10 @@ export class AmfReader {
                         break;
                     }
                     const child = this.read0(type === 0x08 && /^\d+$/.test(name.text) ? `${path}[${name.text}]` : memberPath(path, name.text), depth + 1, { type: m, at: markerAt });
-                    v.children.push({ name: name.text, value: child, at: p, nameField: grouped('Name', name.fields, shown(name.text), 'UTF-8') });
+                    v.children.push({ name: name.text, value: child, at: p, nameField: grouped('Name', name.fields, shown(name.text), 'UTF-8'), term: 'object-property' });
                 }
                 v.text = plural(v.children.length, 'member');
+                v.facts = [...(v.facts ?? []), ...(length !== null ? [['Length', length.toLocaleString('en-US')] as [string, string]] : []), ['Members', memberList(v.children.map((c) => c.name))]];
                 break;
             }
             case 0x0a: {
@@ -349,6 +380,7 @@ export class AmfReader {
                     v.children.push({ name: `[${i}]`, value: this.read0(`${path}[${i}]`, depth + 1), at: q });
                 }
                 v.text = plural(n, 'element');
+                v.facts = [['Elements', n.toLocaleString('en-US')]];
                 break;
             }
             case 0x0b: {
@@ -369,6 +401,10 @@ export class AmfReader {
                 v.type = 'Date';
                 v.text = dateText(ms.value);
                 v.raw = ms.value;
+                v.facts = [
+                    ['Milliseconds since 1970', ms.text],
+                    ['Time zone', zone ? `${zone.toLocaleString('en-US')} minutes west of UTC` : 'none written'],
+                ];
                 register(this.rule !== 'as2');
                 break;
             }
@@ -418,6 +454,9 @@ export class AmfReader {
                 v.target = inner.target;
                 v.bytes = inner.bytes;
                 v.raw = inner.raw;
+                v.note = inner.note;
+                v.facts = inner.facts;
+                v.unpacked = inner.unpacked;
                 v.parts[0].name = 'Switch to AMF3';
                 v.parts[0].note = 'The value that follows is in AMF3, as ActionScript 3 writes it.';
                 v.parts.push(...inner.parts);
@@ -479,8 +518,17 @@ export class AmfReader {
         if (depth > MOST_DEPTH) throw new Stop(`Its values are nested more than ${MOST_DEPTH} deep, at ${path}: what’s from there on isn’t read.`);
         const at = this.pos;
         const type = this.u8();
-        const [word, term] = MARKERS3[type] ?? [hexOf(type), undefined];
-        const v: AmfValue = { type: '', text: '', at, length: 0, path, parts: [field('Type', at, 1, word, 'Which of AMF3’s types the value is.', term, hexOf(type))] };
+        const [word, term, production] = MARKERS3[type] ?? [hexOf(type), undefined, 'value-type'];
+        const v: AmfValue = {
+            type: '',
+            text: '',
+            at,
+            length: 0,
+            path,
+            term: production,
+            note: NOTES3[type],
+            parts: [field('Type', at, 1, word, 'Which of AMF3’s types the value is.', term, hexOf(type))],
+        };
         const part = (name: string, from: number, value: string, note: string, term?: string, raw?: string | number) => v.parts.push(field(name, from, this.pos - from, value, note, term, raw));
         /**
          * The U29 most values start with: a reference to one already read, or, for a new `what`, the rest of its bits
@@ -564,6 +612,7 @@ export class AmfReader {
                 v.text = s.ref === null ? s.text : s.ref >= this.strings3.length ? `a reference to string #${s.ref}, which is nothing` : s.text;
                 v.raw = s.text;
                 v.parts.push(...s.fields);
+                v.facts = [['Length', textLength(s.text, s.ref === null ? s.fields : [])], ...(s.ref !== null ? [['Written', `by reference, as string #${s.ref}`] as [string, string]] : [])];
                 break;
             }
             case 0x07:
@@ -576,6 +625,7 @@ export class AmfReader {
                 v.text = this.text(this.count(n, 1, path));
                 v.raw = v.text;
                 if (n) part('Text', q, shown(v.text), 'The XML, in UTF-8.', 'UTF8-char');
+                v.facts = [['Length', `${v.text.length.toLocaleString('en-US')} characters, ${bytesLabel(n)}`]];
                 this.objects3.push(v);
                 break;
             }
@@ -587,6 +637,7 @@ export class AmfReader {
                 v.text = dateText(ms.value);
                 v.raw = ms.value;
                 part('Time', p, v.text, 'Milliseconds since the start of 1970, in UTC, as a 64-bit floating-point number.', 'date-time', ms.text);
+                v.facts = [['Milliseconds since 1970', ms.text]];
                 this.objects3.push(v);
                 break;
             }
@@ -604,13 +655,23 @@ export class AmfReader {
                         part('End of named elements', p, 'the empty string', 'A U29 of 1, the empty string: no more named elements. The numbered ones follow.', 'UTF-8-empty', '0x01');
                         break;
                     }
-                    v.children.push({ name: key.text, value: this.read3(memberPath(path, key.text), depth + 1), at: p, nameField: grouped('Name', key.fields, shown(key.text), 'UTF-8-vr') });
+                    v.children.push({
+                        name: key.text,
+                        value: this.read3(memberPath(path, key.text), depth + 1),
+                        at: p,
+                        nameField: grouped('Name', key.fields, shown(key.text), 'UTF-8-vr'),
+                        term: 'assoc-value',
+                    });
                 }
                 for (let i = 0; i < n; i++) {
                     const p = this.pos;
                     v.children.push({ name: `[${i}]`, value: this.read3(`${path}[${i}]`, depth + 1), at: p });
                 }
                 v.text = plural(v.children.length, 'element');
+                v.facts = [
+                    ['Numbered elements', `${n.toLocaleString('en-US')}: the dense part, from [0] with no gaps`],
+                    ['Named elements', memberList(v.children.slice(0, v.children.length - n).map((c) => c.name))],
+                ];
                 break;
             }
             case 0x0a: {
@@ -622,8 +683,10 @@ export class AmfReader {
                     break;
                 }
                 let traits: Traits;
+                let described = 'here';
                 if ((r & 3) === 1) {
                     const n = r >>> 2;
+                    described = `earlier, as description #${n}`;
                     this.references++;
                     const t = this.traits3[n];
                     if (!t) {
@@ -700,10 +763,19 @@ export class AmfReader {
                                 value: this.read3(memberPath(path, key.text), depth + 1),
                                 at: q,
                                 nameField: grouped('Name', key.fields, shown(key.text), 'UTF-8-vr'),
+                                term: 'dynamic-member',
                             });
                         }
                 }
                 v.text = plural(v.children.length, 'member');
+                v.facts = [
+                    ['Class', traits.name ? shown(traits.name) : 'Object (anonymous)'],
+                    ['Class described', described],
+                    ['Dynamic', traits.dynamic ? 'yes: it can have members its class doesn’t name' : 'no'],
+                    ['Externalizable', traits.external ? 'yes: it writes its own data' : 'no'],
+                    ['Sealed members', memberList(traits.members)],
+                    ...(traits.dynamic ? [['Dynamic members', memberList(v.children.slice(traits.members.length).map((c) => c.name))] as [string, string]] : []),
+                ];
                 break;
             }
             case 0x0c: {
@@ -715,7 +787,28 @@ export class AmfReader {
                 this.pos += n;
                 v.type = 'Byte array';
                 v.text = bytesLabel(n);
-                if (n) part('Bytes', q, v.text, 'The bytes as they were saved: under Contents, to open or save.', 'U8');
+                const u = unpackByteArray(v.bytes, q, this.unpacking, (m) =>
+                    this.notes.add(`The byte array at ${path || 'the top'} is shown only as saved, not uncompressed: ${m.charAt(0).toLowerCase()}${m.slice(1)}`)
+                );
+                if (u) {
+                    v.unpacked = u;
+                    v.text = unpackedText(n, u);
+                    v.parts.push({
+                        ...field(
+                            'Bytes',
+                            q,
+                            n,
+                            v.text,
+                            `The bytes as they were saved, compressed with ${COMPRESSION[u.kind]} as ByteArray.compress() does it: under Contents both as saved and uncompressed.`,
+                            'U8'
+                        ),
+                        children: u.fields,
+                    });
+                } else if (n) part('Bytes', q, v.text, 'The bytes as they were saved: under Contents, to open or save.', 'U8');
+                v.facts = [
+                    ['Length', bytesLabel(n)],
+                    ['Compressed', u ? `with ${COMPRESSION[u.kind]}, by ByteArray.compress(): ${bytesLabel(u.data.length)} uncompressed` : 'not as ByteArray.compress() does it'],
+                ];
                 this.objects3.push(v);
                 break;
             }
@@ -739,6 +832,11 @@ export class AmfReader {
                     });
                 }
                 v.type = `Vector of ${cls}`;
+                v.facts = [
+                    ['Base type', cls === '*' ? '* (any type)' : (cls ?? '')],
+                    ['Fixed length', fixed ? 'yes: elements can’t be added or taken away' : 'no'],
+                    ['Elements', n.toLocaleString('en-US')],
+                ];
                 v.children = [];
                 this.objects3.push(v);
                 this.count(n, of === 'Number' ? 8 : of ? 4 : 1, path);
@@ -781,10 +879,14 @@ export class AmfReader {
                     const q = this.pos;
                     const key = this.read3(`${path}{key ${i + 1}}`, depth + 1);
                     const value = this.read3(`${path}[${key.type === 'String' ? JSON.stringify(shown(key.text)) : `key ${i + 1}`}]`, depth + 1);
-                    v.children.push({ name: `key ${i + 1}`, value: key, at: q });
-                    v.children.push({ name: `value ${i + 1}`, value, at: value.at });
+                    v.children.push({ name: `key ${i + 1}`, value: key, at: q, term: 'entry-key' });
+                    v.children.push({ name: `value ${i + 1}`, value, at: value.at, term: 'entry-value' });
                 }
                 v.text = `${n.toLocaleString('en-US')} entr${n === 1 ? 'y' : 'ies'}`;
+                v.facts = [
+                    ['Entries', n.toLocaleString('en-US')],
+                    ['Weak keys', weak ? 'yes: it doesn’t keep alive what its keys refer to' : 'no'],
+                ];
                 break;
             }
             default:
@@ -811,77 +913,122 @@ const EXTERNAL: Record<string, string> = {
     'flex.messaging.io.SerializationProxy': 'defaultInstance',
 };
 
-/** AMF0's type markers: in words, and as the specification names them. */
-const MARKERS0: Record<number, [string, string]> = {
-    0x00: ['Number', 'number-marker'],
-    0x01: ['Boolean', 'boolean-marker'],
-    0x02: ['String', 'string-marker'],
-    0x03: ['Object', 'object-marker'],
-    0x04: ['Movie clip (reserved)', 'movieclip-marker'],
-    0x05: ['Null', 'null-marker'],
-    0x06: ['Undefined', 'undefined-marker'],
-    0x07: ['Reference', 'reference-marker'],
-    0x08: ['Associative array', 'ecma-array-marker'],
-    0x09: ['Object end', 'object-end-marker'],
-    0x0a: ['Array', 'strict-array-marker'],
-    0x0b: ['Date', 'date-marker'],
-    0x0c: ['Long string', 'long-string-marker'],
-    0x0d: ['Unsupported', 'unsupported-marker'],
-    0x0e: ['Record set (reserved)', 'recordset-marker'],
-    0x0f: ['XML document', 'xml-document-marker'],
-    0x10: ['Typed object', 'typed-object-marker'],
-    0x11: ['AMF3 value', 'avmplus-object-marker'],
+/**
+ * AMF0's type markers: in words, as the specification names the marker, and the production the value is (2.1 to 2.18).
+ * The typed object's production is written object-type in 2.18 but typed-object-type where value-type lists it: the
+ * second is used, as object-type is the anonymous object's too. The types the specification gives no production
+ * (the reserved ones, Unsupported, and the switch to AMF3) are a plain value-type.
+ */
+const MARKERS0: Record<number, [string, string, string]> = {
+    0x00: ['Number', 'number-marker', 'number-type'],
+    0x01: ['Boolean', 'boolean-marker', 'boolean-type'],
+    0x02: ['String', 'string-marker', 'string-type'],
+    0x03: ['Object', 'object-marker', 'anonymous-object-type'],
+    0x04: ['Movie clip (reserved)', 'movieclip-marker', 'value-type'],
+    0x05: ['Null', 'null-marker', 'null-type'],
+    0x06: ['Undefined', 'undefined-marker', 'undefined-type'],
+    0x07: ['Reference', 'reference-marker', 'reference-type'],
+    0x08: ['Associative array', 'ecma-array-marker', 'ecma-array-type'],
+    0x09: ['Object end', 'object-end-marker', 'object-end-type'],
+    0x0a: ['Array', 'strict-array-marker', 'strict-array-type'],
+    0x0b: ['Date', 'date-marker', 'date-type'],
+    0x0c: ['Long string', 'long-string-marker', 'long-string-type'],
+    0x0d: ['Unsupported', 'unsupported-marker', 'value-type'],
+    0x0e: ['Record set (reserved)', 'recordset-marker', 'value-type'],
+    0x0f: ['XML document', 'xml-document-marker', 'xml-document-type'],
+    0x10: ['Typed object', 'typed-object-marker', 'typed-object-type'],
+    0x11: ['AMF3 value', 'avmplus-object-marker', 'value-type'],
 };
 
-/** AMF3's type markers: in words, and as the specification names them. */
-const MARKERS3: Record<number, [string, string]> = {
-    0x00: ['Undefined', 'undefined-marker'],
-    0x01: ['Null', 'null-marker'],
-    0x02: ['False', 'false-marker'],
-    0x03: ['True', 'true-marker'],
-    0x04: ['Integer', 'integer-marker'],
-    0x05: ['Number', 'double-marker'],
-    0x06: ['String', 'string-marker'],
-    0x07: ['XML document', 'xml-doc-marker'],
-    0x08: ['Date', 'date-marker'],
-    0x09: ['Array', 'array-marker'],
-    0x0a: ['Object', 'object-marker'],
-    0x0b: ['XML', 'xml-marker'],
-    0x0c: ['Byte array', 'byte-array-marker'],
-    0x0d: ['Vector of int', 'vector-int-marker'],
-    0x0e: ['Vector of uint', 'vector-uint-marker'],
-    0x0f: ['Vector of Number', 'vector-double-marker'],
-    0x10: ['Vector of objects', 'vector-object-marker'],
-    0x11: ['Dictionary', 'dictionary-marker'],
+/**
+ * AMF3's type markers: in words, as the specification names the marker, and the production the value is (3.2 to 3.14).
+ * The byte array's marker is byte-array-marker, but its production is bytearray-type, as the specification spells them.
+ */
+const MARKERS3: Record<number, [string, string, string]> = {
+    0x00: ['Undefined', 'undefined-marker', 'undefined-type'],
+    0x01: ['Null', 'null-marker', 'null-type'],
+    0x02: ['False', 'false-marker', 'false-type'],
+    0x03: ['True', 'true-marker', 'true-type'],
+    0x04: ['Integer', 'integer-marker', 'integer-type'],
+    0x05: ['Number', 'double-marker', 'double-type'],
+    0x06: ['String', 'string-marker', 'string-type'],
+    0x07: ['XML document', 'xml-doc-marker', 'xml-doc-type'],
+    0x08: ['Date', 'date-marker', 'date-type'],
+    0x09: ['Array', 'array-marker', 'array-type'],
+    0x0a: ['Object', 'object-marker', 'object-type'],
+    0x0b: ['XML', 'xml-marker', 'xml-type'],
+    0x0c: ['Byte array', 'byte-array-marker', 'bytearray-type'],
+    0x0d: ['Vector of int', 'vector-int-marker', 'vector-int-type'],
+    0x0e: ['Vector of uint', 'vector-uint-marker', 'vector-uint-type'],
+    0x0f: ['Vector of Number', 'vector-double-marker', 'vector-double-type'],
+    0x10: ['Vector of objects', 'vector-object-marker', 'vector-object-type'],
+    0x11: ['Dictionary', 'dictionary-marker', 'dictionary-type'],
 };
 
-/** What each type of value is, in a sentence. */
-const TYPE_NOTES: Record<string, string> = {
-    Number: 'A number, which can have a fraction.',
-    Integer: 'A whole number, which AMF3 writes in as few bytes as it can.',
-    String: 'A string of text.',
-    Boolean: 'A Boolean: true or false.',
-    Null: 'The value null: no object.',
-    Undefined: 'The value undefined: never set.',
-    Unsupported: 'A value AMF can’t hold, such as a function: Flash Player writes this in its place.',
-    Object: 'An object: its members, each a name and a value.',
-    'Associative array': 'An array with named members, or with gaps, as ActionScript 2 writes it: its members, each a name and a value.',
-    Array: 'An array: its elements, in order.',
-    Date: 'A date and time.',
-    'XML document': 'An XML document (ActionScript’s XMLDocument), as text.',
-    XML: 'XML (ActionScript 3’s XML), as text.',
-    'Byte array': 'Bytes, as they were saved (a ByteArray).',
-    Dictionary: 'A Dictionary: entries, each a key (which can be any value) and a value.',
+/** What each of AMF0's types is, by marker: what its parts and facts don't already say (specification, 2.2 to 3.1). */
+const NOTES0: Record<number, string> = {
+    0x00: 'An 8-byte IEEE-754 double. AMF0 has no integer type, so whole numbers are written this way too.',
+    0x01: 'A Boolean.',
+    0x02: 'Text in UTF-8, up to 65,535 bytes: longer text is written as a long string.',
+    0x03: 'An anonymous object: an Object, or an instance of a class with no registered alias.',
+    0x05: 'The value null.',
+    0x06: 'The value undefined.',
+    0x07: 'The same object or array as one written earlier.',
+    0x08: 'An associative array (ECMA array): an Array with indexes that aren’t numbers, written as an object is.',
+    0x0a: 'An Array whose indexes are all numbers. The gaps in a sparse one are written as undefined.',
+    0x0b: 'A date, in UTC. The specification says to leave the time zone 0, but Flash Player writes it.',
+    0x0c: 'Text longer than 65,535 bytes in UTF-8.',
+    0x0d: 'A value AMF can’t hold, such as a function.',
+    0x0f: 'An XMLDocument, as text.',
+    0x10: 'An instance of a class with a registered alias.',
+    0x11: 'The value that follows is in AMF3.',
+};
+
+/** What each of AMF3's types is, by marker: what its parts and facts don't already say (specification, 3.2 to 3.16). */
+const NOTES3: Record<number, string> = {
+    0x00: 'The value undefined.',
+    0x01: 'The value null.',
+    0x02: 'The Boolean false: the marker is the value.',
+    0x03: 'The Boolean true: the marker is the value.',
+    0x04: 'A 29-bit signed integer, from −268,435,456 to 268,435,455. Larger ints and uints are written as doubles.',
+    0x05: 'An 8-byte IEEE-754 double: ActionScript’s Number, and ints and uints too large for an integer.',
+    0x06: 'Text in UTF-8. Text already written is written again as a reference to it.',
+    0x07: 'A flash.xml.XMLDocument, as text.',
+    0x08: 'A date, in UTC. AMF3 keeps no time zone.',
+    0x09: 'An Array: its named elements, then its numbered ones.',
+    0x0a: 'An object. Its sealed members are the ones its class declares: their names are written once for each class.',
+    0x0b: 'An E4X XML value, as text.',
+    0x0c: 'A ByteArray.',
+    0x0d: 'A Vector.<int>: 32-bit signed integers.',
+    0x0e: 'A Vector.<uint>: 32-bit unsigned integers.',
+    0x0f: 'A Vector.<Number>: doubles.',
+    0x10: 'A Vector.<T> of objects. A base type of * means any type.',
+    0x11: 'A Dictionary: its keys can be any value. Integer keys are written as strings.',
 };
 
 /** What a value is, in a sentence. */
 function noteOf(v: AmfValue): string {
-    if (v.note) return v.note;
     if (v.target) return `The same ${v.type.toLowerCase().replace(/ \(.*/, '')} as ${v.target.path || 'the shared object’s data'}, by reference: not a copy of it, but it.`;
-    if (v.type.startsWith('Object (')) return `An object of the class ${v.type.slice(8, -1)}: its members, each a name and a value.`;
-    if (v.type.startsWith('Vector of ')) return `A vector (a typed array, Vector.<${v.type.slice(10)}>): its elements, in order, each of the type ${v.type.slice(10)}.`;
     if (v.text.startsWith('a reference to')) return 'A reference to a value that isn’t there: Flash Player reads it as undefined.';
-    return TYPE_NOTES[v.type] ?? v.type;
+    return v.note ?? v.type;
+}
+
+/** Names as a list: how many, then each. */
+function memberList(names: string[]): string {
+    if (!names.length) return 'none';
+    const most = 200;
+    const listed = names
+        .slice(0, most)
+        .map((n) => `“${shown(n)}”`)
+        .join(', ');
+    return `${names.length.toLocaleString('en-US')}: ${listed}${names.length > most ? `, and ${(names.length - most).toLocaleString('en-US')} more` : ''}`;
+}
+
+/** A string's length in characters, and in bytes when its text is among `fields`. */
+function textLength(text: string, fields: Field[]): string {
+    const bytes = fields.find((f) => f.name === 'Text')?.length;
+    const chars = [...text].length;
+    return `${chars.toLocaleString('en-US')} character${chars === 1 ? '' : 's'}${bytes !== undefined ? `, ${bytesLabel(bytes)}` : ''}`;
 }
 
 /** A double as ActionScript shows it; a NaN that isn't the usual one has its bytes said, as they may hold something. */
@@ -904,10 +1051,13 @@ function dateText(ms: number): string {
 
 /**
  * A value as a field: its parts and members as its children, in the order of their bytes, each member's name with it.
- * `budget.left` is how many more fields may be made: past it, values are shown without their parts.
+ * Its term is the value's production (string-type), or `term` when the field is more than the value: a member's name
+ * and value together (dynamic-member), or none when `term` is null. `budget.left` is how many more fields may be made: past it, values are shown
+ * without their parts.
  */
-export function amfField(name: string, at: number, v: AmfValue, nameParts: Field[], budget: { left: number }): Field {
-    const f: Field = { name, offset: at, length: v.at + v.length - at, value: shown(v.text), note: noteOf(v), ...(v.term ? { term: v.term } : {}) };
+export function amfField(name: string, at: number, v: AmfValue, nameParts: Field[], budget: { left: number }, term: string | null | undefined = v.term): Field {
+    const facts = v.target ? [['The same as', v.target.path || 'the shared object’s data'] as [string, string], ...(v.target.facts ?? [])] : v.facts;
+    const f: Field = { name, offset: at, length: v.at + v.length - at, value: shown(v.text), note: noteOf(v), ...(term ? { term } : {}), ...(facts?.length ? { facts } : {}) };
     if (budget.left-- <= 0) return f;
     const children: Field[] = [...nameParts];
     for (const p of v.parts) if (budget.left-- > 0) children.push(p);
@@ -915,7 +1065,7 @@ export function amfField(name: string, at: number, v: AmfValue, nameParts: Field
     if (!v.target)
         for (const c of v.children ?? []) {
             if (budget.left <= 0) break;
-            children.push(amfField(c.name, c.at, c.value, c.nameField ? [c.nameField] : [], budget));
+            children.push(amfField(c.name, c.at, c.value, c.nameField ? [c.nameField] : [], budget, c.term ?? c.value.term));
         }
     children.sort((x, y) => x.offset - y.offset);
     // Past the budget, what's left of the value is one field, so its bytes are still marked.

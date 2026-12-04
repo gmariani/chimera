@@ -1,6 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { Entry, Field, FormatParser, TableRow } from '../../core/types';
-import { amfField, AmfReader, Cut, grouped, memberPath, Stop, type AmfValue, type ReferenceRule } from './amf';
+import { amfField, AmfReader, Cut, grouped, memberPath, shown, Stop, type AmfValue, type ReferenceRule } from './amf';
+import { COMPRESSION } from './byte-array';
 import { sniffSol } from './sniff';
 
 /**
@@ -100,7 +101,7 @@ const parser: FormatParser = {
                 offset: 0,
                 length: bodyAt,
                 value: name,
-                note: 'The tag the shared object is in, its name, and the version of AMF its values are written in.',
+                note: 'The tag the shared object is in, its name, and the version of AMF its values are written in. Adobe never published this layout, so these parts have no names from a specification but the tag’s, which are the SWF specification’s.',
                 children: [
                     field(
                         'Tag',
@@ -180,8 +181,27 @@ const parser: FormatParser = {
             const walk = (v: AmfValue, depth: number) => {
                 values++;
                 if (rows.length < MOST_ROWS) rows.push({ group: 'Values', cells: { path: v.path, type: v.type, value: shortened(v.text) } });
-                if (v.bytes && !v.target)
-                    entries.push({ name: `${v.path || 'data'}.bin`, label: v.path, offset: v.parts.find((p) => p.name === 'Bytes')?.offset ?? v.at, size: v.bytes.length, data: v.bytes });
+                if (v.bytes && !v.target) {
+                    const offset = v.parts.find((p) => p.name === 'Bytes')?.offset ?? v.at;
+                    const how = v.unpacked && COMPRESSION[v.unpacked.kind];
+                    entries.push({
+                        name: `${v.path || 'data'}.bin`,
+                        label: v.path,
+                        offset,
+                        size: v.bytes.length,
+                        data: v.bytes,
+                        meta: { Data: how ? `As saved, compressed with ${how}` : 'As saved' },
+                    });
+                    if (v.unpacked)
+                        entries.push({
+                            name: `${v.path || 'data'}.uncompressed.bin`,
+                            label: `${v.path} (uncompressed)`,
+                            offset,
+                            size: v.unpacked.data.length,
+                            data: v.unpacked.data,
+                            meta: { Data: `Uncompressed, from ${how}` },
+                        });
+                }
                 if (!v.target) for (const c of v.children ?? []) walk(c.value, depth + 1);
             };
             for (const v of variables) walk(v.value, 0);
@@ -189,14 +209,20 @@ const parser: FormatParser = {
                 ['Variables', variables.length.toLocaleString('en-US')],
                 ['Values', `${values.toLocaleString('en-US')}${values > MOST_ROWS ? ` (the first ${MOST_ROWS.toLocaleString('en-US')} listed)` : ''}`]
             );
-            if (entries.length) summary.push(['Byte arrays', `${entries.length.toLocaleString('en-US')}, under Contents`]);
+            const packed = entries.filter((e) => e.meta?.Data.startsWith('Uncompressed')).length;
+            const arrays = entries.length - packed;
+            if (arrays) summary.push(['Byte arrays', `${arrays.toLocaleString('en-US')}${packed ? ` (${packed.toLocaleString('en-US')} compressed, each also uncompressed)` : ''}, under Contents`]);
 
-            const valueField = (name: string, at: number, v: AmfValue, nameParts: Field[]) => amfField(name, at, v, nameParts, fieldBudget);
+            const valueField = (name: string, at: number, v: AmfValue, nameParts: Field[], term?: string | null) => amfField(name, at, v, nameParts, fieldBudget, term);
             // What couldn't be read: from the variable it stopped in to the end of the shared object.
             const readTo = variables.length ? variables[variables.length - 1].end + 1 : bodyAt;
             if (stopped && readTo < end) notRead = field('Not read', readTo, end - readTo, bytesLabel(end - readTo), 'The variable reading stopped in, and what follows it (see the warning).');
             for (const v of variables) {
-                const f = valueField(v.name, v.at, v.value, [v.nameField]);
+                // A variable is its name, its value and a byte 0: a layout of the .sol file's, not of AMF's, so it has no
+                // production to be named by. It's named by its type and its name, as ActionScript declares one (an object
+                // by its class), so the name it was saved under isn't taken for a part of the format.
+                const type = v.value.type.startsWith('Object (') ? v.value.type.slice(8, -1) : v.value.type;
+                const f = valueField(`${type} “${shown(v.name)}”`, v.at, v.value, [v.nameField], null);
                 f.length = v.end + 1 - v.at;
                 f.children?.push(field('End', v.end, 1, v.trailer, v.trailer ? 'Not the byte 0 that ends every variable.' : 'The byte 0 that ends every variable.'));
                 fields.push(f);

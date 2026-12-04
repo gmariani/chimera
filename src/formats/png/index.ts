@@ -1,6 +1,6 @@
 import { bytesLabel, hex } from '../../core/bytes';
 import { crc32 } from '../../core/crc32';
-import { inflate } from '../../core/inflate';
+import { adler32, inflate } from '../../core/inflate';
 import { checkBytes, checkPixels, pixelBuffer } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { exifSummary, readExif } from '../tiff/ifd';
@@ -1414,22 +1414,6 @@ const windowLabel = (cinfo: number) => (cinfo >= 2 ? `${n(2 ** (cinfo - 2))} KB`
 /** FCHECK's value, and whether the two bytes check out. */
 function fcheckValue(cmf: number, flg: number): string {
     return ((cmf << 8) | flg) % 31 ? `${flg & 31} (wrong: the two bytes aren't a multiple of 31)` : `${flg & 31} (correct)`;
-}
-
-function adler32(data: Uint8Array): number {
-    let a = 1;
-    let b = 0;
-    for (let i = 0; i < data.length;) {
-        // 5552 bytes is the most that can be added before the sums need reducing (zlib's NMAX).
-        const stop = Math.min(data.length, i + 5552);
-        for (; i < stop; i++) {
-            a += data[i];
-            b += a;
-        }
-        a %= 65521;
-        b %= 65521;
-    }
-    return ((b << 16) | a) >>> 0;
 }
 
 /** Apple's variant stores blue first and premultiplies by alpha: swap blue and red back, and divide alpha out. */

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Button, ButtonGroup } from 'react-bootstrap';
 import { bytesLabel, hex } from '../core/bytes';
 import type { Field, Parsed } from '../core/types';
@@ -152,6 +152,12 @@ function FieldDetails({ field, data, fileName }: { field: Field | null; data: Ui
                             <dd className='field-value'>{field.raw}</dd>
                         </>
                     )}
+                    {field.facts?.map(([name, value], i) => (
+                        <Fragment key={i}>
+                            <dt>{name}</dt>
+                            <dd className='field-value'>{value}</dd>
+                        </Fragment>
+                    ))}
                 </dl>
                 {field.length > 0 && (
                     <Button

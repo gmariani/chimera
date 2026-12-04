@@ -25,12 +25,12 @@ function marked(r: Parsed, length: number) {
     walk(r.fields, null);
     return { unmarked: hits.filter((h) => h === 0).length, twice: hits.filter((h) => h > 1).length, outside };
 }
-/** A field by its names from the top: "player", "x", "Value". */
+/** A field by its names from the top, a variable by its own name: "player", "x", "Value". */
 function at(r: Parsed, ...names: string[]): Field {
     let list = r.fields;
     let found: Field | undefined;
-    for (const n of names) {
-        found = list.find((f) => f.name === n);
+    for (const [i, n] of names.entries()) {
+        found = list.find((f) => f.name === n || (i === 0 && f.name.endsWith(` “${n}”`)));
         if (!found) throw new Error(`No field ${names.join(' › ')}`);
         list = found.children ?? [];
     }
@@ -92,7 +92,7 @@ describe('Flash shared objects', () => {
             ['shared', 'Object', 'the same as copy'],
         ]);
         // The date's time zone, as Flash Player writes it: 300 minutes west of UTC.
-        const when = r.fields.find((f) => f.name === 'when')!;
+        const when = at(r, 'when');
         expect(when.children!.map((f) => [f.name, f.value])).toEqual([
             ['Name', 'when'],
             ['Type', 'Date'],
@@ -117,7 +117,7 @@ describe('Flash shared objects', () => {
         expect(covered(r)).toBe(data.length);
         expect(r.end).toBe(data.length);
         // A variable's bytes: its name, its type, its parts and members, and the byte 0 after it.
-        const player = r.fields.find((f) => f.name === 'player')!;
+        const player = at(r, 'player');
         expect(player.children!.map((f) => f.name)).toEqual(['Name', 'Type', 'x', 'me', 'End', 'End']);
         expect(player.children!.reduce((n, f) => n + f.length, 0)).toBe(player.length);
     });
@@ -150,7 +150,7 @@ describe('Flash shared objects', () => {
         expect(r.entries!.map((e) => [e.name, e.label, new TextDecoder().decode(e.data)])).toEqual([['notes.bin', 'notes', 'Notes kept in a byte array.\n']]);
         expect(covered(r)).toBe(data.length);
         // The second object's class, by its description's number.
-        const enemy = r.fields.find((f) => f.name === 'enemy')!;
+        const enemy = at(r, 'enemy');
         expect(enemy.children!.find((f) => f.name === 'Class')!.value).toBe('com.example.Player (description #0)');
     });
 
@@ -252,6 +252,106 @@ describe('Flash shared objects', () => {
         ]);
     });
 
+    describe('compressed byte arrays', () => {
+        const text = new TextEncoder().encode('Hello, byte array!');
+        // A stored deflate block: BFINAL 1, BTYPE 00, then LEN and NLEN, then the bytes.
+        const stored = [1, text.length, 0, ~text.length & 0xff, 0xff, ...text];
+        const adler = (d: Uint8Array) => {
+            let a = 1;
+            let b = 0;
+            for (const x of d) {
+                a = (a + x) % 65521;
+                b = (b + a) % 65521;
+            }
+            return [b >> 8, b & 0xff, a >> 8, a & 0xff];
+        };
+        const zlib = [0x78, 0x01, ...stored, ...adler(text)];
+        // What Flash Player 11 wrote for ByteArray.compress("lzma") of writeUTF("Hello World!"), from .minerva's AS3-Demo.sol.
+        const lzma = Array.from('5d000010000e00000000000000000003788ec0a1e5061958186676852a667980'.match(/../g)!, (h) => parseInt(h, 16));
+        const save = (arrays: [string, number[]][]) =>
+            parse(
+                sharedObject(
+                    't',
+                    3,
+                    arrays.map(([name, b]) => [name, amf3.byteArray(b)])
+                )
+            );
+
+        it('uncompresses zlib, raw deflate and LZMA, told by their bytes, and lists both under Contents', () => {
+            const r = save([
+                ['z', zlib],
+                ['d', stored],
+                ['l', lzma],
+                ['plain', [...text]],
+            ]);
+            expect(r.warnings).toEqual([]);
+            const hello = new TextDecoder().decode(text);
+            expect(r.entries!.map((e) => [e.name, e.meta?.Data, e.size])).toEqual([
+                ['z.bin', 'As saved, compressed with zlib', zlib.length],
+                ['z.uncompressed.bin', 'Uncompressed, from zlib', text.length],
+                ['d.bin', 'As saved, compressed with raw deflate', stored.length],
+                ['d.uncompressed.bin', 'Uncompressed, from raw deflate', text.length],
+                ['l.bin', 'As saved, compressed with LZMA', 32],
+                ['l.uncompressed.bin', 'Uncompressed, from LZMA', 14],
+                ['plain.bin', 'As saved', text.length],
+            ]);
+            expect(new TextDecoder().decode(r.entries![1].data)).toBe(hello);
+            expect(new TextDecoder().decode(r.entries![3].data)).toBe(hello);
+            expect(new TextDecoder().decode(r.entries![5].data)).toBe('\0\x0cHello World!');
+            expect(r.summary).toContainEqual(['Byte arrays', '4 (3 compressed, each also uncompressed), under Contents']);
+            expect(at(r, 'z').value).toBe(`${zlib.length} bytes, compressed with zlib: ${text.length} bytes uncompressed`);
+        });
+
+        it('marks the compression’s parts in the array’s bytes', () => {
+            const r = save([
+                ['z', zlib],
+                ['l', lzma],
+            ]);
+            expect(at(r, 'z', 'Bytes').children!.map((f) => [f.name, f.term, f.length])).toEqual([
+                ['Method and window', 'CMF', 1],
+                ['Flags', 'FLG', 1],
+                ['Compressed data', 'compressed data', stored.length],
+                ['Adler-32', 'ADLER32', 4],
+            ]);
+            expect(at(r, 'z', 'Bytes', 'Method and window').value).toBe('deflate, a 32 KB window');
+            expect(at(r, 'l', 'Bytes').children!.map((f) => [f.name, f.value])).toEqual([
+                ['Properties', 'lc 3, lp 0, pb 2'],
+                ['Dictionary size', '1,048,576 bytes'],
+                ['Uncompressed size', '14 bytes'],
+                ['Compressed data', '19 bytes, 14 bytes decompressed'],
+            ]);
+            expect(
+                marked(
+                    r,
+                    sharedObject('t', 3, [
+                        ['z', amf3.byteArray(zlib)],
+                        ['l', amf3.byteArray(lzma)],
+                    ]).length
+                )
+            ).toEqual({ unmarked: 0, twice: 0, outside: [] });
+        });
+
+        it('leaves as saved what only starts like compressed data: a zlib stream whose Adler-32 is wrong, or LZMA cut short', () => {
+            const wrong = zlib.slice();
+            wrong[wrong.length - 1] ^= 1;
+            const r = save([
+                ['z', wrong],
+                ['l', lzma.slice(0, 25)],
+            ]);
+            expect(r.warnings).toEqual([]);
+            expect(r.entries!.map((e) => e.meta?.Data)).toEqual(['As saved', 'As saved']);
+        });
+
+        it('says so when an array would uncompress to more than the app allows', () => {
+            // The LZMA header says 2⁴⁰ bytes.
+            const big = lzma.slice();
+            big.splice(5, 8, 0, 0, 0, 0, 0, 1, 0, 0);
+            const r = save([['l', big]]);
+            expect(r.warnings).toEqual(['The byte array at l is shown only as saved, not uncompressed: the LZMA data would be 1,099,511,627,776 bytes, more than the 536,870,912 the app allows.']);
+            expect(r.entries!.map((e) => e.meta?.Data)).toEqual(['As saved']);
+        });
+    });
+
     describe('its structure', () => {
         it('marks every byte once, each inside what it’s part of', () => {
             for (const data of [hex(FLASH_AS2), hex(FLASH_AS3), as2SharedObject(), as3SharedObject()]) expect(marked(parse(data), data.length)).toEqual({ unmarked: 0, twice: 0, outside: [] });
@@ -275,9 +375,9 @@ describe('Flash shared objects', () => {
             expect(at(r, 'player').children!.map((f) => [f.name, f.term])).toEqual([
                 ['Name', 'UTF-8'],
                 ['Type', 'object-marker'],
-                ['x', undefined],
-                ['me', undefined],
-                ['End', undefined],
+                ['x', 'object-property'],
+                ['me', 'object-property'],
+                ['End', 'object-end-type'],
                 ['End', undefined],
             ]);
             expect(at(r, 'player', 'Name').children!.map(named)).toEqual([
@@ -319,6 +419,114 @@ describe('Flash shared objects', () => {
             expect(named(at(r, 'party', '[1]', 'Reference'))).toEqual(['Reference', '#1: enemy', 'U29O-ref', '0x02']);
             expect(named(at(r, 'scores', '[0]'))).toEqual(['[0]', '3', 'U32', undefined]);
             expect(named(at(r, 'level', 'Value'))).toEqual(['Value', '12', 'U29', '0x0C']);
+        });
+
+        it('names each value by its production in the specifications’ grammars, and a member by the name and value together', () => {
+            // A variable isn't in either specification: it's the .sol file's, so it has no term. It's named by its type (an object by
+            // its class) and its name, so its name isn't taken for one.
+            const as2 = parse(as2SharedObject());
+            expect(as2.fields.slice(1).map((f) => [f.name, f.term])).toEqual([
+                ['String “name”', undefined],
+                ['Number “level”', undefined],
+                ['Boolean “alive”', undefined],
+                ['Object “player”', undefined],
+                ['Array “items”', undefined],
+                ['Associative array “map”', undefined],
+                ['Date “saved”', undefined],
+                ['XML document “layout”', undefined],
+                ['Hero “hero”', undefined],
+                ['Object “again”', undefined],
+                ['Undefined “nothing”', undefined],
+            ]);
+            const terms = (r: Parsed, ...names: string[]) =>
+                at(r, ...names)
+                    .children!.filter((f) => f.term?.endsWith('-type') || f.term === 'object-property' || /-member|assoc-|entry-/.test(f.term ?? ''))
+                    .map((f) => [f.name, f.term]);
+            expect(terms(as2, 'items')).toEqual([
+                ['[0]', 'string-type'],
+                ['[1]', 'string-type'],
+            ]);
+            expect(terms(as2, 'map')).toEqual([
+                ['0', 'object-property'],
+                ['2', 'object-property'],
+                ['extra', 'object-property'],
+                ['End', 'object-end-type'],
+            ]);
+            expect(terms(as2, 'hero')).toEqual([
+                ['hp', 'object-property'],
+                ['End', 'object-end-type'],
+            ]);
+            const as3 = parse(as3SharedObject());
+            // Sealed members are values alone (their names are in the class's description); dynamic ones, a name and a value.
+            expect(terms(as3, 'player')).toEqual([
+                ['name', 'string-type'],
+                ['health', 'integer-type'],
+                ['title', 'dynamic-member'],
+            ]);
+            expect(terms(as3, 'inventory')).toEqual([
+                ['gold', 'assoc-value'],
+                ['[0]', 'string-type'],
+                ['[1]', 'string-type'],
+            ]);
+            expect(terms(as3, 'flags')).toEqual([
+                ['key 1', 'entry-key'],
+                ['value 1', 'entry-value'],
+                ['key 2', 'entry-key'],
+                ['value 2', 'entry-value'],
+            ]);
+            expect(terms(as3, 'party')).toEqual([
+                ['[0]', 'object-type'],
+                ['[1]', 'object-type'],
+            ]);
+        });
+
+        it('says what an object’s traits, a vector’s base type and a dictionary’s keys are, beside the value', () => {
+            const r = parse(as3SharedObject());
+            expect(at(r, 'player').facts).toEqual([
+                ['Class', 'com.example.Player'],
+                ['Class described', 'here'],
+                ['Dynamic', 'yes: it can have members its class doesn’t name'],
+                ['Externalizable', 'no'],
+                ['Sealed members', '2: “name”, “health”'],
+                ['Dynamic members', '1: “title”'],
+            ]);
+            // The second object of the class refers to the description the first wrote.
+            expect(at(r, 'enemy').facts![1]).toEqual(['Class described', 'earlier, as description #0']);
+            expect(at(r, 'party').facts).toEqual([
+                ['Base type', 'com.example.Player'],
+                ['Fixed length', 'no'],
+                ['Elements', '2'],
+            ]);
+            // A reference says what it's the same as, and what that is.
+            expect(at(r, 'party', '[1]').facts!.slice(0, 2)).toEqual([
+                ['The same as', 'enemy'],
+                ['Class', 'com.example.Player'],
+            ]);
+            expect(at(r, 'flags').facts).toEqual([
+                ['Entries', '2'],
+                ['Weak keys', 'no'],
+            ]);
+            expect(at(r, 'inventory').facts).toEqual([
+                ['Numbered elements', '2: the dense part, from [0] with no gaps'],
+                ['Named elements', '1: “gold”'],
+            ]);
+            const as2 = parse(as2SharedObject());
+            expect(at(as2, 'hero').facts).toEqual([
+                ['Class', 'Hero'],
+                ['Members', '1: “hp”'],
+            ]);
+            expect(at(as2, 'map').facts).toEqual([
+                ['Length', '3'],
+                ['Members', '3: “0”, “2”, “extra”'],
+            ]);
+            expect(at(as2, 'saved').facts![1]).toEqual(['Time zone', '300 minutes west of UTC']);
+        });
+
+        it('says what each type is as its own specification does: an AMF3 integer isn’t an AMF0 number', () => {
+            const r = parse(as3SharedObject());
+            expect(at(r, 'level').note).toContain('A 29-bit signed integer, from −268,435,456 to 268,435,455.');
+            expect(at(r, 'score').note).toContain('An 8-byte IEEE-754 double: ActionScript’s Number');
+            expect(at(parse(as2SharedObject()), 'level').note).toContain('AMF0 has no integer type, so whole numbers are written this way too.');
         });
 
         it('marks the bytes of values past those broken down, in a file with more than are', () => {
