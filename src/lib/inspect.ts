@@ -11,6 +11,8 @@ export interface OpenFile {
     /** The real file name, when known (an archive may only store a hash). */
     knownName: string | null;
     data: Uint8Array;
+    /** Its path from the folder it was opened from, when it was ("Escaflowne OST 2/04 Charm.mp3"). */
+    path?: string;
     /** Open as this format (an id) rather than the one detected. */
     as?: string;
     /** The format the file it came from says it is, tried first. */

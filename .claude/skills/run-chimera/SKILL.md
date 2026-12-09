@@ -61,6 +61,7 @@ Screenshots: `~/.cache/chimera/shots/` (set `SHOTS` for another). Server log: `~
 | command | what it does |
 |---|---|
 | `open <path>` | Opens a file from disk, as the Open button does. |
+| `folder <path>` | Opens a folder from disk, as the Open folder button does: its files are listed. |
 | `entry <name>` | Opens a file from the Contents tab, by its name (switches to the tab first). |
 | `tab <label>` | Picks a tab: Preview, Contents, Structure, Links... |
 | `crumb <name>` | Goes back up the breadcrumb to that file. |

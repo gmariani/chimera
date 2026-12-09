@@ -415,6 +415,21 @@ html {
     color: var(--bp-accent);
 }
 
+/* Stepping through a folder's files: previous, where this one is, next. */
+.folder-steps {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    white-space: nowrap;
+}
+
+.folder-steps .btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.15rem 0.4rem;
+    line-height: 1;
+}
+
 .section-aside .btn-link {
     font-size: inherit;
     letter-spacing: inherit;

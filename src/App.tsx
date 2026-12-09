@@ -1,14 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Button } from 'react-bootstrap';
+import { engine } from './engine';
 import { EngineNotices } from './components/EngineNotices';
 import { SectionBar } from './components/ui';
 import { FilesPanel } from './components/FilesPanel';
+import { FolderPanel } from './components/FolderPanel';
 import { Footer } from './components/Footer';
 import { Inspector } from './components/Inspector';
 import { LaunchHandler } from './components/LaunchHandler';
 import { OpenPanel } from './components/OpenPanel';
 import { TopBar } from './components/TopBar';
+import { folderOf, nameOf, type FolderFile, type OpenFolder } from './lib/folder';
 import type { OpenFile } from './lib/inspect';
-import { LibraryProvider } from './lib/library';
+import { LibraryProvider, useLibrary } from './lib/library';
 import { PaletteProvider } from './lib/palettes';
 import type { ViewMemory } from './lib/view-memory';
 
@@ -31,12 +35,37 @@ function storeNames(names: string[]) {
     }
 }
 
+/**
+ * A file opened from a folder is in the files in use while it's open, as any opened file is; moving on to another file
+ * of the folder takes it out, so looking through a folder doesn't keep every file looked at.
+ */
+function FolderFilesInUse({ root }: { root: OpenFile | undefined }) {
+    const { idOf, remove } = useLibrary();
+    const last = useRef<OpenFile | undefined>(undefined);
+    useEffect(() => {
+        const before = last.current;
+        last.current = root;
+        if (before?.path === undefined || before === root || before.data === root?.data) return;
+        const id = idOf(before.data);
+        if (id) remove(id);
+    }, [root, idOf, remove]);
+    return null;
+}
+
 export function App() {
     /** The opened file, then each file opened from inside the one before. */
     const [trail, setTrail] = useState<OpenFile[]>([]);
     const [names, setNames] = useState<string[]>(storedNames);
     const [showFiles, setShowFiles] = useState(false);
+    /** The folder opened, if one was: its files are listed when no file is open, and the trail starts from it. */
+    const [folder, setFolder] = useState<OpenFolder | null>(null);
+    const [reading, setReading] = useState<string | null>(null);
+    const [folderError, setFolderError] = useState<string | null>(null);
+    const [folderMemory, setFolderMemory] = useState<ViewMemory>(() => new Map());
     const current = trail.at(-1);
+    // The file the trail starts from is the folder's when it has a path in it.
+    const inFolder = folder && trail[0]?.path !== undefined ? folder : null;
+    const place = inFolder ? folder!.files.findIndex((f) => f.path === trail[0].path) : -1;
     // Each opened file's page settings, so going back to it restores them.
     // Made once and kept for the page's life (a ref couldn't be read while rendering).
     const [memories] = useState(() => new WeakMap<OpenFile, ViewMemory>());
@@ -46,9 +75,54 @@ export function App() {
     };
 
     useEffect(() => {
-        document.title = current ? `${current.name} — .chimera` : '.chimera';
+        // A file from a folder says which folder it's in, so tabs of files of the same name can be told apart.
+        const where = folder && trail[0]?.path !== undefined ? [folder.name, folderOf(trail[0].path)].filter(Boolean).join('/') : '';
+        document.title = current ? `${current.name}${where ? ` — ${where}` : ''} — .chimera` : folder ? `${folder.name} — .chimera` : '.chimera';
         window.scrollTo(0, 0);
-    }, [current]);
+    }, [current, folder, trail]);
+
+    const openFolder = (opened: OpenFolder) => {
+        setFolder(opened);
+        setFolderMemory(new Map());
+        setFolderError(null);
+        setTrail([]);
+    };
+
+    /** Reads a file of the folder and opens it. */
+    const openFromFolder = async (f: FolderFile) => {
+        setReading(f.path);
+        setFolderError(null);
+        try {
+            const data = await engine.read(f.file);
+            setTrail([{ name: nameOf(f.path), knownName: nameOf(f.path), data, path: f.path }]);
+        } catch (e) {
+            setFolderError(`Couldn't read ${f.path}: ${e instanceof Error ? e.message : String(e)}`);
+            setTrail([]);
+        } finally {
+            setReading(null);
+        }
+    };
+
+    /** Where the open file is: the folder and the folders in it, then each file it was opened from. */
+    const crumbs: { label: string; go?: () => void }[] = [
+        ...(inFolder
+            ? [
+                  { label: inFolder.name, go: () => setTrail([]) },
+                  ...folderOf(trail[0].path!)
+                      .split('/')
+                      .filter(Boolean)
+                      .map((part, i, parts) => ({
+                          label: part,
+                          go: () => {
+                              folderMemory.set('within', parts.slice(0, i + 1).join('/'));
+                              folderMemory.set('filter', '');
+                              setTrail([]);
+                          },
+                      })),
+              ]
+            : []),
+        ...trail.map((file, i) => ({ label: file.name, go: i < trail.length - 1 ? () => setTrail((t) => t.slice(0, i + 1)) : undefined })),
+    ];
 
     const updateNames = (next: string[]) => {
         setNames(next);
@@ -60,7 +134,18 @@ export function App() {
             <PaletteProvider>
                 <div className='page'>
                     <LaunchHandler onOpen={(file) => setTrail([file])} />
-                    <TopBar onNew={current ? () => setTrail([]) : undefined} onShowFiles={() => setShowFiles(true)} />
+                    <FolderFilesInUse root={trail[0]} />
+                    <TopBar
+                        onNew={
+                            current || folder
+                                ? () => {
+                                      setTrail([]);
+                                      setFolder(null);
+                                  }
+                                : undefined
+                        }
+                        onShowFiles={() => setShowFiles(true)}
+                    />
                     <FilesPanel
                         show={showFiles}
                         onHide={() => setShowFiles(false)}
@@ -76,17 +161,17 @@ export function App() {
                             <SectionBar
                                 index='01'
                                 title={
-                                    trail.length > 1 ? (
+                                    crumbs.length > 1 ? (
                                         <nav aria-label='Where this file came from' className='d-inline'>
                                             <ol className='breadcrumb'>
-                                                {trail.map((file, i) => (
-                                                    <li key={i} className={`breadcrumb-item ${i === trail.length - 1 ? 'active' : ''}`} aria-current={i === trail.length - 1 ? 'page' : undefined}>
-                                                        {i === trail.length - 1 ? (
-                                                            file.name
-                                                        ) : (
-                                                            <button type='button' className='btn btn-link p-0' onClick={() => setTrail((t) => t.slice(0, i + 1))}>
-                                                                {file.name}
+                                                {crumbs.map((c, i) => (
+                                                    <li key={i} className={`breadcrumb-item ${c.go ? '' : 'active'}`} aria-current={c.go ? undefined : 'page'}>
+                                                        {c.go ? (
+                                                            <button type='button' className='btn btn-link p-0' onClick={c.go}>
+                                                                {c.label}
                                                             </button>
+                                                        ) : (
+                                                            c.label
                                                         )}
                                                     </li>
                                                 ))}
@@ -97,9 +182,32 @@ export function App() {
                                     )
                                 }>
                                 {trail.length > 1 && `${trail.length - 1} level${trail.length > 2 ? 's' : ''} in`}
+                                {inFolder && trail.length === 1 && place >= 0 && (
+                                    <span className='folder-steps'>
+                                        <Button
+                                            size='sm'
+                                            variant='outline-light'
+                                            disabled={place === 0 || reading !== null}
+                                            onClick={() => void openFromFolder(inFolder.files[place - 1])}
+                                            aria-label='Previous file in the folder'>
+                                            <i className='bi bi-chevron-left' />
+                                        </Button>
+                                        <span>
+                                            {(place + 1).toLocaleString('en-US')} of {inFolder.files.length.toLocaleString('en-US')}
+                                        </span>
+                                        <Button
+                                            size='sm'
+                                            variant='outline-light'
+                                            disabled={place === inFolder.files.length - 1 || reading !== null}
+                                            onClick={() => void openFromFolder(inFolder.files[place + 1])}
+                                            aria-label='Next file in the folder'>
+                                            <i className='bi bi-chevron-right' />
+                                        </Button>
+                                    </span>
+                                )}
                             </SectionBar>
                             <Inspector
-                                key={`${trail.length}${current.name}${current.as ?? ''}`}
+                                key={`${trail.length}${trail[0].path ?? ''}${current.name}${current.as ?? ''}`}
                                 file={current}
                                 root={trail.length === 1}
                                 near={
@@ -118,8 +226,10 @@ export function App() {
                                 onNames={updateNames}
                             />
                         </main>
+                    ) : folder ? (
+                        <FolderPanel folder={folder} memory={folderMemory} reading={reading} error={folderError} onOpen={(f) => void openFromFolder(f)} />
                     ) : (
-                        <OpenPanel onOpen={(file) => setTrail([file])} />
+                        <OpenPanel onOpen={(file) => setTrail([file])} onOpenFolder={openFolder} />
                     )}
                     <Footer />
                 </div>

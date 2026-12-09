@@ -1,21 +1,44 @@
 import { engine } from '../engine';
 import { useRef, useState, type DragEvent } from 'react';
-import { Alert, Button } from 'react-bootstrap';
+import { Alert, Button, Modal } from 'react-bootstrap';
 import { FormatsCarousel } from './Formats';
 import { SectionBar } from './ui';
+import { droppedEntries, folderFromDrop, folderFromInput, type OpenFolder } from '../lib/folder';
 import type { OpenFile } from '../lib/inspect';
 import { useLibrary } from '../lib/library';
 
-/** Where a file comes in: dropped or picked from disk. Everything is read in the browser. */
-export function OpenPanel({ onOpen }: { onOpen: (file: OpenFile) => void }) {
+// Whether the notice about the browser's "upload" prompt was seen: it's shown before the first folder is picked.
+const FOLDER_NOTICE_KEY = 'chimera:folder-notice-seen';
+
+function folderNoticeSeen(): boolean {
+    try {
+        return localStorage.getItem(FOLDER_NOTICE_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
+function markFolderNoticeSeen() {
+    try {
+        localStorage.setItem(FOLDER_NOTICE_KEY, '1');
+    } catch {
+        // Private mode or storage full: it's shown again next visit.
+    }
+}
+
+/** Where a file or a folder comes in: dropped or picked from disk. Everything is read in the browser. */
+export function OpenPanel({ onOpen, onOpenFolder }: { onOpen: (file: OpenFile) => void; onOpenFolder: (folder: OpenFolder) => void }) {
     const [dragging, setDragging] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [reading, setReading] = useState<string | null>(null);
     const input = useRef<HTMLInputElement>(null);
+    const folderInput = useRef<HTMLInputElement>(null);
+    const [folderNotice, setFolderNotice] = useState(false);
+    const pickFolder = () => (folderNoticeSeen() ? folderInput.current?.click() : setFolderNotice(true));
     const library = useLibrary();
 
     /** Opens the first file; any others are there for it to use, like a map's theater archive. */
-    const load = async (files: FileList | null | undefined) => {
+    const load = async (files: FileList | File[] | null | undefined) => {
         const [file, ...others] = files ?? [];
         if (!file) return;
         setError(null);
@@ -37,7 +60,19 @@ export function OpenPanel({ onOpen }: { onOpen: (file: OpenFile) => void }) {
     const drop = (event: DragEvent) => {
         event.preventDefault();
         setDragging(false);
-        void load(event.dataTransfer.files);
+        // Taken now: the browser empties the drop's lists once the event is over.
+        const files = Array.from(event.dataTransfer.files);
+        const entries = droppedEntries(event.dataTransfer.items);
+        if (!entries.some((e) => e.isDirectory)) {
+            void load(files);
+            return;
+        }
+        setError(null);
+        setReading('the folder');
+        folderFromDrop(entries)
+            .then((folder) => folder && onOpenFolder(folder))
+            .catch((e: unknown) => setError(`Couldn't list the folder: ${e instanceof Error ? e.message : String(e)}`))
+            .finally(() => setReading(null));
     };
 
     return (
@@ -68,15 +103,60 @@ export function OpenPanel({ onOpen }: { onOpen: (file: OpenFile) => void }) {
 
                     <button type='button' className='drop-target' onClick={() => input.current?.click()}>
                         <i className='bi bi-file-earmark-arrow-down display-4 d-block mb-2' />
-                        {reading ? <>Reading {reading}…</> : <>Drop a file, or click to choose one</>}
+                        {reading ? <>Reading {reading}…</> : <>Drop a file or a folder, or click to choose a file</>}
                     </button>
 
                     <div className='d-flex flex-wrap gap-2 mt-3 align-items-center'>
                         <Button variant='primary' onClick={() => input.current?.click()}>
-                            <i className='bi bi-folder2-open me-1' /> Open file…
+                            <i className='bi bi-file-earmark me-1' /> Open file…
                         </Button>
+                        <Button variant='outline-light' onClick={pickFolder}>
+                            <i className='bi bi-folder2-open me-1' /> Open folder…
+                        </Button>
+                        <span className='small text-body-secondary'>A folder's files are listed with their paths from it; each is read only when you open it.</span>
                     </div>
                     <input ref={input} type='file' multiple hidden onChange={(e) => void load(e.target.files).finally(() => (e.target.value = ''))} />
+                    <Modal show={folderNotice} onHide={() => setFolderNotice(false)} centered>
+                        <Modal.Header closeButton>
+                            <Modal.Title className='h5'>Your browser may say “upload”</Modal.Title>
+                        </Modal.Header>
+                        <Modal.Body>
+                            <p>
+                                When a page asks for a folder, some browsers (Chrome and Edge among them) ask whether to <em>upload</em> its files to the site. That’s their wording for letting a page
+                                read the files.
+                            </p>
+                            <p className='mb-0'>
+                                Nothing is uploaded. .chimera has no server: it lists the folder’s files and reads each one, in your browser, only when you open it. Dropping a folder on the page works
+                                without the question.
+                            </p>
+                        </Modal.Body>
+                        <Modal.Footer>
+                            <Button variant='outline-light' onClick={() => setFolderNotice(false)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                variant='primary'
+                                onClick={() => {
+                                    markFolderNoticeSeen();
+                                    setFolderNotice(false);
+                                    folderInput.current?.click();
+                                }}>
+                                Choose a folder
+                            </Button>
+                        </Modal.Footer>
+                    </Modal>
+                    {/* webkitdirectory isn't in React's types; every browser .chimera runs in has it. */}
+                    <input
+                        ref={folderInput}
+                        type='file'
+                        hidden
+                        {...{ webkitdirectory: '' }}
+                        onChange={(e) => {
+                            const folder = e.target.files && folderFromInput(e.target.files);
+                            e.target.value = '';
+                            if (folder) onOpenFolder(folder);
+                        }}
+                    />
                 </div>
             </section>
 
@@ -95,8 +175,8 @@ export function OpenPanel({ onOpen }: { onOpen: (file: OpenFile) => void }) {
                                 <span>01</span>
                             </div>
                             <p>
-                                Drop it above or choose it. It's recognized by what's in it, not by its name, and opens on a summary, a preview where there is one, and its structure: every field, with
-                                its bytes highlighted in the hex view.
+                                Drop it above or choose it, or open a folder to go through its files one by one. It's recognized by what's in it, not by its name, and opens on a summary, a preview
+                                where there is one, and its structure: every field, with its bytes highlighted in the hex view.
                             </p>
                         </div>
                         <div className='tile'>
