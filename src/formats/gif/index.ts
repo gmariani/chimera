@@ -33,10 +33,30 @@ import { append } from '../../core/math';
 
 /** At most this many frames are listed in the fields. */
 const MAX_FRAME_FIELDS = 2000;
+/** At most this many of a block's sub-blocks are listed one by one, and this many in all. */
+const SUB_BLOCKS_LISTED = 64;
+const SUB_BLOCK_FIELDS = 20_000;
+/** The most characters of a comment or text shown as its value. */
+const SHOWN = 20_000;
+
+/** Applications' extensions by identifier and code: a name, and what the data is. */
+const APPLICATIONS: Record<string, [string, string]> = {
+    'NETSCAPE2.0': ['Looping', 'Netscape’s extension, which every browser follows: how many times an animation plays.'],
+    'ANIMEXTS1.0': ['Looping', 'The same as Netscape’s looping extension, under another name.'],
+    'XMP DataXMP': ['XMP metadata', 'Adobe’s XMP metadata, as XML. Its sub-blocks are the text itself, ended by a run of bytes that undoes the sizes.'],
+    ICCRGBG1012: ['ICC profile', 'An ICC color profile, which says exactly what the colors mean.'],
+    MGK8BIM0000: ['Photoshop resources (ImageMagick)', 'Photoshop’s image resources, as ImageMagick keeps them.'],
+    MGKIPTC0000: ['IPTC metadata (ImageMagick)', 'IPTC metadata (captions, keywords, credits), as ImageMagick keeps it.'],
+};
 /** Drawn frames kept for going back in an animation, at most. */
 const CACHE_BYTES = 128 * 1024 * 1024;
 
 const DISPOSAL = ['Not given (leave it)', 'Leave it', 'Clear to transparent', 'Put back what was under it'];
+
+const n = (v: number) => v.toLocaleString('en-US');
+/** A count and its noun, plural unless it's 1. */
+const plural = (v: number, noun: string) => `${n(v)} ${noun}${v === 1 ? '' : 's'}`;
+const clipped = (text: string) => (text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text);
 
 interface Frame {
     left: number;
@@ -243,29 +263,118 @@ const parser: FormatParser = {
         const globalSize = hasGlobal ? 3 << ((packed & 7) + 1) : 0;
         const globalColors = data.subarray(13, 13 + globalSize);
 
+        const f = field;
+        /** One of a packed byte's fields: its bits, as stored, are its raw value. */
+        const bits = (at: number, name: string, high: number, low: number, value: string | number, note: string, term: string): Field =>
+            f(name, at, 1, value, note, term, ((data[at] >> low) & ((1 << (high - low + 1)) - 1)).toString(2).padStart(high - low + 1, '0'));
+        const byteHex = (v: number) => `0x${v.toString(16).toUpperCase().padStart(2, '0')}`;
+
+        const colorTable = (at: number, count: number, global: boolean): Field => ({
+            name: global ? 'Global color table' : 'Local color table',
+            offset: at,
+            length: count * 3,
+            value: plural(count, 'color'),
+            note: global
+                ? 'The colors any frame without a table of its own draws with: each pixel is a color’s number in this list, counting from 0.'
+                : 'The colors this frame draws with, instead of the global table’s: each pixel is a color’s number in this list, counting from 0.',
+            term: global ? 'Global Color Table' : 'Local Color Table',
+            children: Array.from({ length: count }, (_, i) => {
+                const [r, g, bl] = [data[at + i * 3] ?? 0, data[at + i * 3 + 1] ?? 0, data[at + i * 3 + 2] ?? 0];
+                return f(
+                    `Color ${i}`,
+                    at + i * 3,
+                    3,
+                    `#${[r, g, bl].map((v) => v.toString(16).toUpperCase().padStart(2, '0')).join('')} (red ${r}, green ${g}, blue ${bl})`,
+                    `Pixels whose color number is ${i} are drawn in this color. It's three bytes: red, green and blue, each from 0 to 255.`,
+                    undefined,
+                    `${r} ${g} ${bl}`
+                );
+            }),
+        });
+
         const fields: Field[] = [
-            { name: 'Header', offset: 0, length: 6, value: version, children: [field('Signature', 0, 3, 'GIF'), field('Version', 3, 3, version.slice(3))] },
+            {
+                name: 'Header',
+                offset: 0,
+                length: 6,
+                value: version,
+                note: 'Says the file is a GIF, and which version of the format it follows.',
+                term: 'Header',
+                children: [
+                    f('Signature', 0, 3, 'GIF', 'The three letters every GIF starts with.', 'Signature'),
+                    f(
+                        'Version',
+                        3,
+                        3,
+                        version.slice(3),
+                        '87a is the format of 1987. 89a, of 1989, added the extensions: a frame’s delay and transparent color, comments, text and applications’ own data.',
+                        'Version'
+                    ),
+                ],
+            },
             {
                 name: 'Logical screen',
                 offset: 6,
                 length: 7,
                 value: `${width} × ${height}`,
+                note: 'The area every frame is drawn on, and the global color table, if there is one.',
+                term: 'Logical Screen Descriptor',
                 children: [
-                    field('Width', 6, 2, width),
-                    field('Height', 8, 2, height),
-                    field(
-                        'Flags',
-                        10,
+                    f('Width', 6, 2, plural(width, 'pixel'), 'How wide the screen the frames are drawn on is.', 'Logical Screen Width', width),
+                    f('Height', 8, 2, plural(height, 'pixel'), 'How high the screen is.', 'Logical Screen Height', height),
+                    {
+                        name: 'Flags',
+                        offset: 10,
+                        length: 1,
+                        value: byteHex(packed),
+                        note: 'Four fields packed into one byte.',
+                        term: '<Packed Fields>',
+                        raw: packed.toString(2).padStart(8, '0'),
+                        children: [
+                            bits(10, 'Global color table', 7, 7, hasGlobal ? 'Yes' : 'No', 'Whether a global color table follows this descriptor.', 'Global Color Table Flag'),
+                            bits(
+                                10,
+                                'Color resolution',
+                                6,
+                                4,
+                                `${((packed >> 4) & 7) + 1} bits per color`,
+                                'How many bits of red, green and blue the original picture had, less 1. It says nothing about how the file is drawn.',
+                                'Color Resolution'
+                            ),
+                            bits(10, 'Sorted', 3, 3, packed & 8 ? 'Yes, the most used first' : 'No', 'Whether the global color table is sorted with the most important colors first.', 'Sort Flag'),
+                            bits(
+                                10,
+                                'Global color table size',
+                                2,
+                                0,
+                                plural(2 << (packed & 7), 'color'),
+                                'How many colors the global table holds: 2 to the power of this field plus 1. It’s given even when there’s no table.',
+                                'Size of Global Color Table'
+                            ),
+                        ],
+                    },
+                    f(
+                        'Background color',
+                        11,
                         1,
-                        `${packed}`,
-                        `Global color table: ${hasGlobal ? `yes, ${globalSize / 3} colors${packed & 8 ? ', sorted by importance' : ''}` : 'no'}. Source had ${((packed >> 4) & 7) + 1} bits per channel.`
+                        hasGlobal ? `Color ${background}` : `${background} (no global table)`,
+                        'The global color table’s color for the screen where no frame covers it. Browsers ignore it and show what’s behind the picture.',
+                        'Background Color Index',
+                        background
                     ),
-                    field('Background color', 11, 1, background, 'An index into the global color table. Browsers ignore it and start from transparent.'),
-                    field('Pixel aspect', 12, 1, aspect ? `${((aspect + 15) / 64).toFixed(3)}` : '0 (square)'),
+                    f(
+                        'Pixel aspect ratio',
+                        12,
+                        1,
+                        aspect ? `${((aspect + 15) / 64).toFixed(3)} (width to height)` : '0 (not given: square)',
+                        'How wide a pixel is next to how high: (this + 15) / 64. 0 says nothing about it.',
+                        'Pixel Aspect Ratio',
+                        aspect
+                    ),
                 ],
             },
         ];
-        if (hasGlobal) fields.push(field('Global color table', 13, globalSize, `${globalSize / 3} colors`));
+        if (hasGlobal) fields.push(colorTable(13, Math.min(globalSize, Math.max(0, data.length - 13)) / 3, true));
 
         const frames: Frame[] = [];
         const blockFields: Field[] = [];
@@ -274,6 +383,8 @@ const parser: FormatParser = {
         let pending: Pick<Frame, 'transparent' | 'disposal' | 'delay'> | null = null;
         let at = 13 + globalSize;
         let ended = false;
+        let images = 0;
+        let subBlockBudget = SUB_BLOCK_FIELDS;
 
         /** Sub-blocks from `start`: their bytes joined, and where they end (after the 0 that closes them). */
         const subBlocks = (start: number): { bytes: Uint8Array; end: number; count: number; complete: boolean } => {
@@ -296,10 +407,57 @@ const parser: FormatParser = {
             return { bytes: join(parts), end: data.length, count, complete: false };
         };
 
+        /** The sub-blocks from `start` to `end` as fields, each its size and its bytes, and the terminator after them. */
+        const subBlockFields = (start: number, end: number, what: string): Field[] => {
+            const out: Field[] = [];
+            let p = start;
+            let k = 0;
+            let rest: number | null = null;
+            const more = (to: number) => {
+                if (rest !== null && to > rest) out.push(f('More sub-blocks', rest, to - rest, plural(k - SUB_BLOCKS_LISTED, 'sub-block'), 'Not listed one by one.'));
+            };
+            while (p < end) {
+                const size = data[p];
+                if (size === 0) {
+                    more(p);
+                    out.push(f('Block terminator', p, 1, '0x00', 'A sub-block of no bytes, which ends the block.', 'Block Terminator', 0));
+                    return out;
+                }
+                const length = Math.min(1 + size, end - p);
+                if (rest === null && (k >= SUB_BLOCKS_LISTED || subBlockBudget <= 0)) rest = p;
+                if (rest === null) {
+                    subBlockBudget--;
+                    out.push({
+                        name: `Sub-block ${k + 1}`,
+                        offset: p,
+                        length,
+                        value: bytesLabel(length - 1),
+                        note: `Part of ${what}: a byte giving the size, then up to 255 bytes.`,
+                        term: 'Data Sub-block',
+                        children: [
+                            f('Size', p, 1, bytesLabel(size), 'How many bytes follow in this sub-block, 1 to 255.', 'Block Size', size),
+                            f('Data', p + 1, length - 1, bytesLabel(length - 1), undefined, 'Data Values'),
+                        ],
+                    });
+                }
+                k++;
+                p += 1 + size;
+            }
+            more(end);
+            return out;
+        };
+
+        /** The first two bytes of every extension. */
+        const introducer = (start: number, label: string, term: string): Field[] => [
+            f('Introducer', start, 1, '0x21', 'Says an extension starts here.', 'Extension Introducer', '0x21'),
+            f('Label', start + 1, 1, byteHex(data[start + 1]), `Says which extension it is: ${label}.`, term, byteHex(data[start + 1])),
+        ];
+
         while (at < data.length) {
             const kind = data[at];
+            const list = blockFields.length < MAX_FRAME_FIELDS * 2;
             if (kind === 0x3b) {
-                if (blockFields.length < MAX_FRAME_FIELDS * 2) blockFields.push(field('Trailer', at, 1, '3B'));
+                if (list) blockFields.push(f('Trailer', at, 1, '0x3B', 'Marks the end of the GIF.', 'Trailer', '0x3B'));
                 at++;
                 ended = true;
                 break;
@@ -308,65 +466,167 @@ const parser: FormatParser = {
                 const label = data[at + 1];
                 const start = at;
                 const body = subBlocks(at + 2);
-                if (!body.complete) warnings.push(`The extension at byte ${start} runs past the end of the file.`);
+                if (!body.complete) warnings.push(`The extension at byte ${n(start)} runs past the end of the file.`);
                 at = body.end;
                 const bytes = body.bytes;
-                const list = blockFields.length < MAX_FRAME_FIELDS * 2;
-                if (label === 0xf9 && bytes.length >= 4) {
+                const size = data[start + 2];
+                if (label === 0xf9 && size === 4 && bytes.length >= 4) {
                     const flags = bytes[0];
                     const delay = bytes[1] | (bytes[2] << 8);
                     const disposal = (flags >> 2) & 7;
+                    if (disposal > 3) warnings.push(`The graphic control extension at byte ${n(start)} gives a disposal method of ${disposal}, which the spec leaves undefined: it's taken as 0.`);
                     pending = { transparent: flags & 1 ? bytes[3] : null, disposal: disposal > 3 ? 0 : disposal, delay };
+                    const p = start + 3;
                     if (list)
                         blockFields.push({
                             name: 'Graphic control',
                             offset: start,
                             length: at - start,
-                            value: `${delay / 100} s${flags & 1 ? `, color ${bytes[3]} transparent` : ''}`,
+                            value: `${(delay / 100).toLocaleString('en-US')} s${flags & 1 ? `, color ${bytes[3]} transparent` : ''}`,
+                            note: 'How the next frame is shown: for how long, which of its colors is see-through, and what becomes of it before the frame after.',
+                            term: 'Graphic Control Extension',
                             children: [
-                                field('Introducer', start, 2, '21 F9'),
-                                field('Size', start + 2, 1, data[start + 2]),
-                                field(
-                                    'Flags',
-                                    start + 3,
-                                    1,
-                                    flags,
-                                    `After this frame: ${DISPOSAL[disposal] ?? `${disposal} (unknown)`}.${flags & 2 ? ' Waits for input.' : ''}${flags & 1 ? ' Has a transparent color.' : ''}`
+                                ...introducer(start, 'graphic control', 'Graphic Control Label'),
+                                f('Size', start + 2, 1, bytesLabel(size), 'How many bytes of fields follow: always 4.', 'Block Size', size),
+                                {
+                                    name: 'Flags',
+                                    offset: p,
+                                    length: 1,
+                                    value: byteHex(flags),
+                                    note: 'Three fields packed into one byte, after 3 reserved bits.',
+                                    term: '<Packed Fields>',
+                                    raw: flags.toString(2).padStart(8, '0'),
+                                    children: [
+                                        bits(p, 'Reserved', 7, 5, (flags >> 5) & 7, 'Always 0.', 'Reserved'),
+                                        bits(
+                                            p,
+                                            'Disposal',
+                                            4,
+                                            2,
+                                            DISPOSAL[disposal] ?? 'Not defined (taken as 0)',
+                                            'What to do with the frame once its time is up, before drawing the next: 0 or 1 leave it, 2 restores the background color under it (browsers clear it to transparent), and 3 puts back what was there before.',
+                                            'Disposal Method'
+                                        ),
+                                        bits(p, 'Wait for input', 1, 1, flags & 2 ? 'Yes' : 'No', 'Whether to wait for a key or click before going on. Browsers ignore it.', 'User Input Flag'),
+                                        bits(p, 'Transparent color', 0, 0, flags & 1 ? 'Yes' : 'No', 'Whether the frame has a color that’s see-through.', 'Transparent Color Flag'),
+                                    ],
+                                },
+                                f(
+                                    'Delay',
+                                    p + 1,
+                                    2,
+                                    `${(delay / 100).toLocaleString('en-US')} seconds`,
+                                    'How long to show the frame before the next, in hundredths of a second. Browsers show a delay under 2 as 10.',
+                                    'Delay Time',
+                                    delay
                                 ),
-                                field('Delay', start + 4, 2, `${delay} hundredths of a second`, delay < 2 ? 'Under 2: browsers show it for 10.' : undefined),
-                                field('Transparent color', start + 6, 1, bytes[3], flags & 1 ? undefined : 'Not used: the flag is off.'),
+                                f(
+                                    'Transparent color',
+                                    p + 3,
+                                    1,
+                                    flags & 1 ? `Color ${bytes[3]}` : `${bytes[3]} (not used: the flag is off)`,
+                                    'The color number that’s see-through: pixels of it leave what’s under them.',
+                                    'Transparent Color Index',
+                                    bytes[3]
+                                ),
+                                ...subBlockFields(p + 4, at, 'the extension'),
                             ],
                         });
                 } else if (label === 0xfe) {
                     const text = new TextDecoder('latin1').decode(bytes);
                     comments.push(text);
-                    if (list) blockFields.push(field('Comment', start, at - start, JSON.stringify(text.length > 80 ? `${text.slice(0, 80)}…` : text)));
-                } else if (label === 0xff) {
-                    const id = new TextDecoder('latin1').decode(data.subarray(start + 3, start + 3 + Math.min(11, data[start + 2])));
-                    const netscape = /^(NETSCAPE2\.0|ANIMEXTS1\.0)$/.test(id);
-                    // The loop count is its own sub-block after the 11-byte name: 1, then a 16-bit count.
-                    const loopAt = start + 3 + data[start + 2];
-                    if (netscape && data[loopAt] === 3 && data[loopAt + 1] === 1) loops = data[loopAt + 2] | (data[loopAt + 3] << 8);
                     if (list)
-                        blockFields.push(
-                            field(
-                                'Application extension',
-                                start,
-                                at - start,
-                                id,
-                                netscape && loops !== null ? (loops === 0 ? 'Loops forever.' : `Loop count ${loops}.`) : id.startsWith('XMP') ? 'XMP metadata.' : undefined
-                            )
+                        blockFields.push({
+                            name: 'Comment',
+                            offset: start,
+                            length: at - start,
+                            value: clipped(text),
+                            note: 'Text about the picture, which isn’t drawn: who made it, how, or anything else. It should be 7-bit ASCII.',
+                            term: 'Comment Extension',
+                            children: [...introducer(start, 'a comment', 'Comment Label'), ...subBlockFields(start + 2, at, 'the comment')],
+                        });
+                } else if (label === 0x01 && size === 12 && bytes.length >= 12) {
+                    const p = start + 3;
+                    const u16 = (o: number) => b.u16(p + o);
+                    if (list)
+                        blockFields.push({
+                            name: 'Plain text',
+                            offset: start,
+                            length: at - start,
+                            value: clipped(new TextDecoder('latin1').decode(bytes.subarray(12))),
+                            note: 'Text to draw over the picture in a grid of character cells. Browsers ignore it.',
+                            term: 'Plain Text Extension',
+                            children: [
+                                ...introducer(start, 'plain text', 'Plain Text Label'),
+                                f('Size', start + 2, 1, bytesLabel(size), 'How many bytes of fields follow: always 12.', 'Block Size', size),
+                                f('Grid left', p, 2, u16(0), 'Where the text grid starts, from the screen’s left edge, in pixels.', 'Text Grid Left Position'),
+                                f('Grid top', p + 2, 2, u16(2), 'Where the text grid starts, from the screen’s top edge.', 'Text Grid Top Position'),
+                                f('Grid width', p + 4, 2, u16(4), 'How wide the text grid is, in pixels.', 'Text Grid Width'),
+                                f('Grid height', p + 6, 2, u16(6), 'How high the text grid is.', 'Text Grid Height'),
+                                f('Cell width', p + 8, 1, data[p + 8], 'How wide each character’s cell is, in pixels.', 'Character Cell Width'),
+                                f('Cell height', p + 9, 1, data[p + 9], 'How high each character’s cell is.', 'Character Cell Height'),
+                                f('Text color', p + 10, 1, `Color ${data[p + 10]}`, 'The global color table’s color the letters are drawn in.', 'Text Foreground Color Index', data[p + 10]),
+                                f('Background', p + 11, 1, `Color ${data[p + 11]}`, 'The global color table’s color behind the letters.', 'Text Background Color Index', data[p + 11]),
+                                ...subBlockFields(p + 12, at, 'the text'),
+                            ],
+                        });
+                } else if (label === 0xff && size === 11 && bytes.length >= 11) {
+                    const id = new TextDecoder('latin1').decode(data.subarray(start + 3, start + 11));
+                    const code = new TextDecoder('latin1').decode(data.subarray(start + 11, start + 14));
+                    const app = APPLICATIONS[id + code];
+                    // The loop count is its own sub-block after the 11-byte name: 1, then a 16-bit count.
+                    const loopAt = start + 14;
+                    const looping = app?.[0] === 'Looping' && data[loopAt] === 3 && data[loopAt + 1] === 1;
+                    if (looping) loops = data[loopAt + 2] | (data[loopAt + 3] << 8);
+                    const data_: Field[] = looping
+                        ? [
+                              {
+                                  name: 'Loop count',
+                                  offset: loopAt,
+                                  length: 4,
+                                  value: loops === 0 ? 'Forever' : plural(loops!, 'time'),
+                                  note: 'How many times to play the animation through. 0 means forever.',
+                                  term: 'Data Sub-block',
+                                  children: [
+                                      f('Size', loopAt, 1, bytesLabel(3), undefined, 'Block Size', 3),
+                                      f('Sub-block ID', loopAt + 1, 1, 1, 'Says this sub-block is the loop count.', 'Sub-block ID'),
+                                      f('Loop count', loopAt + 2, 2, loops === 0 ? '0 (forever)' : n(loops!), undefined, 'Loop Count', loops!),
+                                  ],
+                              },
+                              ...subBlockFields(loopAt + 4, at, 'the application’s data'),
+                          ]
+                        : subBlockFields(start + 14, at, 'the application’s data');
+                    if (list)
+                        blockFields.push({
+                            name: app ? app[0] : 'Application extension',
+                            offset: start,
+                            length: at - start,
+                            value: looping ? (loops === 0 ? 'Loops forever' : `Loops ${plural(loops!, 'time')}`) : `${id}${code}`,
+                            note: app ? app[1] : 'Data of a program’s own, which other programs pass over.',
+                            term: 'Application Extension',
+                            children: [
+                                ...introducer(start, "an application's own data", 'Extension Label'),
+                                f('Size', start + 2, 1, bytesLabel(11), 'How many bytes of fields follow: always 11.', 'Block Size', 11),
+                                f('Application', start + 3, 8, id, 'Eight characters naming the program the data is for.', 'Application Identifier'),
+                                f('Authentication code', start + 11, 3, code, 'Three bytes the program chooses, often a version.', 'Appl. Authentication Code'),
+                                ...data_,
+                            ],
+                        });
+                } else {
+                    const known = { 0xf9: 'graphic control', 0x01: 'plain text', 0xff: 'application' }[label];
+                    if (known)
+                        warnings.push(
+                            `The ${known} extension at byte ${n(start)} gives its fields ${bytesLabel(size)}, not the ${label === 0xf9 ? 4 : label === 1 ? 12 : 11} the spec fixes: it's passed over.`
                         );
-                } else if (list) {
-                    blockFields.push(
-                        field(
-                            label === 0x01 ? 'Plain text' : `Extension ${label.toString(16).toUpperCase()}`,
-                            start,
-                            at - start,
-                            bytesLabel(bytes.length),
-                            label === 0x01 ? 'Text drawn over the picture; browsers ignore it.' : undefined
-                        )
-                    );
+                    if (list)
+                        blockFields.push({
+                            name: known ? `Extension (${known}, misshapen)` : `Extension ${byteHex(label)}`,
+                            offset: start,
+                            length: at - start,
+                            value: bytesLabel(bytes.length),
+                            note: known ? undefined : 'An extension the GIF89a spec doesn’t define, which programs pass over.',
+                            children: [...introducer(start, known ?? 'none the spec defines', 'Extension Label'), ...subBlockFields(start + 2, at, 'the extension')],
+                        });
                 }
                 continue;
             }
@@ -378,16 +638,17 @@ const parser: FormatParser = {
                 const colorsAt = at + 10;
                 const minAt = colorsAt + localSize;
                 if (minAt >= data.length) {
-                    warnings.push(`The image at byte ${start} runs past the end of the file.`);
+                    warnings.push(`The image at byte ${n(start)} runs past the end of the file.`);
                     break;
                 }
+                images++;
                 const minCodeSize = data[minAt];
                 const body = subBlocks(minAt + 1);
-                if (!body.complete) warnings.push(`Frame ${frames.length + 1}'s pixel data runs past the end of the file.`);
+                if (!body.complete) warnings.push(`Frame ${images}'s pixel data runs past the end of the file.`);
                 at = body.end;
                 const colors = hasLocal ? data.subarray(colorsAt, colorsAt + localSize) : globalColors;
-                if (minCodeSize < 1 || minCodeSize > 11) warnings.push(`Frame ${frames.length + 1} has an LZW code size of ${minCodeSize}, which isn't allowed.`);
-                else if (!colors.length) warnings.push(`Frame ${frames.length + 1} has no color table to draw it with.`);
+                if (minCodeSize < 1 || minCodeSize > 11) warnings.push(`Frame ${images} has an LZW code size of ${minCodeSize}, which isn't allowed.`);
+                else if (!colors.length) warnings.push(`Frame ${images} has no color table to draw it with.`);
                 else
                     frames.push({
                         left,
@@ -403,38 +664,107 @@ const parser: FormatParser = {
                         delay: pending?.delay ?? 0,
                     });
                 pending = null;
-                if (blockFields.length < MAX_FRAME_FIELDS * 2)
+                const p = start + 9;
+                if (list)
                     blockFields.push({
-                        name: `Frame ${frames.length}`,
+                        name: `Frame ${images}`,
                         offset: start,
                         length: at - start,
                         value: `${w} × ${h} at ${left}, ${top}${flags & 0x40 ? ', interlaced' : ''}`,
+                        note: 'A picture drawn on the screen: where it goes, its own colors if it has them, and its pixels.',
+                        term: 'Table-Based Image',
                         children: [
-                            field('Separator', start, 1, '2C'),
-                            field('Left', start + 1, 2, left),
-                            field('Top', start + 3, 2, top),
-                            field('Width', start + 5, 2, w),
-                            field('Height', start + 7, 2, h),
-                            field(
-                                'Flags',
-                                start + 9,
+                            {
+                                name: 'Image descriptor',
+                                offset: start,
+                                length: 10,
+                                value: `${w} × ${h} at ${left}, ${top}`,
+                                note: 'Where the frame goes on the screen, how big it is, and how its pixels are stored.',
+                                term: 'Image Descriptor',
+                                children: [
+                                    f('Separator', start, 1, '0x2C', 'Says a frame starts here.', 'Image Separator', '0x2C'),
+                                    f('Left', start + 1, 2, plural(left, 'pixel'), 'Where the frame’s left edge is, from the screen’s.', 'Image Left Position', left),
+                                    f('Top', start + 3, 2, plural(top, 'pixel'), 'Where the frame’s top edge is, from the screen’s.', 'Image Top Position', top),
+                                    f('Width', start + 5, 2, plural(w, 'pixel'), 'How wide the frame is.', 'Image Width', w),
+                                    f('Height', start + 7, 2, plural(h, 'pixel'), 'How high the frame is.', 'Image Height', h),
+                                    {
+                                        name: 'Flags',
+                                        offset: p,
+                                        length: 1,
+                                        value: byteHex(flags),
+                                        note: 'Five fields packed into one byte.',
+                                        term: '<Packed Fields>',
+                                        raw: flags.toString(2).padStart(8, '0'),
+                                        children: [
+                                            bits(
+                                                p,
+                                                'Local color table',
+                                                7,
+                                                7,
+                                                hasLocal ? 'Yes' : 'No, it uses the global one',
+                                                'Whether a color table of the frame’s own follows.',
+                                                'Local Color Table Flag'
+                                            ),
+                                            bits(
+                                                p,
+                                                'Interlaced',
+                                                6,
+                                                6,
+                                                flags & 0x40 ? 'Yes' : 'No',
+                                                'Whether the rows are stored in four passes (every 8th row from the first, every 8th from the fifth, every 4th from the third, then every other row), so a rough picture shows before it’s all loaded.',
+                                                'Interlace Flag'
+                                            ),
+                                            bits(
+                                                p,
+                                                'Sorted',
+                                                5,
+                                                5,
+                                                flags & 0x20 ? 'Yes, the most used first' : 'No',
+                                                'Whether the local color table is sorted with the most important colors first.',
+                                                'Sort Flag'
+                                            ),
+                                            bits(p, 'Reserved', 4, 3, (flags >> 3) & 3, 'Always 0.', 'Reserved'),
+                                            bits(
+                                                p,
+                                                'Local color table size',
+                                                2,
+                                                0,
+                                                hasLocal ? plural(2 << (flags & 7), 'color') : `${flags & 7} (no table)`,
+                                                'How many colors the local table holds: 2 to the power of this field plus 1. It’s 0 when there’s no table.',
+                                                'Size of Local Color Table'
+                                            ),
+                                        ],
+                                    },
+                                ],
+                            },
+                            ...(hasLocal ? [colorTable(colorsAt, Math.min(localSize, Math.max(0, data.length - colorsAt)) / 3, false)] : []),
+                            f(
+                                'LZW code size',
+                                minAt,
                                 1,
-                                flags,
-                                `Local color table: ${hasLocal ? `yes, ${localSize / 3} colors` : 'no, uses the global one'}. ${flags & 0x40 ? 'Interlaced.' : 'Not interlaced.'}`
+                                minCodeSize,
+                                `How many bits the color numbers take, at least 2. The LZW codes start a bit wider, at ${minCodeSize + 1}, and grow to at most 12.`,
+                                'LZW Minimum Code Size'
                             ),
-                            ...(hasLocal ? [field('Local color table', colorsAt, localSize, `${localSize / 3} colors`)] : []),
-                            field('LZW code size', minAt, 1, minCodeSize),
-                            field('Pixel data', minAt + 1, at - minAt - 1, `${bytesLabel(body.bytes.length)} in ${body.count} sub-block${body.count === 1 ? '' : 's'}`),
+                            {
+                                name: 'Pixel data',
+                                offset: minAt + 1,
+                                length: at - minAt - 1,
+                                value: `${bytesLabel(body.bytes.length)} in ${plural(body.count, 'sub-block')}`,
+                                note: `The pixels' color numbers, row by row, compressed with LZW, then cut into sub-blocks of up to 255 bytes.`,
+                                term: 'Image Data',
+                                children: subBlockFields(minAt + 1, at, 'the pixels'),
+                            },
                         ],
                     });
                 continue;
             }
-            warnings.push(`Byte ${at} (${kind.toString(16).toUpperCase().padStart(2, '0')}) doesn't start a block; stopped there.`);
+            warnings.push(`Byte ${n(at)} (${byteHex(kind)}) doesn't start a block; stopped there.`);
             break;
         }
-        if (!ended && !warnings.some((w) => /stopped there|past the end/.test(w))) warnings.push('There is no trailer (3B), so the file may be cut short.');
+        if (!ended && !warnings.some((w) => /stopped there|past the end/.test(w))) warnings.push('There is no trailer (0x3B), so the file may be cut short.');
         if (blockFields.length >= MAX_FRAME_FIELDS * 2) warnings.push(`The first ${MAX_FRAME_FIELDS.toLocaleString('en-US')} or so blocks are in the fields.`);
-        fields.push({ name: 'Blocks', offset: 13 + globalSize, length: at - 13 - globalSize, value: `${frames.length} frame${frames.length === 1 ? '' : 's'}`, children: blockFields });
+        fields.push({ name: 'Blocks', offset: 13 + globalSize, length: at - 13 - globalSize, value: plural(frames.length, 'frame'), children: blockFields });
         const trailerEnd = at;
         if (at < data.length) fields.push(field('After the trailer', at, data.length - at, bytesLabel(data.length - at), "Not part of the picture; it's ignored."));
         if (!frames.length) throw new Error('No frames to draw.');
@@ -477,7 +807,9 @@ const parser: FormatParser = {
                             if (ends[mid] > index) hi = mid;
                             else lo = mid + 1;
                         }
-                        return { rgba: drawn.frame(lo) };
+                        // A copy each time: what goes to the page is handed over, and gone from here after (and the screen
+                        // keeps the frames it has drawn, to go back to).
+                        return { rgba: drawn.frame(lo).slice() };
                     },
                 };
             }

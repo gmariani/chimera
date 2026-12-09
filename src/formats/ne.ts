@@ -3,7 +3,7 @@ import { checkCount } from '../core/limits';
 import { minOf } from '../core/math';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../core/types';
 import { debugInfo } from './debug-info';
-import { decodeDib, pixelsNote } from './dib';
+import { decodeDib, dibColors, dibHeader, pixelsNote } from './dib';
 import { pictureFinder, readDialog } from './win-dialogs';
 import { readAccelerators } from './win-accelerators';
 import { readMenu } from './win-menus';
@@ -179,8 +179,8 @@ const parser: FormatParser = {
                 inside.set(r, {
                     value,
                     fields: [
-                        field('Header', r.at, headerSize, `${width} × ${height}, ${bits} bits a pixel`),
-                        ...(pixelsAt > colorsAt ? [field('Colors', r.at + colorsAt, pixelsAt - colorsAt, `${colors} colors`)] : []),
+                        dibHeader(data, r.at, r.at + r.length),
+                        ...(pixelsAt > colorsAt ? [dibColors(data, r.at + colorsAt, colors, headerSize === 12)] : []),
                         field('Pixels', r.at + pixelsAt, length - pixelsAt, bytesLabel(length - pixelsAt), pixelsNote(dib.info)),
                     ],
                 });

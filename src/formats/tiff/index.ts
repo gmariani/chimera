@@ -46,7 +46,33 @@ const parser: FormatParser = {
             const { tiled, offsets, counts } = chunksOf(tiff, ifd);
             if (offsets.length) {
                 const kind = tiled ? 'Tile' : 'Strip';
-                const children = offsets.slice(0, MAX_CHUNKS).map((at, k) => field(`${kind} ${k + 1}`, at, counts[k] ?? 0, bytesLabel(counts[k] ?? 0)));
+                const one = (tag: number) => tiff.values(ifd.entries.get(tag))[0];
+                const [width, height] = [one(0x100) ?? 0, one(0x101) ?? 0];
+                // Which part of the picture each strip or tile holds, when the tags say.
+                const rows = Math.min(one(0x116) ?? height, height) || height;
+                const across = tiled && one(0x142) ? Math.ceil(width / one(0x142)) : 0;
+                const where = (k: number): string => {
+                    if (tiled) return across ? `, row ${Math.floor(k / across) + 1} of tiles, column ${(k % across) + 1}` : '';
+                    if (!rows) return '';
+                    // With each sample in a plane of its own, every plane has its strips in turn.
+                    const perPlane = Math.ceil(height / rows);
+                    const plane = one(0x11c) === 2 ? Math.floor(k / perPlane) : 0;
+                    const first = (k % perPlane) * rows;
+                    const last = Math.min(first + rows, height);
+                    const range = last - first === 1 ? `row ${first + 1}` : `rows ${(first + 1).toLocaleString('en-US')} to ${last.toLocaleString('en-US')}`;
+                    return last > first ? `, ${range}${one(0x11c) === 2 ? ` of plane ${plane + 1}` : ''}` : '';
+                };
+                const children = offsets
+                    .slice(0, MAX_CHUNKS)
+                    .map((at, k) =>
+                        field(
+                            `${kind} ${k + 1}`,
+                            at,
+                            counts[k] ?? 0,
+                            `${bytesLabel(counts[k] ?? 0)}${where(k)}`,
+                            k ? undefined : tiled ? 'A square of the picture, compressed on its own.' : 'A run of whole rows, compressed on its own.'
+                        )
+                    );
                 const total = counts.reduce((a, b) => a + b, 0);
                 const start = minOf(offsets);
                 const end = maxOf(offsets.map((at, k) => at + (counts[k] ?? 0)));
@@ -55,6 +81,7 @@ const parser: FormatParser = {
                     offset: start,
                     length: end - start,
                     value: `${offsets.length} ${kind.toLowerCase()}${offsets.length === 1 ? '' : 's'}, ${bytesLabel(total)}`,
+                    note: tiled ? 'The picture data, tile by tile, where TileOffsets and TileByteCounts say.' : 'The picture data, strip by strip, where StripOffsets and StripByteCounts say.',
                     children,
                 });
                 if (offsets.length > MAX_CHUNKS) warnings.push(`${ifd.name} has ${offsets.length} ${kind.toLowerCase()}s; the first ${MAX_CHUNKS} are listed.`);
@@ -63,7 +90,15 @@ const parser: FormatParser = {
             const [jpegAt] = tiff.values(ifd.entries.get(0x201));
             const [jpegLength] = tiff.values(ifd.entries.get(0x202));
             if (jpegAt !== undefined && jpegLength > 0 && jpegAt + jpegLength <= data.length) {
-                fields.push(field(`${ifd.name} JPEG`, jpegAt, jpegLength, bytesLabel(jpegLength), 'A JPEG of its own.'));
+                fields.push(
+                    field(
+                        `${ifd.name} JPEG`,
+                        jpegAt,
+                        jpegLength,
+                        bytesLabel(jpegLength),
+                        'A JPEG of its own, where JPEGInterchangeFormat and JPEGInterchangeFormatLength say: old-style JPEG data, or a camera’s preview.'
+                    )
+                );
                 entries.push({ name: null, label: `${ifd.name.replace(/ › /g, ' ')} jpeg`, offset: jpegAt, size: jpegLength, data: data.subarray(jpegAt, jpegAt + jpegLength) });
             }
             if (i >= MAX_PAGES) return;

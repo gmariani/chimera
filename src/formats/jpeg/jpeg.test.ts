@@ -38,6 +38,15 @@ const find = (fields: Field[], name: string): Field | undefined => {
     }
 };
 
+/** The first field, at any depth, with this term. */
+const termed = (fields: Field[], term: string): Field | undefined => {
+    for (const f of fields) {
+        if (f.term === term) return f;
+        const inside = f.children && termed(f.children, term);
+        if (inside) return inside;
+    }
+};
+
 describe('Huffman tables', () => {
     it('gives each code its length and symbol, shortest codes first', () => {
         // Two 2-bit codes (00, 01) and one 3-bit code (100).
@@ -71,18 +80,38 @@ describe('segments', () => {
             0xff, 0xd9,
         ]); // prettier-ignore
         const parsed = jpeg.parse(data, { name: null, names: [] });
-        const dhp = find(parsed.fields, 'DHP (Hierarchical progression)')!;
-        expect(dhp.value).toBe('32 × 16');
-        expect(find(dhp.children!, 'H, V (sampling)')?.value).toBe('2×1');
-        expect(find(parsed.fields, 'EXP (Expand reference components)')?.value).toBe('Expand horizontally');
+        const dhp = termed(parsed.fields, 'DHP')!;
+        expect(dhp).toMatchObject({ name: 'Hierarchical progression', value: '32 × 16' });
+        expect(termed(dhp.children!, 'H1, V1')).toMatchObject({ name: 'Sampling', value: '2, 1', raw: '0x21' });
+        expect(termed(dhp.children!, 'H1, V1')!.children!.map((f) => [f.term, f.value])).toEqual([
+            ['H1', '2'],
+            ['V1', '1'],
+        ]);
+        expect(termed(parsed.fields, 'EXP')?.value).toBe('Expand horizontally');
         expect(
-            find(parsed.fields, 'DAC (Arithmetic coding conditioning)')
+            termed(parsed.fields, 'DAC')
                 ?.children?.slice(2)
                 .map((t) => [t.name, t.value])
         ).toEqual([
             ['DC conditioning 1', 'L 2, U 5'],
             ['AC conditioning 0', 'Kx 7'],
         ]);
+    });
+
+    it('says when a segment runs past the file, or a table past its segment', () => {
+        // A COM segment that says it takes 100 bytes, in a file that ends after 3.
+        const cut = Uint8Array.from([0xff, 0xd8, 0xff, 0xfe, 0, 100, 0x41, 0x42, 0x43]);
+        expect(jpeg.parse(cut, { name: null, names: [] }).warnings).toContain('The COM segment at byte 2 says it takes 100 bytes, which runs past the end of the file.');
+
+        // A DQT segment of 20 bytes, too few for its 8-bit table's 64 values.
+        const short = Uint8Array.from([0xff, 0xd8, 0xff, 0xdb, 0, 20, 0x00, ...Array.from({ length: 17 }, () => 1), 0xff, 0xd9]);
+        const parsed = jpeg.parse(short, { name: null, names: [] });
+        expect(parsed.warnings).toContain("A quantization table in the DQT segment at byte 2 runs past the segment's end.");
+        expect(termed(parsed.fields, 'DQT')!.children!.at(-1)).toMatchObject({ name: 'Cut short', offset: 6, length: 18 });
+
+        // EXIF whose TIFF header's number isn't 42.
+        const exif = Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, 0, 16, ...new TextEncoder().encode('Exif'), 0, 0, 0x49, 0x49, 43, 0, 8, 0, 0, 0, 0xff, 0xd9]);
+        expect(jpeg.parse(exif, { name: null, names: [] }).warnings).toContain("The TIFF header's number is 43, not the 42 every TIFF has.");
     });
 
     it('is found by its first bytes', () => {
@@ -129,9 +158,12 @@ describe('a progressive picture with EXIF and GPS', () => {
 
     it("breaks its tables down to the spec's parameters", () => {
         // A DQT's values in rows of the zigzag order, a DHT's symbols by code length, a scan's component selectors.
-        expect(find(parsed.fields, 'Q0–Q7')?.length).toBe(8);
-        expect(find(parsed.fields, 'DC table 0')?.children?.map((c) => c.name)).toEqual(expect.arrayContaining(['Tc, Th', 'L1–L16 (code counts)']));
-        expect(find(parsed.fields, 'Cs (selector)')?.value).toBe('1');
+        expect(termed(parsed.fields, 'Q0–Q7')).toMatchObject({ name: 'Values 0 to 7', length: 8 });
+        expect(termed(parsed.fields, 'DQT')!.children!.map((c) => c.term)).toEqual(['DQT', 'Lq', undefined]);
+        expect(find(parsed.fields, 'DC table 0')?.children?.map((c) => c.term)).toEqual(['Tc, Th', 'L1–L16', 'V2,1–V2,2', 'V3,1–V3,3', 'V4,1']);
+        expect(termed(parsed.fields, 'Cs1')).toMatchObject({ name: 'Component', value: '1 (Y)', raw: '1' });
+        const scan = termed(parsed.fields, 'SOS')!;
+        expect(scan.children!.map((c) => c.term)).toEqual(['SOS', 'Ls', 'Ns', undefined, undefined, undefined, 'Ss', 'Se', 'Ah, Al']);
     });
 
     it('reads the camera and the GPS position in degrees', () => {
@@ -185,7 +217,7 @@ describe.skipIf(!existsSync(samples))('sample pictures', () => {
                 ['Scans', '5'],
             ])
         );
-        expect(parsed.fields.map((f) => f.name)).toContain('APP2 (ICC profile)');
+        expect(parsed.fields.map((f) => [f.term, f.name])).toContainEqual(['APP2', 'ICC profile']);
         const p = picture(parsed.preview);
         near(pixel(p, 0, 0), [174, 194, 229]);
         near(pixel(p, 360, 480), [151, 162, 190]);
@@ -208,11 +240,16 @@ describe.skipIf(!existsSync(samples))('sample pictures', () => {
             ])
         );
         // Out of line: the entry gives an offset, and the value is where it points.
-        const exposure = find(parsed.fields, 'ExposureTime')!;
-        expect(exposure.value).toBe('1/100');
-        expect(exposure.children?.map((c) => c.name)).toEqual(['Tag', 'Type', 'Count', 'Value offset', 'Value']);
-        expect(find(exposure.children!, 'Type')?.value).toBe('5 (RATIONAL)');
-        expect(find(parsed.fields, 'ResolutionUnit')?.value).toBe('2 (Inches)');
+        const exposure = termed(parsed.fields, 'ExposureTime')!;
+        expect(exposure).toMatchObject({ name: 'Exposure time', value: '1/100 s', raw: '1/100' });
+        expect(exposure.children?.map((c) => c.name)).toEqual(['Tag', 'Type', 'Count', 'Value at', 'Value']);
+        expect(exposure.children?.map((c) => c.term)).toEqual(['Tag', 'Type', 'Count', 'Value Offset', undefined]);
+        expect(find(exposure.children!, 'Type')).toMatchObject({ value: 'RATIONAL: fractions: two 32-bit unsigned integers each, the numerator and the denominator', raw: '5' });
+        expect(termed(parsed.fields, 'ResolutionUnit')?.value).toBe('2 (Inches)');
+        expect(termed(parsed.fields, 'XResolution')?.value).toBe('72 pixels per inch');
+        expect(termed(parsed.fields, 'FNumber')?.value).toBe('f/3.4');
+        expect(termed(parsed.fields, 'ExifVersion')).toMatchObject({ value: '2.21', raw: '0221' });
+        expect(termed(parsed.fields, 'IFD')?.children![0]).toMatchObject({ name: 'Entry count' });
         const thumbnail = parsed.entries!.find((e) => e.label === 'exif thumbnail')!;
         expect(Array.from(data.subarray(thumbnail.offset, thumbnail.offset + 2))).toEqual([0xff, 0xd8]);
         expect(detect(thumbnail.data, thumbnail.label).id).toBe('jpeg');
@@ -220,6 +257,14 @@ describe.skipIf(!existsSync(samples))('sample pictures', () => {
 
     it('names the application segments it knows', () => {
         const [, parsed] = open(join(samples, 'jpeg-baseline-exif.jpg'));
-        expect(parsed.fields.map((f) => f.name)).toEqual(expect.arrayContaining(['APP0 (JFIF)', 'APP0 (Photobucket)', 'APP1 (EXIF)']));
+        expect(parsed.fields.map((f) => [f.term, f.name])).toEqual(
+            expect.arrayContaining([
+                ['APP0', 'JFIF'],
+                ['APP0', 'Photobucket'],
+                ['APP1', 'EXIF'],
+            ])
+        );
+        const jfif = parsed.fields.find((f) => f.name === 'JFIF')!;
+        expect(jfif.children!.map((f) => f.term)).toEqual(['APP0', 'Lp', 'Identifier', 'version', 'units', 'Xdensity', 'Ydensity', 'Xthumbnail', 'Ythumbnail']);
     });
 });

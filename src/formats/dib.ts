@@ -1,11 +1,12 @@
-import { Bytes, bytesLabel } from '../core/bytes';
+import { Bytes, bytesLabel, field, hex } from '../core/bytes';
 import { MAX_PIXELS } from '../core/limits';
+import type { Field } from '../core/types';
 
 /**
  * Windows' device-independent bitmaps (DIBs), as icons, cursors and bitmap
  * resources store them: a header (BITMAPINFOHEADER, 40 bytes, or a later one
  * that starts the same way; OS/2 and Windows 2's 12-byte BITMAPCOREHEADER),
- * the colors for 1, 4 and 8 bits a pixel, then the rows, each padded to 4
+ * the colors for 1, 4 and 8 bits per pixel, then the rows, each padded to 4
  * bytes, bottom row first unless the height is negative.
  *
  * An icon or cursor gives double the height: the color rows, then as many rows
@@ -14,7 +15,7 @@ import { MAX_PIXELS } from '../core/limits';
  * only for older systems.
  * See https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader.
  *
- * A bitmap of 4 or 8 bits a pixel can be run-length compressed (RLE4, RLE8), as
+ * A bitmap of 4 or 8 bits per pixel can be run-length compressed (RLE4, RLE8), as
  * Internet Explorer's and Windows' own DLLs keep many: pairs of a count and a
  * color, or a 0 and an escape: 0 ends a row, 1 ends the picture, 2 moves right
  * and up by the next two bytes, and 3 or more is that many colors as they are,
@@ -22,7 +23,295 @@ import { MAX_PIXELS } from '../core/limits';
  * moves and early ends skip aren't given a color: they're drawn see-through
  * here. The header's image size is how many bytes the compressed pixels take.
  * See https://learn.microsoft.com/windows/win32/gdi/bitmap-compression.
+ *
+ * The headers' fields are named as Microsoft's documentation of each names them: BITMAPCOREHEADER (bc…),
+ * BITMAPINFOHEADER (bi…), BITMAPV4HEADER (bV4…) and BITMAPV5HEADER (bV5…), with LOGCOLORSPACE's color space types
+ * and CIEXYZTRIPLE's endpoints. The 52- and 56-byte headers are BITMAPINFOHEADER with the color masks (and the
+ * alpha mask) inside it, as Adobe's programs write them; Microsoft doesn't document them, so their masks are named
+ * as BITMAPV4HEADER's.
  */
+
+const COMPRESSIONS: Record<number, [string, string]> = {
+    0: ['None', 'BI_RGB'],
+    1: ['Run-length, 8 bits per pixel', 'BI_RLE8'],
+    2: ['Run-length, 4 bits per pixel', 'BI_RLE4'],
+    3: ['Bit fields', 'BI_BITFIELDS'],
+    4: ['A JPEG picture, for printers', 'BI_JPEG'],
+    5: ['A PNG picture, for printers', 'BI_PNG'],
+    6: ['Bit fields with alpha (Windows CE)', 'BI_ALPHABITFIELDS'],
+    11: ['CMYK, for printers', 'BI_CMYK'],
+    12: ['CMYK, run-length, 8 bits per pixel', 'BI_CMYKRLE8'],
+    13: ['CMYK, run-length, 4 bits per pixel', 'BI_CMYKRLE4'],
+};
+
+/** LOGCOLORSPACE's lcsCSType values: a number, or four letters read as a big-endian number. */
+const COLOR_SPACES: Record<number, [string, string]> = {
+    0: ['Calibrated RGB: the endpoints and gammas below say what its colors are', 'LCS_CALIBRATED_RGB'],
+    0x73524742: ['sRGB', 'LCS_sRGB'],
+    0x57696e20: ["Windows' default color space (sRGB)", 'LCS_WINDOWS_COLOR_SPACE'],
+    0x4c494e4b: ['A profile in a file of its own, named after the header', 'PROFILE_LINKED'],
+    0x4d424544: ['A profile inside the file, after the header', 'PROFILE_EMBEDDED'],
+};
+
+const INTENTS: Record<number, [string, string]> = {
+    1: ['Saturation: keep colors vivid, for business graphics', 'LCS_GM_BUSINESS'],
+    2: ['Relative colorimetric: match colors, for proofs', 'LCS_GM_GRAPHICS'],
+    4: ['Perceptual: keep how colors relate, for photographs', 'LCS_GM_IMAGES'],
+    8: ['Absolute colorimetric: match colors exactly, white point and all', 'LCS_GM_ABS_COLORIMETRIC'],
+};
+
+/** What each header's size says it is, and the prefix its fields' names have. */
+const HEADERS: Record<number, [string, string, string]> = {
+    12: ['BITMAPCOREHEADER', 'bc', "OS/2 1's and Windows 2's header: 16-bit sizes, and colors of 3 bytes."],
+    40: ['BITMAPINFOHEADER', 'bi', "Windows 3's header, the one most bitmaps have."],
+    52: ['BITMAPV2INFOHEADER', 'bi', "BITMAPINFOHEADER with the red, green and blue masks inside it, as Adobe's programs write it."],
+    56: ['BITMAPV3INFOHEADER', 'bi', "BITMAPINFOHEADER with the color and alpha masks inside it, as Adobe's programs write it."],
+    108: ['BITMAPV4HEADER', 'bV4', "Windows 95's header: color masks, and the color space its colors are in."],
+    124: ['BITMAPV5HEADER', 'bV5', "Windows 98's header: BITMAPV4HEADER's, with a rendering intent and an ICC profile."],
+};
+
+const plural = (v: number, noun: string) => `${v.toLocaleString('en-US')} ${noun}${v === 1 ? '' : 's'}`;
+
+/** A mask's bits in words: "bits 16 to 23". */
+function maskBits(mask: number): string {
+    if (!mask) return 'none';
+    let low = 0;
+    while (!((mask >>> low) & 1)) low++;
+    let high = 31;
+    while (!((mask >>> high) & 1)) high--;
+    const run = mask >>> low === 2 ** (high - low + 1) - 1;
+    return `${low === high ? `bit ${low}` : `bits ${low} to ${high}`}${run ? '' : ', with gaps'}`;
+}
+
+/**
+ * The bitmap header at `at`, each field named and explained, as the kind of header its size says it is. `masked` for an
+ * icon's or cursor's, whose height counts the mask's rows too. Reads only what's inside `end`.
+ */
+export function dibHeader(data: Uint8Array, at: number, end: number, masked = false): Field {
+    const b = new Bytes(data.subarray(0, end));
+    const size = b.u32(at);
+    const [kind, p, about] = HEADERS[size] ?? [`Header of ${size} bytes`, 'bi', "A size no Windows or OS/2 bitmap header has: what's after it can't be told."];
+    const core = size === 12;
+    const children: Field[] = [field('Header size', at, 4, bytesLabel(size), `How many bytes the header takes, which says what kind of header it is: ${kind}.`, `${p}Size`, size)];
+    if (!HEADERS[size]) return { name: 'Bitmap header', offset: at, length: Math.min(4, end - at), value: kind, note: about, children };
+
+    const width = core ? b.u16(at + 4) : b.i32(at + 4);
+    const height = core ? b.u16(at + 6) : b.i32(at + 8);
+    const planes = b.u16(at + (core ? 8 : 12));
+    const bits = b.u16(at + (core ? 10 : 14));
+    const shown = masked ? Math.floor(height / 2) : Math.abs(height);
+    children.push(
+        field('Width', at + 4, core ? 2 : 4, plural(width, 'pixel'), 'How many pixels wide the picture is.', `${p}Width`, width),
+        field(
+            'Height',
+            at + (core ? 6 : 8),
+            core ? 2 : 4,
+            masked ? `${plural(shown, 'pixel')}, and as many rows of mask` : `${plural(Math.abs(height), 'pixel')}, ${height < 0 ? 'the top row first' : 'the bottom row first'}`,
+            masked
+                ? "An icon's or cursor's height counts its rows twice: its colors' rows, then as many rows of the 1-bit mask that says where it's see-through."
+                : 'How many pixels high the picture is. When positive, the rows are stored from the bottom up; when negative, from the top down.',
+            `${p}Height`,
+            height
+        ),
+        field('Planes', at + (core ? 8 : 12), 2, planes, 'Always 1. Display cards once kept each bit of a pixel in a plane of its own; a bitmap keeps them together.', `${p}Planes`),
+        field('Bits per pixel', at + (core ? 10 : 14), 2, bits <= 8 ? `${bits} (up to ${1 << bits} colors)` : `${bits} (colors as they are)`, bitsNote(bits), `${p}BitCount`, bits)
+    );
+    if (!core) {
+        const compression = b.u32(at + 16);
+        const [method, constant] = COMPRESSIONS[compression] ?? [`${compression}: none that Windows defines`, undefined];
+        const image = b.u32(at + 20);
+        const [x, y] = [b.i32(at + 24), b.i32(at + 28)];
+        const used = b.u32(at + 32);
+        const important = b.u32(at + 36);
+        children.push(
+            field(
+                'Compression',
+                at + 16,
+                4,
+                constant ? `${method} (${constant})` : method,
+                'How the pixels are stored. With bit fields, masks say which bits of a pixel hold its red, green and blue.',
+                `${p}Compression`,
+                compression
+            ),
+            field(
+                'Image size',
+                at + 20,
+                4,
+                image ? bytesLabel(image) : '0 (not given)',
+                'How many bytes the pixels take. It can be 0 when they aren’t compressed, since the width, height and bits per pixel say it.',
+                `${p}SizeImage`,
+                image
+            ),
+            field('Horizontal resolution', at + 24, 4, resolution(x), 'How many pixels fit in a meter across, for printing at the right size. 0 says it isn’t known.', `${p}XPelsPerMeter`, x),
+            field('Vertical resolution', at + 28, 4, resolution(y), 'How many pixels fit in a meter down.', `${p}YPelsPerMeter`, y),
+            field(
+                'Colors used',
+                at + 32,
+                4,
+                used ? plural(used, 'color') : bits <= 8 ? `0 (all ${1 << bits})` : '0 (no color table)',
+                'How many colors the color table holds. 0 means as many as the bits per pixel allow; with more than 8 bits per pixel, any colors listed are only a suggestion for displays that show few.',
+                `${p}ClrUsed`,
+                used
+            ),
+            field(
+                'Colors important',
+                at + 36,
+                4,
+                important ? plural(important, 'color') : '0 (all of them)',
+                'How many of the colors, from the first, a display short of colors should keep. 0 means all of them.',
+                `${p}ClrImportant`,
+                important
+            )
+        );
+        if (size >= 52) {
+            const masks = ['Red', 'Green', 'Blue', ...(size >= 56 ? ['Alpha'] : [])];
+            const q = p === 'bi' ? 'bV4' : p;
+            masks.forEach((color, i) => children.push(maskField(b, at + 40 + i * 4, color, `${q}${color}Mask`)));
+        }
+        if (size >= 108) children.push(...colorSpaceFields(b, at, p, size));
+    }
+    return { name: 'Bitmap header', offset: at, length: size, value: `${kind}, ${Math.abs(width)} × ${shown}, ${bits} bits per pixel`, note: about, term: kind, children };
+}
+
+function bitsNote(bits: number): string {
+    if (bits <= 8) return `How many bits each pixel takes: each pixel is a color's number in the color table.`;
+    if (bits === 16) return 'How many bits each pixel takes: 5 each of red, green and blue unless masks say otherwise.';
+    if (bits === 24) return 'How many bits each pixel takes: a byte each of blue, green and red.';
+    if (bits === 32) return 'How many bits each pixel takes: a byte each of blue, green and red, and one that’s unused or, by masks, alpha.';
+    return 'How many bits each pixel takes. Windows defines 1, 4, 8, 16, 24 and 32 (and 0, for JPEG and PNG).';
+}
+
+const resolution = (ppm: number) => (ppm ? `${ppm.toLocaleString('en-US')} pixels per meter (${Math.round(ppm * 0.0254)} dpi)` : '0 (not given)');
+
+function maskField(b: Bytes, at: number, color: string, term: string): Field {
+    const mask = b.u32(at);
+    return field(`${color} mask`, at, 4, `0x${hex(mask)} (${maskBits(mask)})`, `Which bits of a pixel hold its ${color.toLowerCase()}.`, term, `0x${hex(mask)}`);
+}
+
+/** BITMAPV4HEADER's color space (and BITMAPV5HEADER's intent and profile), after the masks. */
+function colorSpaceFields(b: Bytes, at: number, p: string, size: number): Field[] {
+    const type = b.u32(at + 56);
+    const letters = String.fromCharCode(type >>> 24, (type >>> 16) & 255, (type >>> 8) & 255, type & 255);
+    const [space, constant] = COLOR_SPACES[type] ?? [`0x${hex(type)}: not a color space Windows defines`, undefined];
+    const calibrated = type === 0;
+    const unused = calibrated ? '' : ' Used only for calibrated RGB, so not here.';
+    const fixed30 = (v: number) => (v / 2 ** 30).toFixed(4);
+    const endpoints: Field[] = ['Red', 'Green', 'Blue'].map((color, i) => {
+        const o = at + 60 + i * 12;
+        const xyz = [0, 1, 2].map((k) => b.i32(o + k * 4));
+        return {
+            name: `${color} endpoint`,
+            offset: o,
+            length: 12,
+            value: `X ${fixed30(xyz[0])}, Y ${fixed30(xyz[1])}, Z ${fixed30(xyz[2])}`,
+            note: `Where pure ${color.toLowerCase()} is in the CIE XYZ color space.`,
+            term: `ciexyz${color}`,
+            children: ['X', 'Y', 'Z'].map((axis, k) => field(axis, o + k * 4, 4, fixed30(xyz[k]), 'A fixed-point number: 2 bits before the point and 30 after.', `ciexyz${axis}`, `0x${hex(xyz[k])}`)),
+        };
+    });
+    const out: Field[] = [
+        field('Color space', at + 56, 4, constant ? `${space} (${constant})` : space, 'What the picture’s colors mean.', `${p}CSType`, /^[\x20-\x7e]{4}$/.test(letters) ? `"${letters}"` : type),
+        {
+            name: 'Endpoints',
+            offset: at + 60,
+            length: 36,
+            value: calibrated ? undefined : 'Not used',
+            note: `The red, green and blue the picture's colors are made of.${unused}`,
+            term: `${p}Endpoints`,
+            children: endpoints,
+        },
+        ...['Red', 'Green', 'Blue'].map((color, i) => {
+            const v = b.u32(at + 96 + i * 4);
+            return field(
+                `${color} gamma`,
+                at + 96 + i * 4,
+                4,
+                (v / 65536).toFixed(4),
+                `The gamma of the ${color.toLowerCase()} curve, as a fixed-point number: 16 bits before the point and 16 after.${unused}`,
+                `${p}Gamma${color}`,
+                `0x${hex(v)}`
+            );
+        }),
+    ];
+    if (size >= 124) {
+        const intent = b.u32(at + 108);
+        const [what, name] = INTENTS[intent] ?? [`${intent}: none that Windows defines`, undefined];
+        const [profileAt, profileSize] = [b.u32(at + 112), b.u32(at + 116)];
+        const profiled = type === 0x4c494e4b || type === 0x4d424544;
+        out.push(
+            field('Rendering intent', at + 108, 4, name ? `${what} (${name})` : what, 'How to fit colors that a display or printer can’t show.', `${p}Intent`, intent),
+            field(
+                'Profile at',
+                at + 112,
+                4,
+                profiled ? `${profileAt.toLocaleString('en-US')}, from the start of this header` : `${profileAt} (no profile)`,
+                'Where the ICC profile, or a linked profile’s file name, starts, counting from the start of this header.',
+                `${p}ProfileData`,
+                profileAt
+            ),
+            field(
+                'Profile size',
+                at + 116,
+                4,
+                profiled ? bytesLabel(profileSize) : `${profileSize} (no profile)`,
+                'How many bytes the profile, or the file name, takes.',
+                `${p}ProfileSize`,
+                profileSize
+            ),
+            field('Reserved', at + 120, 4, b.u32(at + 120), 'Always 0.', `${p}Reserved`)
+        );
+    }
+    return out;
+}
+
+/**
+ * The color masks a BITMAPINFOHEADER's bit fields keep after the header (three, or four with alpha), when the header
+ * says its pixels are bit fields; null when there are none outside it.
+ */
+export function dibMasks(data: Uint8Array, at: number, end: number): Field | null {
+    const b = new Bytes(data.subarray(0, end));
+    const size = b.u32(at);
+    const compression = b.u32(at + 16);
+    if (size !== 40 || (compression !== 3 && compression !== 6)) return null;
+    const colors = compression === 6 ? ['Red', 'Green', 'Blue', 'Alpha'] : ['Red', 'Green', 'Blue'];
+    const from = at + 40;
+    return {
+        name: 'Color masks',
+        offset: from,
+        length: colors.length * 4,
+        note: 'With bit fields and BITMAPINFOHEADER, the masks come after the header, where the color table would start.',
+        children: colors.map((color, i) => maskField(b, from + i * 4, color, `${color}Mask`)),
+    };
+}
+
+/** At most this many of a color table's colors get a field each. */
+const LISTED = 4096;
+
+/**
+ * A color table of `count` colors at `at`: 3 bytes each after a BITMAPCOREHEADER (RGBTRIPLE), else 4 (RGBQUAD), blue
+ * first. `kept` says what the colors are for, when that isn't drawing the pixels (a 24-bit bitmap's suggestions).
+ */
+export function dibColors(data: Uint8Array, at: number, count: number, core: boolean, kept?: string): Field {
+    const entry = core ? 3 : 4;
+    const note = `Pixels whose number is {i} are drawn in this color. It's ${core ? 'three bytes: blue, green and red' : 'four bytes: blue, green, red and a byte left as 0'}, each color from 0 to 255.`;
+    const children = Array.from({ length: Math.min(count, LISTED) }, (_, i): Field => {
+        const c = at + i * entry;
+        const [b, g, r] = [data[c] ?? 0, data[c + 1] ?? 0, data[c + 2] ?? 0];
+        const rgb = `#${[r, g, b].map((v) => hex(v, 2)).join('')}`;
+        const raw = Array.from(data.subarray(c, c + entry)).join(' ');
+        return field(`Color ${i}`, c, entry, `${rgb} (red ${r}, green ${g}, blue ${b})`, note.replace('{i}', String(i)), core ? `RGBTRIPLE ${i}` : `RGBQUAD ${i}`, raw);
+    });
+    if (count > LISTED) children.push(field('More colors', at + LISTED * entry, (count - LISTED) * entry, plural(count - LISTED, 'color'), 'Not listed one by one.'));
+    return {
+        name: 'Color table',
+        offset: at,
+        length: count * entry,
+        value: plural(count, 'color'),
+        note: kept ?? `The colors the pixels are numbers into, counting from 0. Each is ${core ? '3 bytes: blue, green and red' : '4 bytes: blue, green, red and a byte left as 0'}.`,
+        term: 'bmiColors',
+        children,
+    };
+}
 
 export interface DibInfo {
     width: number;
@@ -82,9 +371,10 @@ export function decodeDib(data: Uint8Array, at: number, length: number, masked: 
     if (width * height > MAX_PIXELS) return { problem: `it says it’s ${width.toLocaleString('en-US')} × ${height.toLocaleString('en-US')}, more pixels than the app draws` };
     const rle = (compression === 1 || compression === 2) && !masked;
     if (compression !== 0 && !rle) return { problem: `it’s compressed (method ${compression}), which isn’t drawn here`, unsupported: true };
-    if (rle && bits !== (compression === 1 ? 8 : 4)) return { problem: `it’s run-length compressed for ${compression === 1 ? 8 : 4} bits a pixel (RLE${compression === 1 ? 8 : 4}), but has ${bits}` };
+    if (rle && bits !== (compression === 1 ? 8 : 4))
+        return { problem: `it’s run-length compressed for ${compression === 1 ? 8 : 4} bits per pixel (RLE${compression === 1 ? 8 : 4}), but has ${bits}` };
     if (rle && rawHeight < 0) return { problem: 'it’s compressed and its height is negative (the top row first), which a compressed bitmap can’t be' };
-    if (![1, 4, 8, 16, 24, 32].includes(bits)) return { problem: `it has ${bits} bits a pixel` };
+    if (![1, 4, 8, 16, 24, 32].includes(bits)) return { problem: `it has ${bits} bits per pixel` };
     const used = core ? 0 : b.u32(at + 32);
     const colors = bits <= 8 ? (used && used <= 1 << bits ? used : 1 << bits) : 0;
     const entry = core ? 3 : 4;

@@ -1,23 +1,20 @@
 import { Bytes, bytesLabel, field } from '../core/bytes';
 import type { Field, FormatParser } from '../core/types';
 import { sniffBmp } from './bmp-sniff';
-import { decodeDib, pixelsNote } from './dib';
+import { decodeDib, dibColors, dibHeader, dibMasks, pixelsNote } from './dib';
 
 /**
  * Windows bitmaps (.bmp, .dib): a 14-byte file header ("BM", the file's size, two reserved words, where the pixels
- * start), then a device-independent bitmap: its own header, the colors for 1, 4 and 8 bits a pixel, and the rows,
+ * start), then a device-independent bitmap: its own header, the colors for 1, 4 and 8 bits per pixel, and the rows,
  * each padded to 4 bytes, the bottom row first unless the height is negative (see dib.ts). TS's and RA2's launchers
  * and Counterstrike's Windows setup use them; TS and RA2 also keep their autorun screens as 00000409.256 and .016
  * (the 256- and 16-color versions, for English, language 0x409).
- * See https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-bitmapfileheader.
+ * See https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-bitmapfileheader, whose field names (bfType and
+ * the rest) are the terms here.
  */
-
-const COMPRESSION = ['none', 'run-length, 8 bits a pixel (RLE8)', 'run-length, 4 bits a pixel (RLE4)', 'bit fields', 'JPEG', 'PNG', 'bit fields with alpha'];
 
 /** Pixels per meter as dots per inch, as programs show them. */
 const dpi = (ppm: number) => `${Math.round(ppm * 0.0254)} dpi`;
-
-const hex = (r: number, g: number, b: number) => `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0').toUpperCase()).join('')}`;
 
 const parser: FormatParser = {
     parse(data) {
@@ -43,72 +40,64 @@ const parser: FormatParser = {
         if (reserved1 || reserved2) warnings.push(`The two reserved words are ${reserved1} and ${reserved2}, not 0: something kept its own data there.`);
         if (planes !== 1) warnings.push(`It says it has ${planes} planes; a bitmap always has 1.`);
 
-        const header: Field = {
-            name: 'File header',
-            offset: 0,
-            length: 14,
-            value: '"BM"',
-            children: [
-                field('Signature', 0, 2, '"BM"'),
-                field('File size', 2, 4, bytesLabel(said)),
-                field('Reserved', 6, 2, reserved1),
-                field('Reserved', 8, 2, reserved2),
-                field('Pixels at', 10, 4, offset.toLocaleString('en-US'), 'From the start of the file.'),
-            ],
-        };
-        const heightNote = topDown ? 'Negative: the top row comes first.' : 'The bottom row comes first.';
-        const info: Field = {
-            name: 'Bitmap header',
-            offset: 14,
-            length: size,
-            value: `${Math.abs(width)} × ${Math.abs(height)}, ${bits} bits a pixel`,
-            children: core
-                ? [
-                      field('Header size', 14, 4, size, 'OS/2’s and Windows 2’s header (BITMAPCOREHEADER).'),
-                      field('Width', 18, 2, width),
-                      field('Height', 20, 2, height, heightNote),
-                      field('Planes', 22, 2, planes),
-                      field('Bits a pixel', 24, 2, bits),
-                  ]
-                : [
-                      field(
-                          'Header size',
-                          14,
-                          4,
-                          size,
-                          size === 40
-                              ? 'Windows 3’s header (BITMAPINFOHEADER).'
-                              : size >= 108
-                                ? `Windows ${size === 108 ? '95' : '98'}’s header (BITMAPV${size === 108 ? 4 : 5}HEADER).`
-                                : 'BITMAPINFOHEADER, with color masks after it.'
-                      ),
-                      field('Width', 18, 4, width),
-                      field('Height', 22, 4, height, heightNote),
-                      field('Planes', 26, 2, planes),
-                      field('Bits a pixel', 28, 2, bits),
-                      field('Compression', 30, 4, COMPRESSION[compression] ?? `${compression}: none Windows defines`),
-                      field('Image size', 34, 4, imageSize ? bytesLabel(imageSize) : '0', imageSize ? undefined : 'Allowed when it isn’t compressed: the size follows from the width and height.'),
-                      field('Horizontal resolution', 38, 4, dpi(b.i32(38)), `${b.i32(38).toLocaleString('en-US')} pixels a meter.`),
-                      field('Vertical resolution', 42, 4, dpi(b.i32(42)), `${b.i32(42).toLocaleString('en-US')} pixels a meter.`),
-                      field('Colors used', 46, 4, used, used ? undefined : 'All the bits a pixel allow, or none for more than 8 bits.'),
-                      field('Colors important', 50, 4, important, important ? 'How many a display short of colors should keep.' : 'All of them.'),
-                      ...(size > 40 ? [field('More of the header', 54, size - 40, bytesLabel(size - 40), 'Color masks, and for the later headers a color space.')] : []),
-                  ],
-        };
-        const fields: Field[] = [header, info];
+        const fields: Field[] = [
+            {
+                name: 'File header',
+                offset: 0,
+                length: 14,
+                value: 'BM',
+                note: 'What makes a bitmap a file: the DIB that follows is the same as Windows keeps in memory and in programs’ resources.',
+                term: 'BITMAPFILEHEADER',
+                children: [
+                    field('Signature', 0, 2, 'BM', 'The two letters every bitmap file starts with.', 'bfType', '0x4D42'),
+                    field('File size', 2, 4, bytesLabel(said), 'How many bytes the whole file takes.', 'bfSize', said),
+                    field('Reserved', 6, 2, reserved1, 'Always 0.', 'bfReserved1'),
+                    field('Reserved', 8, 2, reserved2, 'Always 0.', 'bfReserved2'),
+                    field('Pixels at', 10, 4, offset.toLocaleString('en-US'), 'Where the pixels start, counting from the start of the file.', 'bfOffBits', offset),
+                ],
+            },
+            dibHeader(data, 14, data.length),
+        ];
+
+        // The color masks of bit fields, when they're after the header, then the color table.
+        const masks = dibMasks(data, 14, data.length);
+        if (masks) fields.push(masks);
+        const colorsAt = 14 + size + (masks?.length ?? 0);
+        const entry = core ? 3 : 4;
+        const room = Math.max(0, Math.floor((Math.min(offset, data.length) - colorsAt) / entry));
+        // Up to 8 bits per pixel, the table is the colors the pixels are numbers into; past that, any colors listed are
+        // only suggestions for a display that shows few.
+        const listed = bits <= 8 ? (used && used <= 1 << bits ? used : 1 << bits) : used;
+        const colors = Math.min(listed, room);
+        if (bits > 8 && used > room) warnings.push(`It says it lists ${used.toLocaleString('en-US')} colors, but there's room for only ${room.toLocaleString('en-US')} before its pixels.`);
+        if (colors)
+            fields.push(
+                dibColors(data, colorsAt, colors, core, bits > 8 ? `Colors to use on a display that can show only a few: the pixels hold their colors themselves, ${bits} bits each.` : undefined)
+            );
+        const colorsEnd = colorsAt + colors * entry;
 
         const dib = decodeDib(data, 14, data.length - 14, false, offset - 14);
+        const stride = ((Math.abs(width) * bits + 31) >> 5) * 4;
         if ('problem' in dib) {
             // Not drawn: what the header says the pixels take, or the rest of the file.
             warnings.push(`The picture can't be drawn: ${dib.problem}.`);
             const end = imageSize && offset + imageSize <= data.length ? offset + imageSize : data.length;
-            if (offset > 14 + size) fields.push(field('Colors and the rest', 14 + size, offset - 14 - size, bytesLabel(offset - 14 - size)));
-            fields.push(field('Pixels', offset, end - offset, bytesLabel(end - offset)));
+            if (offset > colorsEnd && offset <= data.length) fields.push(field('Before the pixels', colorsEnd, offset - colorsEnd, bytesLabel(offset - colorsEnd)));
+            if (offset < end)
+                fields.push(
+                    field(
+                        'Pixels',
+                        offset,
+                        end - offset,
+                        bytesLabel(end - offset),
+                        compression ? 'Compressed, as the header says.' : `Row by row, ${topDown ? 'the top row first' : 'the bottom row first'}, each padded to 4 bytes.`
+                    )
+                );
             return {
                 title: 'Picture (BMP)',
                 summary: [
                     ['Size', `${Math.abs(width)} × ${Math.abs(height)}`],
-                    ['Colors', `${bits} bits a pixel`],
+                    ['Colors', `${bits} bits per pixel`],
                 ],
                 fields,
                 end,
@@ -117,30 +106,42 @@ const parser: FormatParser = {
         }
 
         const d = dib.info;
-        const entry = core ? 3 : 4;
-        const colorsAt = 14 + d.colorsAt;
-        if (d.colors)
-            fields.push({
-                name: 'Colors',
-                offset: colorsAt,
-                length: d.colors * entry,
-                value: `${d.colors}`,
-                note: core ? 'Blue, green, red.' : 'Blue, green, red, and a byte left as 0.',
-                children: Array.from({ length: d.colors }, (_, i) => {
-                    const c = colorsAt + i * entry;
-                    return field(`Color ${i}`, c, entry, hex(data[c + 2], data[c + 1], data[c]));
-                }),
-            });
-        const colorsEnd = colorsAt + d.colors * entry;
-        if (offset > colorsEnd) {
-            const gap = data.subarray(colorsEnd, offset);
-            const zeros = gap.every((v) => v === 0);
-            fields.push(field(zeros ? 'Padding' : 'Not pointed to', colorsEnd, gap.length, bytesLabel(gap.length)));
-            if (!zeros) warnings.push(`${bytesLabel(gap.length)} between the colors and the pixels aren't part of the picture.`);
-        }
-        const stride = ((d.width * bits + 31) >> 5) * 4;
         const pixelsEnd = 14 + d.length;
-        fields.push(field('Pixels', offset, pixelsEnd - offset, `${d.width} × ${d.height}`, pixelsNote(d, topDown)));
+        /** What's between two parts that nothing points to: zeros are padding, anything else is called out. */
+        const gap = (from: number, to: number, between: string) => {
+            if (to <= from) return;
+            const bytes = data.subarray(from, to);
+            const zeros = bytes.every((v) => v === 0);
+            fields.push(
+                field(
+                    zeros ? 'Padding' : 'Not pointed to',
+                    from,
+                    bytes.length,
+                    bytesLabel(bytes.length),
+                    zeros ? `Zeros between ${between}.` : `Bytes between ${between}, which nothing in the header points to.`
+                )
+            );
+            if (!zeros) warnings.push(`${bytesLabel(bytes.length)} between ${between} aren't part of the picture.`);
+        };
+        // A BITMAPV5HEADER's profile: Microsoft's documentation puts it after the colors, and programs put it after the pixels.
+        const profile = size === 124 ? profileField(data, b, warnings) : null;
+        const between = profile && profile.offset >= colorsEnd && profile.offset + profile.length <= offset;
+        const after = profile && profile.offset >= pixelsEnd;
+        if (profile && !between && !after) warnings.push('The color profile overlaps the header, the colors or the pixels.');
+        if (between) {
+            gap(colorsEnd, profile.offset, 'the colors and the color profile');
+            fields.push(profile);
+            gap(profile.offset + profile.length, offset, 'the color profile and the pixels');
+        } else gap(colorsEnd, offset, 'the colors and the pixels');
+        const pixels = field('Pixels', offset, pixelsEnd - offset, `${d.width} × ${d.height}`, pixelsNote(d, topDown));
+        if (!d.compression) {
+            const inRow = Math.ceil((d.width * bits) / 8);
+            pixels.facts = [
+                ['Bytes per row', `${stride.toLocaleString('en-US')}${stride > inRow ? `: ${inRow.toLocaleString('en-US')} of pixels, then ${stride - inRow} of padding` : ''}`],
+                ['Rows', `${d.height.toLocaleString('en-US')}, ${topDown ? 'the top row first' : 'the bottom row first'}`],
+            ];
+        }
+        fields.push(pixels);
         warnings.push(...d.problems);
         if (important > d.colors && d.colors) warnings.push(`It says ${important} colors are important, but it has only ${d.colors}.`);
         if (d.beyond)
@@ -148,26 +149,32 @@ const parser: FormatParser = {
                 `${d.beyond.toLocaleString('en-US')} pixel${d.beyond === 1 ? ' uses a color' : 's use colors'} past the ${d.colors} in its table; ${d.beyond === 1 ? 'it’s' : 'they’re'} drawn black here, and other programs may draw them differently.`
             );
 
+        let end = pixelsEnd;
+        if (after) {
+            gap(pixelsEnd, profile.offset, 'the pixels and the color profile');
+            fields.push(profile);
+            end = profile.offset + profile.length;
+        }
+
         // Paint and other Windows programs of the time pad the file to a multiple of 4 with zeros after the pixels, and
         // count the padding in the file size: TS's and RA2's launcher and autorun bitmaps have 2 bytes of it.
         // Some count it in the pixels' size in the header too: the 24-bit bitmaps in the Remastered Collection's launcher, in
         // C&C 3's and RA3's, and in FinalSun and FinalAlert 2 say their pixels take the 2 bytes more that they're padded with.
-        let end = pixelsEnd;
-        const after = data.subarray(pixelsEnd);
-        const padded = after.length > 0 && after.length < 4 && after.every((v) => v === 0) && data.length % 4 === 0;
+        const rest = data.subarray(end);
+        const padded = rest.length > 0 && rest.length < 4 && rest.every((v) => v === 0) && data.length % 4 === 0;
         if (padded) {
-            fields.push(field('Padding', pixelsEnd, after.length, bytesLabel(after.length), 'Zeros to round the file up to a multiple of 4 bytes, which some programs write.'));
+            fields.push(field('Padding', end, rest.length, bytesLabel(rest.length), 'Zeros to round the file up to a multiple of 4 bytes, which some programs write.'));
             end = data.length;
         }
-        if (!d.compression && imageSize && imageSize !== stride * d.height && !(padded && imageSize === stride * d.height + after.length))
-            warnings.push(`The header says the pixels take ${bytesLabel(imageSize)}, but ${d.width} × ${d.height} at ${bits} bits a pixel takes ${bytesLabel(stride * d.height)}.`);
+        if (!d.compression && imageSize && imageSize !== stride * d.height && !(padded && imageSize === stride * d.height + rest.length))
+            warnings.push(`The header says the pixels take ${bytesLabel(imageSize)}, but ${d.width} × ${d.height} at ${bits} bits per pixel takes ${bytesLabel(stride * d.height)}.`);
 
-        const colors = `${bits <= 8 ? `${d.colors} (${bits} bit${bits === 1 ? '' : 's'} a pixel)` : `${bits}-bit`}${d.compression ? `, run-length compressed` : ''}`;
+        const colorsLabel = `${bits <= 8 ? `${d.colors} (${bits} bit${bits === 1 ? '' : 's'} per pixel)` : `${bits}-bit`}${d.compression ? `, run-length compressed` : ''}`;
         return {
             title: 'Picture (BMP)',
             summary: [
                 ['Size', `${d.width} × ${d.height}`],
-                ['Colors', colors],
+                ['Colors', colorsLabel],
                 ...(core ? [] : [['Resolution', b.i32(38) === b.i32(42) ? dpi(b.i32(38)) : `${dpi(b.i32(38))} across, ${dpi(b.i32(42))} down`] as [string, string]]),
             ],
             fields,
@@ -177,5 +184,31 @@ const parser: FormatParser = {
         };
     },
 };
+
+/** A BITMAPV5HEADER's embedded ICC profile or linked profile's file name, when its color space says there's one. */
+function profileField(data: Uint8Array, b: Bytes, warnings: string[]): Field | null {
+    const type = b.u32(14 + 56);
+    if (type !== 0x4d424544 && type !== 0x4c494e4b) return null;
+    const at = 14 + b.u32(14 + 112);
+    const length = b.u32(14 + 116);
+    if (!length) {
+        warnings.push('The header says the picture has a color profile, but gives it a size of 0.');
+        return null;
+    }
+    if (at + length > data.length) {
+        warnings.push(`The header says its color profile is ${bytesLabel(length)} at byte ${at.toLocaleString('en-US')}, which runs past the end of the file.`);
+        return null;
+    }
+    if (type === 0x4d424544) {
+        const signed = b.u32be(at + 36) === 0x61637370;
+        if (!signed) warnings.push("The embedded color profile doesn't have an ICC profile's signature (acsp).");
+        return field('Color profile', at, length, bytesLabel(length), 'An ICC profile, which says exactly what the picture’s colors mean.', 'ProfileData');
+    }
+    // A linked profile is its file's name, in the Windows code page, ending in a NUL.
+    const bytes = data.subarray(at, at + length);
+    const nul = bytes.indexOf(0);
+    const name = new TextDecoder('windows-1252').decode(bytes.subarray(0, nul < 0 ? bytes.length : nul));
+    return field('Linked profile', at, length, name, 'The name of the file that holds the picture’s ICC profile.', 'ProfileData');
+}
 
 export default parser;

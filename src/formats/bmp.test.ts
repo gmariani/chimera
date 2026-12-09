@@ -20,7 +20,7 @@ function expectPattern(r: Parsed, bits: 4 | 8 | 24) {
 }
 
 describe('Windows bitmaps (BMP)', () => {
-    it('reads 8, 4 and 24 bits a pixel, bottom row first or top row first', async () => {
+    it('reads 8, 4 and 24 bits per pixel, bottom row first or top row first', async () => {
         for (const bits of [8, 4, 24] as const) {
             const data = bitmap(bits);
             expect(detect(data, 'picture.bmp').id).toBe('bmp');
@@ -30,7 +30,7 @@ describe('Windows bitmaps (BMP)', () => {
             const r = inspected.parsed;
             expect(r.warnings).toEqual([]);
             expectPattern(r, bits);
-            expect(summary(r, 'Colors')).toBe(bits === 24 ? '24-bit' : `${1 << bits} (${bits} bits a pixel)`);
+            expect(summary(r, 'Colors')).toBe(bits === 24 ? '24-bit' : `${1 << bits} (${bits} bits per pixel)`);
             expect(summary(r, 'Resolution')).toBe('72 dpi');
             expect(r.end).toBe(data.length);
             // Every byte is in a field.
@@ -51,7 +51,7 @@ describe('Windows bitmaps (BMP)', () => {
         expect(parse(padded).warnings).toEqual([]);
         // But only when the padding is there.
         new DataView(plain.buffer).setUint32(34, 360 + 2, true);
-        expect(parse(plain).warnings).toEqual(['The header says the pixels take 362 bytes, but 33 × 10 at 8 bits a pixel takes 360 bytes.']);
+        expect(parse(plain).warnings).toEqual(['The header says the pixels take 362 bytes, but 33 × 10 at 8 bits per pixel takes 360 bytes.']);
         new DataView(plain.buffer).setUint32(34, 360, true);
 
         const tail = new Uint8Array(plain.length + 2);
@@ -95,7 +95,7 @@ describe('Windows bitmaps (BMP)', () => {
 
         const image = bitmap(8);
         at(image).setUint32(34, 99, true);
-        expect(parse(image).warnings).toEqual(['The header says the pixels take 99 bytes, but 33 × 10 at 8 bits a pixel takes 360 bytes.']);
+        expect(parse(image).warnings).toEqual(['The header says the pixels take 99 bytes, but 33 × 10 at 8 bits per pixel takes 360 bytes.']);
 
         const important = bitmap(4);
         at(important).setUint32(50, 20, true);
@@ -123,15 +123,133 @@ describe('Windows bitmaps (BMP)', () => {
         const fields = bitmap(8);
         new DataView(fields.buffer).setUint32(30, 3, true);
         expect(parse(fields).warnings).toContain("The picture can't be drawn: it’s compressed (method 3), which isn’t drawn here.");
-        expect(
-            parse(fields)
-                .fields.find((f) => f.name === 'Bitmap header')!
-                .children!.find((f) => f.name === 'Compression')!.value
-        ).toBe('bit fields');
+        const compression = parse(fields)
+            .fields.find((f) => f.name === 'Bitmap header')!
+            .children!.find((f) => f.name === 'Compression')!;
+        expect(compression).toMatchObject({ value: 'Bit fields (BI_BITFIELDS)', term: 'biCompression', raw: '3' });
 
         const inside = bitmap(8);
         new DataView(inside.buffer).setUint32(10, 100, true);
         expect(parse(inside).warnings).toContain("The picture can't be drawn: its pixels are said to start at 86, inside its own header and colors (which end at 1064).");
+    });
+
+    it('names every part of the headers as Microsoft’s documentation does', () => {
+        const r = parse(bitmap(8));
+        const [file, header, colors] = r.fields;
+        expect(file.children!.map((f) => f.term)).toEqual(['bfType', 'bfSize', 'bfReserved1', 'bfReserved2', 'bfOffBits']);
+        expect(header.term).toBe('BITMAPINFOHEADER');
+        expect(header.children!.map((f) => f.term)).toEqual([
+            'biSize',
+            'biWidth',
+            'biHeight',
+            'biPlanes',
+            'biBitCount',
+            'biCompression',
+            'biSizeImage',
+            'biXPelsPerMeter',
+            'biYPelsPerMeter',
+            'biClrUsed',
+            'biClrImportant',
+        ]);
+        expect(header.children!.find((f) => f.term === 'biHeight')!.value).toBe('10 pixels, the bottom row first');
+        expect(header.children!.find((f) => f.term === 'biXPelsPerMeter')!.value).toBe('2,835 pixels per meter (72 dpi)');
+        expect(colors).toMatchObject({ name: 'Color table', term: 'bmiColors', value: '256 colors', length: 1024 });
+        expect(colors.children![1]).toMatchObject({ term: 'RGBQUAD 1', offset: 58, length: 4 });
+        expect(colors.children![1].value).toMatch(/^#[0-9A-F]{6} \(red \d+, green \d+, blue \d+\)$/);
+        expect(r.fields.at(-1)!.facts).toEqual([
+            ['Bytes per row', '36: 33 of pixels, then 3 of padding'],
+            ['Rows', '10, the bottom row first'],
+        ]);
+    });
+
+    it('marks the color masks after a BITMAPINFOHEADER, and a 24-bit bitmap’s suggested colors', () => {
+        // 16 bits per pixel in bit fields (5-6-5), not drawn, but every part named.
+        const data = new Uint8Array(14 + 40 + 12 + 4 * 2);
+        const v = new DataView(data.buffer);
+        data.set([0x42, 0x4d]);
+        v.setUint32(2, data.length, true);
+        v.setUint32(10, 66, true);
+        v.setUint32(14, 40, true);
+        v.setInt32(18, 2, true);
+        v.setInt32(22, 2, true);
+        v.setUint16(26, 1, true);
+        v.setUint16(28, 16, true);
+        v.setUint32(30, 3, true);
+        [0xf800, 0x07e0, 0x001f].forEach((m, i) => v.setUint32(54 + i * 4, m, true));
+        const masks = parse(data).fields.find((f) => f.name === 'Color masks')!;
+        expect(masks).toMatchObject({ offset: 54, length: 12 });
+        expect(masks.children!.map((f) => [f.term, f.value])).toEqual([
+            ['RedMask', '0x0000F800 (bits 11 to 15)'],
+            ['GreenMask', '0x000007E0 (bits 5 to 10)'],
+            ['BlueMask', '0x0000001F (bits 0 to 4)'],
+        ]);
+
+        // A 24-bit bitmap with 2 colors listed for displays that show few: they're part of it, not left over.
+        const plain = bitmap(24);
+        const suggested = new Uint8Array(plain.length + 8);
+        suggested.set(plain.subarray(0, 54));
+        suggested.set([0, 0, 255, 0, 255, 0, 0, 0], 54);
+        suggested.set(plain.subarray(54), 62);
+        const s = new DataView(suggested.buffer);
+        s.setUint32(2, suggested.length, true);
+        s.setUint32(10, 62, true);
+        s.setUint32(46, 2, true);
+        const r = parse(suggested);
+        expect(r.warnings).toEqual([]);
+        expect(r.fields.find((f) => f.name === 'Color table')).toMatchObject({ offset: 54, length: 8, value: '2 colors' });
+        expect(r.fields.find((f) => f.name === 'Color table')!.children!.map((f) => f.value)).toEqual(['#FF0000 (red 255, green 0, blue 0)', '#0000FF (red 0, green 0, blue 255)']);
+        s.setUint32(46, 9, true);
+        expect(parse(suggested).warnings).toEqual(["It says it lists 9 colors, but there's room for only 2 before its pixels."]);
+    });
+
+    it('reads a BITMAPV5HEADER, with its color profile embedded or linked', async () => {
+        /** bitmap(24) with a V5 header, and `profile` after the pixels as the color space says. */
+        const v5 = (space: string, profile: Uint8Array) => {
+            const plain = bitmap(24);
+            const pixels = plain.subarray(54);
+            const data = new Uint8Array(14 + 124 + pixels.length + profile.length);
+            const v = new DataView(data.buffer);
+            data.set(plain.subarray(0, 54));
+            data.set(pixels, 138);
+            data.set(profile, 138 + pixels.length);
+            v.setUint32(2, data.length, true);
+            v.setUint32(10, 138, true);
+            v.setUint32(14, 124, true);
+            [0xff0000, 0xff00, 0xff, 0].forEach((m, i) => v.setUint32(54 + i * 4, m, true));
+            v.setUint32(
+                70,
+                [...space].reduce((n, c) => n * 256 + c.charCodeAt(0), 0),
+                true
+            );
+            v.setUint32(122, 4, true);
+            v.setUint32(126, 124 + pixels.length, true);
+            v.setUint32(130, profile.length, true);
+            return data;
+        };
+        const icc = new Uint8Array(132);
+        icc.set([0x61, 0x63, 0x73, 0x70], 36);
+        const embedded = v5('MBED', icc);
+        const inspected = await inspect(embedded, { name: 'picture.bmp', names: [] });
+        expect(inspected.checks).toEqual([]);
+        const r = inspected.parsed;
+        expect(r.warnings).toEqual([]);
+        expect(r.end).toBe(embedded.length);
+        expectPattern(r, 24);
+        const header = r.fields[1];
+        expect(header.term).toBe('BITMAPV5HEADER');
+        expect(header.children!.find((f) => f.term === 'bV5CSType')).toMatchObject({ value: 'A profile inside the file, after the header (PROFILE_EMBEDDED)', raw: '"MBED"' });
+        expect(header.children!.find((f) => f.term === 'bV5Endpoints')!.children!.map((f) => f.term)).toEqual(['ciexyzRed', 'ciexyzGreen', 'ciexyzBlue']);
+        expect(header.children!.find((f) => f.term === 'bV5Intent')!.value).toBe('Perceptual: keep how colors relate, for photographs (LCS_GM_IMAGES)');
+        expect(r.fields.at(-1)).toMatchObject({ name: 'Color profile', offset: 138 + 1000, length: 132 });
+
+        const linked = v5('LINK', new TextEncoder().encode('C:\\profiles\\sRGB.icm\0'));
+        expect(parse(linked).warnings).toEqual([]);
+        expect(parse(linked).fields.at(-1)).toMatchObject({ name: 'Linked profile', value: 'C:\\profiles\\sRGB.icm' });
+
+        const unsigned = v5('MBED', new Uint8Array(132));
+        expect(parse(unsigned).warnings).toEqual(["The embedded color profile doesn't have an ICC profile's signature (acsp)."]);
+        new DataView(unsigned.buffer).setUint32(130, 5000, true);
+        expect(parse(unsigned).warnings).toEqual(['The header says its color profile is 5,000 bytes at byte 1,138, which runs past the end of the file.']);
     });
 
     it('takes nothing that only starts with "BM"', () => {

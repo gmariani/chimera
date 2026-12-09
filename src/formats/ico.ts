@@ -1,6 +1,6 @@
 import { Bytes, bytesLabel, field } from '../core/bytes';
 import type { Field, FormatParser, Preview } from '../core/types';
-import { decodeDib } from './dib';
+import { decodeDib, dibColors, dibHeader } from './dib';
 import { icoLayout } from './ico-sniff';
 import png from './png';
 
@@ -113,8 +113,8 @@ const parser: FormatParser = {
                     }
                     if (info.inverted) warnings.push(`Image ${i + 1} has ${info.inverted} pixel${info.inverted === 1 ? '' : 's'} that invert the screen under them; they're drawn see-through here.`);
                     const children = [
-                        field('Bitmap header', at, info.headerSize, `${info.width} × ${info.height * 2}`, 'Twice the height: the colors, then the mask.'),
-                        ...(info.colors ? [field('Colors', at + info.colorsAt, info.pixelsAt - info.colorsAt, `${info.colors}`)] : []),
+                        dibHeader(data, at, at + size, true),
+                        ...(info.colors ? [dibColors(data, at + info.colorsAt, info.colors, info.headerSize === 12)] : []),
                         field('Pixels', at + info.pixelsAt, (info.maskAt ?? info.length) - info.pixelsAt, `${info.bits} bits a pixel`, 'The bottom row first.'),
                         ...(info.maskAt !== null ? [field('Mask', at + info.maskAt, info.length - info.maskAt, '1 bit a pixel', '1: see-through.')] : []),
                     ];

@@ -59,7 +59,7 @@ describe('run-length compressed bitmaps (RLE8, RLE4)', () => {
             [...skip(18), 0x78, 0x78],
             [...Array(9).fill(0x1e), ...skip(11)],
         ]);
-        expect(r.summary).toContainEqual(['Colors', '256 (8 bits a pixel), run-length compressed']);
+        expect(r.summary).toContainEqual(['Colors', '256 (8 bits per pixel), run-length compressed']);
         expect(r.end).toBe(data.length);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
         const pixels = r.fields.find((f) => f.name === 'Pixels')!;
@@ -94,7 +94,7 @@ describe('run-length compressed bitmaps (RLE8, RLE4)', () => {
     it('doesn’t draw what can’t be compressed so', () => {
         const eight = rleBitmap(8, [2, 1, 0, 1], 2, 1);
         new DataView(eight.buffer).setUint32(30, 2, true);
-        expect(parse(eight).warnings).toEqual(["The picture can't be drawn: it’s run-length compressed for 4 bits a pixel (RLE4), but has 8."]);
+        expect(parse(eight).warnings).toEqual(["The picture can't be drawn: it’s run-length compressed for 4 bits per pixel (RLE4), but has 8."]);
         const topDown = rleBitmap(8, [2, 1, 0, 1], 2, 1);
         new DataView(topDown.buffer).setInt32(22, -1, true);
         expect(parse(topDown).warnings).toEqual(["The picture can't be drawn: it’s compressed and its height is negative (the top row first), which a compressed bitmap can’t be."]);

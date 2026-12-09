@@ -30,6 +30,100 @@ const find = (fields: Field[], name: string): Field | undefined => {
     }
 };
 
+/** A little-endian TIFF of 4 × 3 gray pixels in two strips (rows 1 to 2, then row 3), at 300 pixels per centimeter. */
+function grayTiff(): Uint8Array {
+    const entries: [number, number, number, number][] = [
+        [0x100, 3, 1, 4],
+        [0x101, 3, 1, 3],
+        [0x102, 3, 1, 8],
+        [0x103, 3, 1, 1],
+        [0x106, 3, 1, 1],
+        [0x111, 4, 2, 0], // filled in: where the offsets are
+        [0x116, 3, 1, 2],
+        [0x117, 3, 2, 0], // two SHORTs, in the entry: 8 and 4
+        [0x11a, 5, 1, 0], // filled in: where the fraction is
+        [0x128, 3, 1, 3],
+    ];
+    const ifdEnd = 8 + 2 + entries.length * 12 + 4;
+    const [resolutionAt, offsetsAt, pixelsAt] = [ifdEnd, ifdEnd + 8, ifdEnd + 16];
+    const data = new Uint8Array(pixelsAt + 12);
+    const v = new DataView(data.buffer);
+    data.set([0x49, 0x49, 42, 0, 8, 0, 0, 0]);
+    v.setUint16(8, entries.length, true);
+    entries.forEach(([tag, type, count, value], i) => {
+        const at = 10 + i * 12;
+        v.setUint16(at, tag, true);
+        v.setUint16(at + 2, type, true);
+        v.setUint32(at + 4, count, true);
+        if (tag === 0x111) v.setUint32(at + 8, offsetsAt, true);
+        else if (tag === 0x117) {
+            v.setUint16(at + 8, 8, true);
+            v.setUint16(at + 10, 4, true);
+        } else if (tag === 0x11a) v.setUint32(at + 8, resolutionAt, true);
+        else if (type === 3) v.setUint16(at + 8, value, true);
+    });
+    v.setUint32(resolutionAt, 300, true);
+    v.setUint32(resolutionAt + 4, 1, true);
+    v.setUint32(offsetsAt, pixelsAt, true);
+    v.setUint32(offsetsAt + 4, pixelsAt + 8, true);
+    for (let i = 0; i < 12; i++) data[pixelsAt + i] = i * 20;
+    return data;
+}
+
+const termed = (fields: Field[], term: string): Field | undefined => {
+    for (const f of fields) {
+        if (f.term === term) return f;
+        const inside = f.children && termed(f.children, term);
+        if (inside) return inside;
+    }
+};
+
+describe('structure', () => {
+    it('names every tag in words, with TIFF 6.0’s name for it, and its parts as the spec names them', () => {
+        const parsed = parse(grayTiff());
+        expect(parsed.warnings).toEqual([]);
+        const [header, ifd] = parsed.fields;
+        expect(header).toMatchObject({ term: 'Image File Header', value: 'Little-endian' });
+        expect(ifd).toMatchObject({ name: 'IFD0', term: 'IFD', value: '10 entries' });
+        expect(ifd.children!.map((f) => f.name)).toEqual([
+            'Entry count',
+            'Width',
+            'Height',
+            'Bits per sample',
+            'Compression',
+            'Color',
+            'Strip offsets',
+            'Rows per strip',
+            'Strip sizes',
+            'Horizontal resolution',
+            'Resolution unit',
+            'Next IFD at',
+        ]);
+        expect(termed(parsed.fields, 'ImageWidth')).toMatchObject({ value: '4 pixels', raw: '4' });
+        expect(termed(parsed.fields, 'RowsPerStrip')!.value).toBe('2 rows');
+        expect(termed(parsed.fields, 'XResolution')!.value).toBe('300 pixels per centimeter');
+        expect(termed(parsed.fields, 'PhotometricInterpretation')!.value).toBe('1 (BlackIsZero)');
+        const sizes = termed(parsed.fields, 'StripByteCounts')!;
+        expect(sizes.children!.map((f) => [f.name, f.term, f.value])).toEqual([
+            ['Tag', 'Tag', '279 (StripByteCounts)'],
+            ['Type', 'Type', 'SHORT: 16-bit unsigned integers'],
+            ['Count', 'Count', '2 values'],
+            ['Value', 'Value Offset', '8, 4'],
+        ]);
+        expect(ifd.children!.at(-1)!.value).toBe('0 (none: this is the last)');
+        expect(find(parsed.fields, 'IFD0 data')!.children!.map((f) => f.value)).toEqual(['8 bytes, rows 1 to 2', '4 bytes, row 3']);
+    });
+
+    it('says when a value is past the end of the file', () => {
+        const data = grayTiff();
+        // XResolution's fraction, said to be far past the end.
+        new DataView(data.buffer).setUint32(10 + 8 * 12 + 8, 10_000, true);
+        const parsed = parse(data);
+        expect(parsed.warnings).toEqual(['IFD0’s XResolution says its 8 bytes of values are at byte 10,000, past the end of the file.']);
+        expect(termed(parsed.fields, 'XResolution')!.value).toBe('Past the end');
+    });
+});
+
 describe('decompression', () => {
     it("unpacks PackBits as the spec's example does", () => {
         // TIFF 6.0, section 9.

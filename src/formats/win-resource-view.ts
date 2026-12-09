@@ -1,6 +1,6 @@
 import { bytesLabel, field, hex } from '../core/bytes';
 import type { Entry, Field, Preview, TableRow } from '../core/types';
-import { decodeDib, pixelsNote } from './dib';
+import { decodeDib, dibColors, dibHeader, pixelsNote } from './dib';
 import { pictureFinder, readDialog } from './win-dialogs';
 import { readAccelerators } from './win-accelerators';
 import { readMenu, type MenuItem } from './win-menus';
@@ -103,8 +103,8 @@ export function viewResources(
             inside.set(r, {
                 value,
                 fields: [
-                    field('Header', r.at, headerSize, `${width} × ${height}, ${bits} bits a pixel`),
-                    ...(pixelsAt > colorsAt ? [field('Colors', r.at + colorsAt, pixelsAt - colorsAt, plural(colors, 'color'))] : []),
+                    dibHeader(data, r.at, r.at + r.length),
+                    ...(pixelsAt > colorsAt ? [dibColors(data, r.at + colorsAt, colors, headerSize === 12)] : []),
                     field('Pixels', r.at + pixelsAt, length - pixelsAt, bytesLabel(length - pixelsAt), pixelsNote(dib.info)),
                 ],
             });

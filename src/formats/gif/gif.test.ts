@@ -174,6 +174,23 @@ describe('GIF', () => {
         expect(parsed.summary).toContainEqual(['Length', '0.60 s']);
     });
 
+    it('gives each frame in an array of its own, since the page is handed it', () => {
+        const v = video(
+            parse(
+                build(1, 1, [
+                    { width: 1, height: 1, pixels: [1], delay: 10 },
+                    { width: 1, height: 1, pixels: [2], delay: 10 },
+                ])
+            ).preview
+        );
+        // As the worker posts a frame: its buffer is transferred, and detached here.
+        const send = (i: number) => {
+            const { rgba } = v.frame(i) as { rgba: Uint8Array };
+            return pixelAt(structuredClone(rgba, { transfer: [rgba.buffer as ArrayBuffer] }), 1, 0, 0);
+        };
+        expect([send(0), send(1), send(1), send(0)]).toEqual([RED, GREEN, GREEN, RED]);
+    });
+
     it('follows each disposal before drawing the next frame', () => {
         // A 2x1 screen: frame 1 fills both red, frame 2 draws green on the left, frame 3 draws a transparent pixel on the left.
         const run = (disposal: number) => {
@@ -219,6 +236,65 @@ describe('GIF', () => {
         const blocks = fields[3];
         expect(blocks.children!.map((f) => f.name)).toEqual(['Graphic control', 'Frame 1', 'Trailer']);
         expect(blocks.offset + blocks.length).toBe(data.length);
+    });
+
+    it('names every part as the GIF89a specification does', () => {
+        const data = build(2, 2, [{ width: 2, height: 2, pixels: [1, 2, 3, 0], delay: 5, disposal: 2, transparent: 3 }]);
+        const [header, screen, colors, blocks] = parse(data).fields;
+        expect(header.children!.map((f) => f.term)).toEqual(['Signature', 'Version']);
+        expect(screen.term).toBe('Logical Screen Descriptor');
+        const packed = screen.children!.find((f) => f.term === '<Packed Fields>')!;
+        expect(packed).toMatchObject({ offset: 10, length: 1, raw: '10000001' });
+        expect(packed.children!.map((f) => [f.term, f.value, f.raw])).toEqual([
+            ['Global Color Table Flag', 'Yes', '1'],
+            ['Color Resolution', '1 bits per color', '000'],
+            ['Sort Flag', 'No', '0'],
+            ['Size of Global Color Table', '4 colors', '001'],
+        ]);
+        expect(colors).toMatchObject({ term: 'Global Color Table', value: '4 colors', length: 12 });
+        expect(colors.children![1].value).toBe('#FF0000 (red 255, green 0, blue 0)');
+
+        const [control, frame] = blocks.children!;
+        expect(control.children!.map((f) => f.term)).toEqual([
+            'Extension Introducer',
+            'Graphic Control Label',
+            'Block Size',
+            '<Packed Fields>',
+            'Delay Time',
+            'Transparent Color Index',
+            'Block Terminator',
+        ]);
+        expect(control.children![3].children!.find((f) => f.term === 'Disposal Method')).toMatchObject({ value: 'Clear to transparent', raw: '010' });
+        expect(control.children!.find((f) => f.term === 'Delay Time')).toMatchObject({ value: '0.05 seconds', raw: '5' });
+        expect(frame.term).toBe('Table-Based Image');
+        expect(frame.children!.map((f) => f.term)).toEqual(['Image Descriptor', 'LZW Minimum Code Size', 'Image Data']);
+        const pixels = frame.children![2];
+        expect(pixels.children!.map((f) => f.term)).toEqual(['Data Sub-block', 'Block Terminator']);
+        expect(pixels.children![0].children!.map((f) => f.term)).toEqual(['Block Size', 'Data Values']);
+    });
+
+    it('lists a block’s first sub-blocks one by one, and sums up the rest', () => {
+        // A comment of 100 sub-blocks of 1 byte each.
+        const comment = Uint8Array.from([0x21, 0xfe, ...Array.from({ length: 100 }, () => [1, 0x41]).flat(), 0]);
+        const parsed = parse(build(1, 1, [{ width: 1, height: 1, pixels: [1] }], [comment]));
+        expect(parsed.warnings).toEqual([]);
+        const field = parsed.fields[3].children![0];
+        expect(field).toMatchObject({ name: 'Comment', term: 'Comment Extension', value: 'A'.repeat(100) });
+        const parts = field.children!;
+        expect(parts.filter((f) => f.term === 'Data Sub-block')).toHaveLength(64);
+        expect(parts.at(-2)).toMatchObject({ name: 'More sub-blocks', value: '36 sub-blocks', offset: 25 + 2 + 64 * 2, length: 36 * 2 });
+        expect(parts.at(-1)!.term).toBe('Block Terminator');
+    });
+
+    it('says when an extension isn’t laid out as the spec fixes it', () => {
+        // A graphic control extension of 3 bytes, not 4.
+        const short = Uint8Array.from([0x21, 0xf9, 3, 0, 10, 0, 0]);
+        expect(parse(build(1, 1, [{ width: 1, height: 1, pixels: [1] }], [short])).warnings).toEqual([
+            "The graphic control extension at byte 25 gives its fields 3 bytes, not the 4 the spec fixes: it's passed over.",
+        ]);
+        expect(parse(build(1, 1, [{ width: 1, height: 1, pixels: [1], delay: 10, disposal: 5 }])).warnings).toEqual([
+            "The graphic control extension at byte 25 gives a disposal method of 5, which the spec leaves undefined: it's taken as 0.",
+        ]);
     });
 
     it('says when a file is damaged or cut short, and draws what it can', () => {
