@@ -8,6 +8,7 @@ wasm/bink/build/
 src/formats/flv/flash-video-wasm/
 wasm/flash-video/build/
 package-lock.json
+src/lib/world-map.json
 
 # Not ours: game files and samples
 samples/

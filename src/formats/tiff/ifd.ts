@@ -1,5 +1,5 @@
 import { bytesLabel, field, hex } from '../../core/bytes';
-import type { Field } from '../../core/types';
+import type { Field, Preview } from '../../core/types';
 
 /**
  * TIFF's structure, which EXIF borrows. A byte order ("II" little-, "MM"
@@ -712,13 +712,63 @@ export function readTiff(data: Uint8Array, base: number, end: number, mode: 'exi
         out.fields.push(field('Thumbnail', base + offset, length, bytesLabel(length), 'A small JPEG of the picture, which IFD1’s JPEGInterchangeFormat points to.'));
     }
 
-    const lat = rationals.get('GPSLatitude');
-    const lon = rationals.get('GPSLongitude');
-    if (lat?.length === 3 && lon?.length === 3) {
-        const degrees = ([d, m, s]: number[], negative: boolean) => (negative ? -1 : 1) * (d + m / 60 + s / 3600);
-        out.position = [degrees(lat, out.tags.get('GPSLatitudeRef') === 'S'), degrees(lon, out.tags.get('GPSLongitudeRef') === 'W')];
-    }
+    const latitude = angle('GPSLatitude', 'GPSLatitudeRef', 'N', 'S', 90, rationals.get('GPSLatitude'), out.tags.get('GPSLatitudeRef'), out.warnings);
+    const longitude = angle('GPSLongitude', 'GPSLongitudeRef', 'E', 'W', 180, rationals.get('GPSLongitude'), out.tags.get('GPSLongitudeRef'), out.warnings);
+    if (latitude !== undefined && longitude !== undefined) out.position = [latitude, longitude];
+    else if ((latitude === undefined) !== (longitude === undefined))
+        out.warnings.push(`The GPS gives a ${latitude === undefined ? 'longitude but no latitude' : 'latitude but no longitude'}, so there's no position to show.`);
     return out;
+}
+
+/**
+ * A GPS latitude or longitude in degrees, north and east positive: EXIF stores it as three rationals, degrees, minutes
+ * and seconds (cameras with finer fixes often put the fraction in the minutes and leave the seconds 0), and the side of
+ * the world in a Ref tag of its own. Undefined when there's none, or none that's a place.
+ */
+function angle(tag: string, refTag: string, positive: string, negative: string, limit: number, parts: number[] | undefined, ref: number | string | undefined, warnings: string[]): number | undefined {
+    if (!parts) return undefined;
+    const what = tag === 'GPSLatitude' ? 'latitude' : 'longitude';
+    if (parts.length !== 3) {
+        warnings.push(
+            `The GPS ${what} has ${parts.length.toLocaleString('en-US')} value${parts.length === 1 ? '' : 's'}, not the 3 (degrees, minutes and seconds) EXIF gives it, so it isn't shown on a map.`
+        );
+        return undefined;
+    }
+    const [d, m, s] = parts;
+    if (m >= 60 || s >= 60)
+        warnings.push(
+            `The GPS ${what} has ${m >= 60 ? `${+m.toPrecision(6)} minutes` : `${+s.toPrecision(6)} seconds`}, more than the 59 there can be: a program that wrote it may have misplaced its parts, so the map may be wrong.`
+        );
+    const value = d + m / 60 + s / 3600;
+    if (value > limit) {
+        warnings.push(`The GPS ${what} is ${+value.toPrecision(8)}°, past the ${limit}° a ${what} can be, so it isn't shown on a map.`);
+        return undefined;
+    }
+    if (ref !== positive && ref !== negative)
+        warnings.push(
+            ref === undefined
+                ? `The GPS ${what} has no ${refTag} saying ${positive === 'N' ? 'north or south' : 'east or west'} of ${positive === 'N' ? 'the equator' : 'Greenwich'}: it's taken as ${positive === 'N' ? 'north' : 'east'}, and may be on the wrong side of the world.`
+                : `The GPS ${what}'s ${refTag} is “${String(ref)}”, not “${positive}” or “${negative}”: it's taken as ${positive === 'N' ? 'north' : 'east'}, and may be on the wrong side of the world.`
+        );
+    return ref === negative ? -value : value;
+}
+
+/** Where a picture was taken, for its preview: a map, when the EXIF gives a position. */
+export function whereTaken(exif: Tiff): { title: string; preview: Preview } | undefined {
+    if (!exif.position) return undefined;
+    const [latitude, longitude] = exif.position;
+    const t = exif.tags;
+    const altitude = t.get('GPSAltitude');
+    const facts: [string, string][] = [];
+    if (typeof altitude === 'number') facts.push(['Altitude', `${+altitude.toFixed(1)} m ${t.get('GPSAltitudeRef') === 1 ? 'below' : 'above'} sea level`]);
+    const error = t.get('GPSHPositioningError');
+    if (typeof error === 'number' && error > 0) facts.push(['Accurate to', `${+error.toFixed(1)} m`]);
+    const date = t.get('GPSDateStamp');
+    if (typeof date === 'string' && date) facts.push(['Fixed on', `${date.replace(/:/g, '-')} (UTC)`]);
+    const preview: Preview = { kind: 'map', latitude, longitude, facts };
+    if (t.get('GPSStatus') === 'V') preview.note = 'The receiver marked this fix void (GPSStatus “V”): the measurement was interrupted, so the position may be stale or wrong.';
+    else if (latitude === 0 && longitude === 0) preview.note = 'Exactly 0° north, 0° east, in the Gulf of Guinea: what a camera with no fix often writes.';
+    return { title: 'Where it was taken', preview };
 }
 
 /** The headline facts EXIF gives: the camera, when, the exposure, where. */

@@ -239,6 +239,12 @@ export type Preview =
       }
     /** Formatted pages, laid out as the program that shows them does: a help file's topics, with links between them. */
     | DocumentPreview
+    /**
+     * A place on Earth (a photo's GPS position), in degrees, north and east positive: drawn on a world map that comes
+     * with the app, so nothing about it leaves the page unless the person follows the link out. `facts` are said
+     * beside it (its altitude, how accurate it is), and `note` beneath, for anything that makes it doubtful.
+     */
+    | { kind: 'map'; latitude: number; longitude: number; facts: [string, string][]; note?: string }
     /** Several previews of the same file, e.g. a mission's map and its text. */
     | { kind: 'stack'; items: { title: string; preview: Preview }[] };
 

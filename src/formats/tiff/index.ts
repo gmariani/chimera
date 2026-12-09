@@ -1,7 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { chunksOf, decodeTiff } from './decode';
-import { COMPRESSIONS, exifSummary, PHOTOMETRICS, readTiff, type Ifd, type Tiff } from './ifd';
+import { COMPRESSIONS, exifSummary, PHOTOMETRICS, readTiff, whereTaken, type Ifd, type Tiff } from './ifd';
 import { minOf, maxOf } from '../../core/math';
 
 /**
@@ -113,6 +113,9 @@ const parser: FormatParser = {
 
         const xmp = tiff.images[0]?.entries.get(0x2bc);
         if (xmp && xmp.at + xmp.count <= data.length) items.push({ title: 'XMP', preview: { kind: 'text', text: new TextDecoder().decode(data.subarray(xmp.at, xmp.at + xmp.count)) } });
+
+        const where = whereTaken(tiff);
+        if (where) items.push(where);
 
         const first = tiff.images[0] && describe(tiff, tiff.images[0]);
         const chain = tiff.images.filter((i) => !i.name.includes('SubIFD')).length;

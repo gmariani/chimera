@@ -1,8 +1,9 @@
 import { bytesLabel, field, hex } from '../../core/bytes';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { decodable, decodeJpeg, isFrame, processOf, segmentsOf, ZIGZAG, type Segment } from './decode';
-import { exifSummary, readExif, type Tiff } from '../tiff/ifd';
-import { maxOf } from '../../core/math';
+import { exifSummary, readExif, whereTaken, type Tiff } from '../tiff/ifd';
+import { append, maxOf } from '../../core/math';
+import { readSamsungTrailer } from './samsung';
 
 /**
  * JPEG pictures (ITU T.81, with JFIF or EXIF around them). A string of
@@ -397,9 +398,16 @@ const parser: FormatParser = {
 
         if (segments.at(-1)?.marker !== 0xd9) warnings.push('The file ends before the end-of-image marker (FF D9).');
         let formatEnd: number | undefined;
-        if (end < data.length) {
+        // Samsung's phones end the file with a trailer of their own, found from the end.
+        const samsung = end < data.length ? readSamsungTrailer(data, end) : null;
+        if (samsung) {
+            append(warnings, samsung.warnings);
+            entries.push(...samsung.entries);
+        }
+        const afterEnd = samsung?.start ?? data.length;
+        if (end < afterEnd) {
             // Other pictures can follow the main one (a phone's depth map, MPF's preview), or just padding.
-            const trailing = data.subarray(end);
+            const trailing = data.subarray(end, afterEnd);
             const embedded: Field[] = [];
             for (let at = 0; at + 3 < trailing.length; at++) {
                 if (trailing[at] !== 0xff || trailing[at + 1] !== 0xd8 || trailing[at + 2] !== 0xff) continue;
@@ -410,14 +418,26 @@ const parser: FormatParser = {
                 embedded.push(field(`Picture ${entries.length + 1}`, end + at, picture.length, bytesLabel(picture.length), 'Another JPEG after the main one.'));
                 at += next.end - 1;
             }
-            // More pictures account for what's after the main one; anything else gets the usual checks.
-            if (!embedded.length) formatEnd = end;
+            // More pictures account for what's after the main one; anything else gets the usual checks (before Samsung's
+            // trailer, which the checks would take for more of the same, it's said here).
+            // What's left of a longer JPEG that a shorter one was written over in place ends where that one did, with an
+            // end-of-image marker, and has no start of its own (seen after Galaxy phones' photos).
+            const leftover = trailing.length >= 2 && trailing.at(-2) === 0xff && trailing.at(-1) === 0xd9 && !hasStart(trailing);
+            const about = leftover
+                ? 'Not part of the JPEG. It ends with an end-of-image marker (FF D9) and has no start of its own: it looks like the end of another JPEG’s compressed data, such as an earlier, longer version of this picture that this one was written over.'
+                : 'Not part of the JPEG.';
+            if (!embedded.length && !samsung) formatEnd = end;
+            else if (!embedded.length)
+                warnings.push(
+                    `${bytesLabel(trailing.length)} after the picture's end, before Samsung's trailer, aren't part of either${leftover ? ": they end like a JPEG (FF D9) with no start, as what's left of an earlier, longer version of the picture would" : ''}.`
+                );
             fields.push(
                 embedded.length
                     ? { name: 'After the picture', offset: end, length: trailing.length, children: embedded }
-                    : field('After the picture', end, trailing.length, bytesLabel(trailing.length), 'Not part of the JPEG.')
+                    : field('After the picture', end, trailing.length, bytesLabel(trailing.length), about)
             );
         }
+        if (samsung) fields.push(samsung.field);
         if (!frame) warnings.push("There's no frame header (SOF), so no size or picture.");
 
         let preview: Preview | undefined;
@@ -430,8 +450,13 @@ const parser: FormatParser = {
         } else if (frame) {
             warnings.push(`${processOf(frame.marker)} pictures aren't drawn here, only described.`);
         }
-        if (texts.length) {
-            const items = [...(preview ? [{ title: 'Picture', preview }] : []), ...texts.map((t) => ({ title: t.title, preview: { kind: 'text', text: t.text } as Preview }))];
+        const where = exif && whereTaken(exif);
+        if (texts.length || where) {
+            const items = [
+                ...(preview ? [{ title: 'Picture', preview }] : []),
+                ...texts.map((t) => ({ title: t.title, preview: { kind: 'text', text: t.text } as Preview })),
+                ...(where ? [where] : []),
+            ];
             preview = items.length === 1 ? items[0].preview : { kind: 'stack', items };
         }
 
@@ -757,3 +782,9 @@ function colorOf(components: { id: number; h: number; v: number }[], adobe: numb
 }
 
 export default parser;
+
+/** Whether a JPEG starts anywhere in these bytes (FF D8 FF). */
+function hasStart(bytes: Uint8Array): boolean {
+    for (let i = bytes.indexOf(0xff); i >= 0 && i + 2 < bytes.length; i = bytes.indexOf(0xff, i + 1)) if (bytes[i + 1] === 0xd8 && bytes[i + 2] === 0xff) return true;
+    return false;
+}

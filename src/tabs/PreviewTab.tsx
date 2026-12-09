@@ -9,6 +9,7 @@ import { zip } from '../lib/zip';
 import { DialogPreview } from './DialogPreview';
 import { DocumentPreview } from './DocumentPreview';
 import { FlashPreview } from './FlashPreview';
+import { MapPreview } from './MapPreview';
 import { TablePreview } from './TablePreview';
 import { VoxelViewer } from './VoxelViewer';
 import { TeamColorSelect, useTeamColor } from '../components/TeamColor';
@@ -95,6 +96,8 @@ export function PreviewTab({
             return <DialogPreview preview={preview} />;
         case 'document':
             return <DocumentPreview preview={preview} />;
+        case 'map':
+            return <MapPreview latitude={preview.latitude} longitude={preview.longitude} facts={preview.facts} note={preview.note} />;
         case 'voxels':
             return <VoxelViewer parts={preview.parts} frameCount={preview.frameCount} ownPalette={preview.palette} remap={preview.remap} fileName={fileName} />;
         case 'text':

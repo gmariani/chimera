@@ -3,7 +3,7 @@ import { crc32 } from '../../core/crc32';
 import { adler32, inflate } from '../../core/inflate';
 import { checkBytes, checkPixels, pixelBuffer } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
-import { exifSummary, readExif } from '../tiff/ifd';
+import { exifSummary, readExif, whereTaken } from '../tiff/ifd';
 
 /**
  * PNG pictures, as the W3C's PNG Specification (Third Edition, 2025; the same as ISO/IEC 15948 with its additions)
@@ -175,6 +175,8 @@ interface State {
     texts: string[];
     entries: Entry[];
     summary: [string, string][];
+    /** Where the eXIf chunk says the picture was taken. */
+    where?: { title: string; preview: Preview };
 }
 
 const n = (v: number) => v.toLocaleString('en-US');
@@ -289,7 +291,12 @@ const parser: FormatParser = {
         if (order.at(-1) !== 'IEND') warnings.push('The file ends without an IEND chunk, which every PNG ends with: it may have been cut short.');
         if (end < data.length) fields.push(f('After the end', end, data.length - end, bytesLabel(data.length - end), "Bytes after the IEND chunk aren't part of the PNG."));
 
-        if (s.texts.length) preview = { kind: 'stack', items: [...(preview ? [{ title: 'Picture', preview }] : []), { title: 'Text', preview: { kind: 'text', text: s.texts.join('\n\n') } }] };
+        const items = [
+            ...(preview ? [{ title: 'Picture', preview }] : []),
+            ...(s.texts.length ? [{ title: 'Text', preview: { kind: 'text', text: s.texts.join('\n\n') } as Preview }] : []),
+            ...(s.where ? [s.where] : []),
+        ];
+        if (items.length > 1 || (items.length === 1 && !preview)) preview = items.length === 1 ? items[0].preview : { kind: 'stack', items };
 
         return {
             title: s.cgbi ? 'Picture (PNG, Apple iPhone variant)' : s.frames ? 'Picture (APNG, animated PNG)' : 'Picture (PNG)',
@@ -889,6 +896,7 @@ function readChunk(s: State, type: string, body: number, length: number): { valu
             const exif = readExif(data, body, body + length);
             s.summary.push(...exifSummary(exif));
             warnings.push(...exif.warnings);
+            s.where ??= whereTaken(exif);
             if (exif.thumbnail)
                 s.entries.push({
                     name: null,

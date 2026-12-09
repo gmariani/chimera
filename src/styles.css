@@ -1417,6 +1417,80 @@ html {
     accent-color: var(--hx-select);
 }
 
+/*
+ * A world map, drawn as a chart is: the sea the deep ground, land a panel outlined in thin pale lines, a faint
+ * graticule over both, and the position marked in the accent, with lines across the whole map to find it by.
+ */
+.world-map {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    max-height: 75vh;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+}
+
+.world-map.is-panning {
+    cursor: grabbing;
+}
+
+.world-map-sea {
+    fill: var(--bp-deep);
+}
+
+.world-map-land {
+    fill: var(--bp-panel-2);
+    stroke: var(--bp-rule-strong);
+    stroke-width: 1px;
+    stroke-linejoin: round;
+}
+
+/* Not inherited, so it's set on the outline itself, inside each copy. */
+.world-map-outline {
+    vector-effect: non-scaling-stroke;
+}
+
+.cell--stage:has(> .world-map) {
+    background: var(--bp-deep);
+}
+
+.world-map-grid {
+    fill: none;
+    stroke: var(--bp-rule);
+    stroke-width: 1px;
+    stroke-dasharray: 2 4;
+    vector-effect: non-scaling-stroke;
+}
+
+.world-map-place circle {
+    fill: var(--bp-line);
+}
+
+.world-map-place text {
+    fill: var(--bp-line);
+    font-family: var(--bs-font-monospace);
+    paint-order: stroke;
+    stroke: var(--bp-deep);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.world-map-pin path {
+    fill: none;
+    stroke: rgba(var(--bp-accent-rgb), 0.55);
+    stroke-width: 1px;
+    vector-effect: non-scaling-stroke;
+}
+
+.world-map-pin circle {
+    fill: rgba(var(--bp-accent-rgb), 0.25);
+    stroke: var(--bp-accent);
+    stroke-width: 2px;
+    vector-effect: non-scaling-stroke;
+}
+
 /* Image preview */
 .image-stage {
     display: flex;

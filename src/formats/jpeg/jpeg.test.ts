@@ -175,6 +175,11 @@ describe('a progressive picture with EXIF and GPS', () => {
         );
         expect(find(parsed.fields, 'GPS IFD')).toBeDefined();
     });
+
+    it('shows where it was taken on a map, after the picture', () => {
+        expect(parsed.preview?.kind === 'stack' && parsed.preview.items.map((i) => i.title)).toEqual(['Picture', 'Where it was taken']);
+        expect(parsed.preview?.kind === 'stack' && parsed.preview.items[1].preview).toMatchObject({ kind: 'map', latitude: expect.closeTo(54.989667, 6), longitude: expect.closeTo(-1.914167, 6) });
+    });
 });
 
 describe.skipIf(!existsSync(samples))('sample pictures', () => {
