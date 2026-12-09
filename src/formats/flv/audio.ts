@@ -1,5 +1,5 @@
 import type { AudioClip } from '../../core/types';
-import { mpegFrame } from '../mp3';
+import { mpegFrame } from '../mp3/frame';
 import { decodeSwfAdpcm } from '../swf/assets';
 import { decodeNellymoser } from '../swf/nellymoser';
 import { wav } from '../westwood/adpcm';
