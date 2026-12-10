@@ -9,6 +9,7 @@ import { Footer } from './components/Footer';
 import { Inspector } from './components/Inspector';
 import { LaunchHandler } from './components/LaunchHandler';
 import { OpenPanel } from './components/OpenPanel';
+import { SupportNotice } from './components/SupportNotice';
 import { TopBar } from './components/TopBar';
 import { folderOf, nameOf, type FolderFile, type OpenFolder } from './lib/folder';
 import type { OpenFile } from './lib/inspect';
@@ -232,6 +233,7 @@ export function App() {
                         <OpenPanel onOpen={(file) => setTrail([file])} onOpenFolder={openFolder} />
                     )}
                     <Footer />
+                    <SupportNotice opened={trail[0]} />
                 </div>
             </PaletteProvider>
         </LibraryProvider>

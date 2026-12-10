@@ -270,7 +270,14 @@ html {
     }
 }
 
-/* The footer's link to the credits: the same small capitals, lit on hover and focus. */
+/* The footer's links, to the credits and to support it, side by side. */
+.frame-footer .footer-links {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+}
+
+/* The footer's links: the same small capitals, lit on hover and focus. */
 .frame-footer .footer-link {
     font: inherit;
     letter-spacing: inherit;
@@ -281,6 +288,36 @@ html {
 
 .frame-footer .footer-link:hover,
 .frame-footer .footer-link:focus-visible {
+    color: var(--bp-accent);
+}
+
+/* Now and then, asking for support: a small card in the corner, in the frame's style, over nothing that matters. */
+.support-notice {
+    position: fixed;
+    right: 1.5rem;
+    bottom: 1.5rem;
+    z-index: 1040;
+    width: min(22rem, calc(100vw - 2rem));
+    padding: 1rem 1.25rem;
+    background: var(--bs-body-bg);
+    border: 1px solid var(--bp-rule-strong, var(--bp-rule));
+    box-shadow: 0 0.5rem 2rem rgb(0 0 0 / 0.4);
+    font-size: 0.9rem;
+}
+
+.support-notice-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.5rem;
+    font-family: var(--bs-font-monospace);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    color: var(--bs-emphasis-color);
+}
+
+.support-notice-head .bi {
     color: var(--bp-accent);
 }
 
