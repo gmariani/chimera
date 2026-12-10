@@ -9,13 +9,20 @@ import { inspect } from '../src/formats/inspect';
  */
 export async function exercise(data: Uint8Array, name: string, depth = 0): Promise<string> {
     const r = await inspect(data, { name, names: [] });
-    const preview = (p: Preview | undefined) => {
+    const preview = async (p: Preview | undefined) => {
         if (!p) return;
-        if (p.kind === 'video' && p.frameCount > 0) for (const i of new Set([0, 1, p.frameCount - 1].filter((i) => i >= 0 && i < p.frameCount))) p.frame(i);
+        if (p.kind === 'video' && p.frameCount > 0)
+            for (const i of new Set([0, 1, p.frameCount - 1].filter((i) => i >= 0 && i < p.frameCount)))
+                try {
+                    await p.frame(i);
+                } catch (e) {
+                    // Frames the browser decodes (H.264, by WebCodecs) can't be in Node: that isn't a finding.
+                    if (!(e instanceof Error && /has no WebCodecs/.test(e.message))) throw e;
+                }
         if ((p.kind === 'picture' || p.kind === 'images') && p.toggle) p.toggle.off();
-        if (p.kind === 'stack') for (const item of p.items) preview(item.preview);
+        if (p.kind === 'stack') for (const item of p.items) await preview(item.preview);
     };
-    preview(r.parsed.preview);
+    await preview(r.parsed.preview);
     if (depth < 1) for (const e of (r.parsed.entries ?? []).slice(0, 3)) await exercise(e.data, e.name ?? e.label, depth + 1);
     return r.format.id;
 }

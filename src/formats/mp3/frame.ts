@@ -59,12 +59,19 @@ export function mpegFrame(data: Uint8Array, at: number): MpegFrame | null {
 /** How long layer III's side information is: 32 or 17 bytes in MPEG-1 (stereo, mono), 17 or 9 in MPEG-2 and 2.5. */
 export const sideInfoLength = (f: MpegFrame) => (f.version === 1 ? (f.channels === 1 ? 17 : 32) : f.channels === 1 ? 9 : 17);
 
-/** Reads bits, high first, from `start` (a byte), and makes fields of them that cover the bytes they touch. */
+/** Thrown by BitFields given an end, for a read that would go past it. */
+export class PastEnd extends Error {}
+
+/**
+ * Reads bits, high first, from `start` (a byte), and makes fields of them that cover the bytes they touch. Given `end`
+ * (a byte), a read past it throws PastEnd.
+ */
 export class BitFields {
     private bit: number;
     constructor(
         private readonly data: Uint8Array,
-        start: number
+        start: number,
+        private readonly end = Infinity
     ) {
         this.bit = start * 8;
     }
@@ -73,7 +80,18 @@ export class BitFields {
         return this.bit;
     }
 
+    /** Bits left before `end`. */
+    get left(): number {
+        return this.end * 8 - this.bit;
+    }
+
+    skip(n: number) {
+        if (this.bit + n > this.end * 8) throw new PastEnd();
+        this.bit += n;
+    }
+
     read(n: number): number {
+        if (this.bit + n > this.end * 8) throw new PastEnd();
         let v = 0;
         for (let i = 0; i < n; i++, this.bit++) v = v * 2 + ((this.data[this.bit >> 3] >> (7 - (this.bit & 7))) & 1);
         return v;
