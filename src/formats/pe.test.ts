@@ -1,7 +1,7 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Parsed, TableRow } from '../core/types';
+import type { Field, Parsed, TableRow } from '../core/types';
 import { gameDir, gameFile } from '../testing/game-data';
 import { windowsProgram } from '../testing/samples';
 import { detect } from './index';
@@ -26,6 +26,16 @@ const changed = (change: (v: DataView, data: Uint8Array) => void, data = windows
     return data;
 };
 const warningsOf = (change: (v: DataView, data: Uint8Array) => void) => parse(changed(change)).warnings;
+/** The field at the end of a path of names, each a child of the one before. */
+const fieldAt = (fields: Field[], ...path: string[]): Field => {
+    let f: Field | undefined;
+    for (const name of path) {
+        f = (f ? f.children! : fields).find((x) => x.name === name);
+        if (!f) throw new Error(`no field ${name} in ${path.join(' › ')}`);
+    }
+    return f!;
+};
+const terms = (f: Field) => f.children!.map((c) => c.term);
 const tableOf = (r: Parsed): TableRow[] => {
     const p = r.preview!;
     const t = p.kind === 'stack' ? p.items.find((i) => i.preview.kind === 'table')!.preview : p;
@@ -363,5 +373,124 @@ describe.skipIf(!win32s)('the Win32s that Planet Westwood installs', () => {
             const r = await inspect(archive.parsed.entries!.find((e) => e.name === name)!.data, { name, names: [] });
             expect([name, r.format.id, r.parsed.summary.find(([k]) => k === 'Resources')?.[1], r.checks]).toEqual([name, format, expect.stringContaining('1 TYPELIB'), []]);
         }
+    });
+});
+
+describe('Windows programs’ parts, as Microsoft names them', () => {
+    const r = parse(windowsProgram());
+
+    it('names each field of the headers as winnt.h does', () => {
+        expect(terms(fieldAt(r.fields, 'MZ header'))).toEqual([
+            'e_magic',
+            'e_cblp',
+            'e_cp',
+            'e_crlc',
+            'e_cparhdr',
+            'e_minalloc',
+            'e_maxalloc',
+            'e_ss',
+            'e_sp',
+            'e_csum',
+            'e_ip',
+            'e_cs',
+            'e_lfarlc',
+            'e_ovno',
+            'e_res',
+            'e_oemid',
+            'e_oeminfo',
+            'e_res2',
+            'e_lfanew',
+        ]);
+        expect(fieldAt(r.fields, 'MZ header', 'PE header at').value).toBe(String(PE));
+        expect(terms(fieldAt(r.fields, 'PE header'))).toEqual([
+            'Signature',
+            'Machine',
+            'NumberOfSections',
+            'TimeDateStamp',
+            'PointerToSymbolTable',
+            'NumberOfSymbols',
+            'SizeOfOptionalHeader',
+            'Characteristics',
+        ]);
+        // A version is its two parts; a data directory, its address and size.
+        expect(terms(fieldAt(r.fields, 'Optional header', 'Linker version'))).toEqual(['MajorLinkerVersion', 'MinorLinkerVersion']);
+        const imports = fieldAt(r.fields, 'Optional header', 'Directories', 'Import table');
+        expect([imports.term, ...terms(imports)]).toEqual(['IMAGE_DIRECTORY_ENTRY_IMPORT', 'VirtualAddress', 'Size']);
+        expect(terms(fieldAt(r.fields, 'Section table', '.text'))).toEqual([
+            'Name',
+            'VirtualSize',
+            'VirtualAddress',
+            'SizeOfRawData',
+            'PointerToRawData',
+            'PointerToRelocations',
+            'PointerToLinenumbers',
+            'NumberOfRelocations',
+            'NumberOfLinenumbers',
+            'Characteristics',
+        ]);
+    });
+
+    it('gives each flag a field of its own, set or not', () => {
+        const flags = fieldAt(r.fields, 'PE header', 'Flags');
+        expect(flags.children!.find((f) => f.term === 'IMAGE_FILE_EXECUTABLE_IMAGE')!.value).toBe('Yes');
+        expect(flags.children!.find((f) => f.term === 'IMAGE_FILE_DLL')!.value).toBe('No');
+        // A section's are only those set: .text's code, run and read.
+        expect(terms(fieldAt(r.fields, 'Section table', '.text', 'Flags'))).toEqual(['IMAGE_SCN_CNT_CODE', 'IMAGE_SCN_MEM_EXECUTE', 'IMAGE_SCN_MEM_READ']);
+    });
+
+    it('breaks an import into its descriptor, its lookup entries, and the hint and name', () => {
+        const rdata = ['Section .rdata'];
+        expect(terms(fieldAt(r.fields, ...rdata, 'Imports', 'KERNEL32.dll'))).toEqual(['OriginalFirstThunk', 'TimeDateStamp', 'ForwarderChain', 'Name', 'FirstThunk']);
+        const lookup = fieldAt(r.fields, ...rdata, 'Functions from KERNEL32.dll');
+        expect(lookup.children!.map((f) => [f.name, f.term])).toEqual([
+            ['ExitProcess', 'IMAGE_THUNK_DATA32'],
+            ['End', 'IMAGE_THUNK_DATA32'],
+        ]);
+        const name = fieldAt(r.fields, ...rdata, 'Imported names', 'ExitProcess');
+        expect(name.children!.map((f) => [f.term, f.value])).toEqual([
+            ['Hint', '0'],
+            ['Name', 'ExitProcess'],
+        ]);
+    });
+
+    it('reads the CodeView record: the PDB’s GUID, its first three parts little-endian, its age and its path', () => {
+        const cv = fieldAt(r.fields, 'Section .rdata', 'Debug info (CodeView)');
+        expect(cv.children!.map((f) => [f.term, f.value])).toEqual([
+            ['CvSignature', '"RSDS"'],
+            ['Signature', '{33221100-5544-7766-8899-AABBCCDDEEFF}'],
+            ['Age', '1'],
+            ['PdbFileName', 'sample.pdb'],
+        ]);
+    });
+
+    it('says when the checksum isn’t the file’s', () => {
+        const wrong = parse(changed((v) => v.setUint32(OPT + 64, 0x1234, true)));
+        expect(fieldAt(wrong.fields, 'Optional header', 'Checksum').value).toMatch(/^0x00001234 \(the file’s is 0x[0-9A-F]{8}\)$/);
+        expect(fieldAt(r.fields, 'Optional header', 'Checksum').value).toBe('Not set');
+    });
+});
+
+// A library Microsoft built and signed, whose checksum its tools wrote: the ground truth for working it out.
+const xinput = gameDir('redAlert3') && join(gameDir('redAlert3')!, 'Data/xinput1_3.dll');
+describe.skipIf(!xinput || !existsSync(xinput))('XInput, as Red Alert 3 ships it', () => {
+    const r = parse(new Uint8Array(readFileSync(xinput!)), 'xinput1_3.dll');
+    it('has the checksum Microsoft’s tools wrote', () => {
+        expect(fieldAt(r.fields, 'Optional header', 'Checksum').value).toMatch(/\(matches\)$/);
+    });
+    it('relocates only 32-bit addresses, with padding to end a block', () => {
+        const blocks = r.fields.flatMap((f) => f.children ?? []).find((f) => f.name === 'Base relocations')!.children!;
+        const kinds = new Set(blocks.flatMap((block) => block.children!.slice(2).map((e) => e.term)));
+        expect([...kinds].sort()).toEqual(['IMAGE_REL_BASED_ABSOLUTE', 'IMAGE_REL_BASED_HIGHLOW']);
+    });
+});
+
+// A .NET library, as the Remastered Collection's launcher has them.
+const json = gameDir('cncRemastered') && join(gameDir('cncRemastered')!, '../../bin/Newtonsoft.Json.dll');
+describe.skipIf(!json || !existsSync(json))('a .NET library', () => {
+    it('shows its metadata’s root and streams, as ECMA-335 has them', () => {
+        const r = parse(new Uint8Array(readFileSync(json!)), 'Newtonsoft.Json.dll');
+        const meta = r.fields.flatMap((f) => f.children ?? []).find((f) => f.name === '.NET metadata')!;
+        expect(meta.value).toBe('for runtime v4.0.30319');
+        expect(meta.children!.filter((f) => f.name.startsWith('Stream ')).map((f) => f.name)).toEqual(['Stream #~', 'Stream #Strings', 'Stream #US', 'Stream #GUID', 'Stream #Blob']);
     });
 });

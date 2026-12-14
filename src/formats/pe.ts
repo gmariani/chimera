@@ -6,6 +6,39 @@ import { peOffset } from './pe-sniff';
 import { viewResources } from './win-resource-view';
 import { languageName, namesForResources, resourceCounts, RESOURCE_TYPES } from './win-resources';
 import { readSignature, signedBy } from './pkcs7';
+import {
+    certificateHeader,
+    clrHeader,
+    codeView,
+    coffSymbol,
+    date,
+    debugEntry,
+    debugKind,
+    delayDescriptor,
+    DIRECTORIES,
+    dosHeader,
+    exportDirectory,
+    fileHeader,
+    flagWords,
+    hex64,
+    importDescriptor,
+    loadConfig,
+    machineName,
+    metadata,
+    optionalHeader,
+    plural,
+    relocationKind,
+    resourceDataEntry,
+    resourceDirectoryEntry,
+    resourceDirectoryHeader,
+    resourceName,
+    rvaText,
+    SECTION_FLAGS,
+    sectionHeader,
+    subsystemName,
+    tlsDirectory,
+    u64,
+} from './pe-fields';
 
 /**
  * Windows programs and libraries from Windows 95 and NT on, "Portable Executable" (PE): .exe, .dll, .sys, .ocx, .cpl,
@@ -25,135 +58,14 @@ import { readSignature, signedBy } from './pkcs7';
  * What follows the sections, when nothing points to it, isn't the program's (an installer's payload, or something
  * hidden), and is left to the checks every file gets.
  *
- * See Microsoft's "PE Format" (https://learn.microsoft.com/windows/win32/debug/pe-format), which this follows, and
- * win-resources.ts for the resources. Microsoft's linker also leaves an undocumented record of the tools that made the
+ * See Microsoft's "PE Format" (https://learn.microsoft.com/windows/win32/debug/pe-format), which this follows,
+ * pe-fields.ts for its structures, each field named as winnt.h names it, and win-resources.ts for the resources. Microsoft's linker also leaves an undocumented record of the tools that made the
  * program in the DOS stub, the "Rich" header: its layout is from Daniel Pistelli's "Microsoft's Rich Signature
  * (undocumented)" (2008, https://ntcore.com/files/richsign.htm). How its checksum is made was worked out here from
  * real programs, and every one checked agrees: the offset of its start, plus each byte before it (except the four
  * at 0x3C, which say where the PE header is) rotated left by its offset, plus each record's tool rotated left by its count.
  */
 
-const MACHINES: Record<number, string> = {
-    0x0: 'any processor',
-    0x14c: 'Intel 386 (x86)',
-    0x166: 'MIPS (little-endian)',
-    0x184: 'Alpha',
-    0x1c0: 'ARM',
-    0x1c2: 'ARM Thumb',
-    0x1c4: 'ARM Thumb-2',
-    0x1f0: 'PowerPC',
-    0x200: 'Intel Itanium',
-    0x5064: 'RISC-V 64-bit',
-    0x8664: 'x64',
-    0xaa64: 'ARM64',
-    0xebc: 'EFI byte code',
-};
-const SUBSYSTEMS: Record<number, string> = {
-    0: 'unknown',
-    1: 'none (a driver, or a native Windows program)',
-    2: 'Windows, with a window (GUI)',
-    3: 'Windows, in a console',
-    5: 'OS/2, in a console',
-    7: 'POSIX, in a console',
-    8: 'Windows 9x driver',
-    9: 'Windows CE',
-    10: 'EFI program',
-    11: 'EFI boot service driver',
-    12: 'EFI runtime driver',
-    13: 'EFI ROM',
-    14: 'Xbox',
-    16: 'Windows boot program',
-};
-const FILE_FLAGS: [number, string][] = [
-    [0x0001, 'no relocations'],
-    [0x0002, 'can run'],
-    [0x0004, 'no line numbers'],
-    [0x0008, 'no local symbols'],
-    [0x0010, 'trim working set'],
-    [0x0020, 'large addresses'],
-    [0x0080, 'bytes reversed (low)'],
-    [0x0100, '32-bit'],
-    [0x0200, 'no debug info'],
-    [0x0400, 'copy to swap from removable media'],
-    [0x0800, 'copy to swap from the network'],
-    [0x1000, 'system file'],
-    [0x2000, 'library (DLL)'],
-    [0x4000, 'one processor only'],
-    [0x8000, 'bytes reversed (high)'],
-];
-const DLL_FLAGS: [number, string][] = [
-    [0x0020, '64-bit address randomization'],
-    [0x0040, 'can be moved (ASLR)'],
-    [0x0080, 'signature checked'],
-    [0x0100, 'no running data (DEP)'],
-    [0x0200, 'no isolation'],
-    [0x0400, 'no structured exceptions'],
-    [0x0800, 'don’t bind'],
-    [0x1000, 'app container'],
-    [0x2000, 'WDM driver'],
-    [0x4000, 'control flow guard'],
-    [0x8000, 'terminal server aware'],
-];
-const SECTION_FLAGS: [number, string][] = [
-    [0x20, 'code'],
-    [0x40, 'data'],
-    [0x80, 'uninitialized data'],
-    [0x02000000, 'discardable'],
-    [0x04000000, 'not cached'],
-    [0x08000000, 'not paged'],
-    [0x10000000, 'shared'],
-    [0x20000000, 'runs'],
-    [0x40000000, 'read'],
-    [0x80000000, 'written'],
-];
-const DIRECTORIES = [
-    'export table',
-    'import table',
-    'resource table',
-    'exception table',
-    'signatures',
-    'base relocations',
-    'debug directory',
-    'architecture entry',
-    'global pointer',
-    'TLS directory',
-    'load configuration',
-    'bound imports',
-    'import address table',
-    'delay-load imports',
-    '.NET runtime header',
-    'reserved entry',
-];
-const DEBUG_TYPES: Record<number, string> = {
-    1: 'COFF',
-    2: 'CodeView',
-    3: 'frame pointer omission',
-    4: 'DBG file',
-    5: 'exception data',
-    6: 'fixups',
-    7: 'map to source',
-    8: 'map from source',
-    9: 'Borland',
-    11: 'CLSID',
-    12: 'Visual C++ features',
-    13: 'profile-guided optimization',
-    14: 'more DLL flags',
-    16: 'reproducible build',
-    17: 'embedded portable PDB',
-    19: 'PDB checksum',
-    20: 'more DLL flags',
-};
-
-/** Each named flag set in `value`, in words. */
-const flagWords = (value: number, names: [number, string][]) =>
-    names
-        .filter(([bit]) => (value & bit) >>> 0 === bit)
-        .map(([, n]) => n)
-        .join(', ') || 'none';
-/** "1 entry", "2 entries", "2 addresses". */
-const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${n === 1 ? word : /[^aeiou]y$/.test(word) ? `${word.slice(0, -1)}ies` : /s$/.test(word) ? `${word}es` : `${word}s`}`;
-const date = (t: number) => (t ? `${new Date(t * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC` : 'Not set');
-const rvaText = (rva: number) => `RVA 0x${hex(rva)}`;
 /** Bytes with this many bits of entropy a byte, or more, look compressed or encrypted (inspect.ts says the same of a whole file). */
 const RANDOM = 7.5;
 
@@ -192,8 +104,15 @@ const parser: FormatParser = {
             if (r) r.more++;
             else repeated.set(kind, { text, more: 0 });
         };
-        const u64 = (at: number) => b.u32(at) + b.u32(at + 4) * 2 ** 32;
-        const hex64 = (v: number) => (v > 0xffffffff ? hex(Math.floor(v / 2 ** 32)) + hex(v % 2 ** 32) : hex(v));
+        const u64at = (at: number) => u64(b, at);
+        // How many more fields the tables' entries (functions, relocations, symbols) may be broken into: past it, a table is
+        // one field. A big library has hundreds of thousands.
+        let budget = 40_000;
+        const spend = (n: number) => {
+            if (n > budget) return false;
+            budget -= n;
+            return true;
+        };
 
         // The file header, then the optional header, which must be big enough for its own fields.
         const machine = b.u16(pe + 4);
@@ -218,21 +137,20 @@ const parser: FormatParser = {
         if (opt + fixed > data.length) throw new Error('The file ends inside its optional header.');
 
         const entry = b.u32(opt + 16);
-        const imageBase = wide ? u64(opt + 24) : b.u32(opt + 28);
+        const imageBase = wide ? u64at(opt + 24) : b.u32(opt + 28);
         const sa = b.u32(opt + 32);
         const fa = b.u32(opt + 36);
         const sizeOfImage = b.u32(opt + 56);
         const sizeOfHeaders = b.u32(opt + 60);
         const checksum = b.u32(opt + 64);
         const subsystem = b.u16(opt + 68);
-        const dllFlags = b.u16(opt + 70);
         const dirCountAt = opt + (wide ? 108 : 92);
         const dirsAt = opt + fixed;
         const dirsClaimed = b.u32(dirCountAt);
         const dirRoom = Math.floor((opt + optSize - dirsAt) / 8);
         if (dirsClaimed > dirRoom) warnings.push(`The optional header says it has ${plural(dirsClaimed, 'data directory')}, but its size leaves room for ${dirRoom}.`);
         const dirCount = Math.min(dirsClaimed, dirRoom, 16, Math.max(0, Math.floor((data.length - dirsAt) / 8)));
-        const dirs = Array.from({ length: dirCount }, (_, i) => ({ i, name: DIRECTORIES[i], at: dirsAt + i * 8, rva: b.u32(dirsAt + i * 8), size: b.u32(dirsAt + i * 8 + 4) }));
+        const dirs = Array.from({ length: dirCount }, (_, i) => ({ i, name: DIRECTORIES[i][0], at: dirsAt + i * 8, rva: b.u32(dirsAt + i * 8), size: b.u32(dirsAt + i * 8 + 4) }));
         const dir = (i: number) => (dirs[i] && dirs[i].rva && dirs[i].size ? dirs[i] : null);
 
         const pow2 = (n: number) => n > 0 && (n & (n - 1)) === 0;
@@ -313,9 +231,12 @@ const parser: FormatParser = {
 
         // What the tables take in the file: each is placed in the section it's in, below.
         const parts: Field[] = [];
-        const part = (name: string, at: number, length: number, value?: string | number, note?: string, children?: Field[]) => {
-            if (length > 0 && at < data.length) parts.push({ ...field(name, at, Math.min(length, data.length - at), value, note), ...(children ? { children } : {}) });
+        /** A table, or a part of one, already a field. */
+        const place = (f: Field) => {
+            if (f.length > 0 && f.offset < data.length) parts.push({ ...f, length: Math.min(f.length, data.length - f.offset) });
         };
+        const part = (name: string, at: number, length: number, value?: string | number, note?: string, children?: Field[], term?: string) =>
+            place({ ...field(name, at, length, value, note, term), ...(children ? { children } : {}) });
         /** Short runs one after another (names), made one field each run. */
         const runs = (name: string, items: Field[]) => {
             items.sort((x, y) => x.offset - y.offset);
@@ -324,7 +245,8 @@ const parser: FormatParser = {
                 if (!run.length) return;
                 const from = run[0].offset;
                 const to = run.at(-1)!.offset + run.at(-1)!.length;
-                part(name, from, to - from, plural(run.length, 'name'), undefined, run);
+                const parts = run.reduce((n, f) => n + (f.children?.length ?? 0), 0);
+                part(name, from, to - from, plural(run.length, 'name'), undefined, spend(parts) ? run : run.map((f) => ({ ...f, children: undefined })));
                 run = [];
             };
             for (const it of items) {
@@ -358,12 +280,15 @@ const parser: FormatParser = {
         const width = wide ? 8 : 4;
         let thunksLeft = Math.max(64, Math.floor(data.length / 2));
         const names: Field[] = [];
+        const thunkTerm = wide ? 'IMAGE_THUNK_DATA64' : 'IMAGE_THUNK_DATA32';
+        const raw = (p: number) => `0x${wide ? hex(b.u32(p + 4)) : ''}${hex(b.u32(p))}`;
         const readThunks = (rva: number, what: string, toRva = (v: number) => v) => {
             const out: Imported[] = [];
+            const fields: Field[] = [];
             const f = fileOf(rva);
             if (!f) {
                 missing(`list of functions ${what}`, rva, 'thunks');
-                return { out, at: 0, length: 0 };
+                return { out, at: 0, length: 0, fields };
             }
             let p = f.at;
             const stop = f.at + f.room - width + 1;
@@ -374,21 +299,44 @@ const parser: FormatParser = {
                 if (--thunksLeft < 0) throw new Error('The imports name more functions than the file has room for: their lists point into one another, over and over.');
                 if ((wide ? hi : lo) & 0x80000000) {
                     out.push({ name: `#${lo & 0xffff}`, ordinal: lo & 0xffff });
+                    fields.push(
+                        field(
+                            `#${lo & 0xffff}`,
+                            p,
+                            width,
+                            `By number: ordinal ${lo & 0xffff}`,
+                            'The top bit set: the function is asked for by its number in the library (its ordinal, the low 16 bits), not by name.',
+                            thunkTerm,
+                            raw(p)
+                        )
+                    );
                     continue;
                 }
                 const hn = fileOf(toRva(lo & 0x7fffffff));
                 if (!hn || hn.room < 3) {
                     out.push({ name: `(at ${rvaText(lo & 0x7fffffff)}, not in the file)` });
+                    fields.push(field('(not in the file)', p, width, `By name, at ${rvaText(lo & 0x7fffffff)}`, 'Where its hint and name are said to be isn’t in the file.', thunkTerm, raw(p)));
                     continue;
                 }
                 const s = stringAt(toRva(lo & 0x7fffffff) + 2, 512)!;
-                out.push({ name: s.text, hint: b.u16(hn.at) });
-                names.push(field(s.text || '(no name)', hn.at, 2 + s.length, `hint ${b.u16(hn.at)}`));
+                const hint = b.u16(hn.at);
+                out.push({ name: s.text, hint });
+                fields.push(field(s.text || '(no name)', p, width, `By name, at ${rvaText(lo & 0x7fffffff)}`, 'The top bit clear: where the function’s hint and name are.', thunkTerm, raw(p)));
+                names.push({
+                    ...field(s.text || '(no name)', hn.at, 2 + s.length, `hint ${hint}`, 'An imported function’s name, and a hint where to look for it.', 'IMAGE_IMPORT_BY_NAME'),
+                    children: [
+                        field('Hint', hn.at, 2, hint, 'Where the name is likely to be in the library’s list of exported names, to look there first.', 'Hint'),
+                        field('Name', hn.at + 2, s.length, s.text, 'The function’s name, ending with a zero byte.', 'Name'),
+                    ],
+                });
             }
             const ended = p < f.at + f.room && b.u32(p) === 0 && (!wide || b.u32(p + 4) === 0);
             if (!ended) repeat('unended', `The list of functions ${what} runs to the end of its section without the 0 that ends it.`);
-            return { out, at: f.at, length: p - f.at + (ended ? width : 0) };
+            else fields.push(field('End', p, width, 'Zero: the end of the list', undefined, thunkTerm, '0'));
+            return { out, at: f.at, length: p - f.at + (ended ? width : 0), fields };
         };
+        /** A list's entries, as its children while the budget lasts. */
+        const brokenDown = (fields: Field[]) => (spend(fields.length) ? fields : undefined);
 
         // Imports: 20 bytes a library (where its lists are, and its name), until 20 zeros.
         const rows: TableRow[] = [];
@@ -401,7 +349,7 @@ const parser: FormatParser = {
             let ended = false;
             for (let i = 0; i < Math.floor(f.room / 20); i++, p += 20) {
                 if (data.subarray(p, p + 20).every((v) => v === 0)) {
-                    children.push(field('End', p, 20, 'Zeros: the end of the list'));
+                    children.push(field('End', p, 20, 'Zeros: the end of the list', undefined, 'IMAGE_IMPORT_DESCRIPTOR'));
                     ended = true;
                     break;
                 }
@@ -414,25 +362,60 @@ const parser: FormatParser = {
                 const dll = name?.text || `library ${i + 1}`;
                 // Borland's linker leaves the lookup table out (0): the address table names the functions until Windows fills it in.
                 const listed = readThunks(lookup || iat, `imported from ${dll}`);
-                if (listed.length) part(`Functions from ${dll}`, listed.at, listed.length, plural(listed.out.length, 'function'), lookup ? 'What it imports, as the linker wrote it.' : undefined);
+                if (listed.length)
+                    part(
+                        `Functions from ${dll}`,
+                        listed.at,
+                        listed.length,
+                        plural(listed.out.length, 'function'),
+                        lookup
+                            ? 'The import lookup table: what it imports, as the linker wrote it.'
+                            : 'The import address table, with no lookup table: it names the functions until Windows writes their addresses over them.',
+                        brokenDown(listed.fields),
+                        lookup ? 'Import Lookup Table' : 'Import Address Table'
+                    );
                 if (lookup && iat && iat !== lookup) {
                     const a = fileOf(iat);
-                    if (a)
+                    if (a) {
+                        const n = Math.min(listed.out.length + 1, Math.floor(a.room / width));
+                        const entries = Array.from({ length: n }, (_, k) => {
+                            const at = a.at + k * width;
+                            const same = b.u32(at) === b.u32(listed.at + k * width) && (!wide || b.u32(at + 4) === b.u32(listed.at + k * width + 4));
+                            const fn = listed.out[k];
+                            return field(
+                                fn ? fn.name : 'End',
+                                at,
+                                width,
+                                !fn ? 'Zero: the end of the list' : same ? 'As in the lookup table, until Windows writes the address' : `Bound to 0x${raw(at).slice(2)}`,
+                                fn && !same ? 'An address worked out ahead of time, for the version of the library it was bound to.' : undefined,
+                                thunkTerm,
+                                raw(at)
+                            );
+                        });
                         part(
                             `Addresses from ${dll}`,
                             a.at,
-                            listed.out.length * width + width,
+                            n * width,
                             plural(listed.out.length, 'address'),
-                            'Filled in by Windows with where each function is, when it loads the program.'
+                            'The import address table: Windows writes where each function is over it, when it loads the program.',
+                            brokenDown(entries),
+                            'Import Address Table'
                         );
+                    }
                 }
                 libraries.push({ name: dll, functions: listed.out, delayed: false });
-                children.push(
-                    field(dll, p, 20, plural(listed.out.length, 'function'), b.u32(p + 4) ? `Bound: the addresses are filled in already, for the library of ${date(b.u32(p + 4))}.` : undefined)
-                );
+                children.push(importDescriptor(b, p, dll, listed.out.length));
             }
             if (!ended) warnings.push('The list of imported libraries runs to the end of its section without the 20 zeros that end it.');
-            part('Imports', f.at, p + (ended ? 20 : 0) - f.at, plural(libraries.length, 'library'), 'One entry for each library the program needs.', children);
+            part(
+                'Imports',
+                f.at,
+                p + (ended ? 20 : 0) - f.at,
+                plural(libraries.length, 'library'),
+                'The import directory table: an entry for each library the program needs.',
+                children,
+                'Import Directory Table'
+            );
         }
         // Delay-loaded imports: 32 bytes a library, loaded when first called. Since Visual C++ 7 their addresses are RVAs (bit 0
         // of the first field); before, addresses in memory, from the image base.
@@ -443,7 +426,7 @@ const parser: FormatParser = {
             const children: Field[] = [];
             for (let i = 0; i < Math.floor(f.room / 32); i++, p += 32) {
                 if (data.subarray(p, p + 32).every((v) => v === 0)) {
-                    children.push(field('End', p, 32, 'Zeros: the end of the list'));
+                    children.push(field('End', p, 32, 'Zeros: the end of the list', undefined, 'IMAGE_DELAYLOAD_DESCRIPTOR'));
                     p += 32;
                     break;
                 }
@@ -452,11 +435,28 @@ const parser: FormatParser = {
                 if (name) part('Library name', name.at, name.length, name.text);
                 const dll = name?.text || `library ${i + 1}`;
                 const listed = readThunks(toRva(b.u32(p + 16)), `loaded later from ${dll}`, toRva);
-                if (listed.length) part(`Functions from ${dll}`, listed.at, listed.length, plural(listed.out.length, 'function'));
+                if (listed.length)
+                    part(
+                        `Functions from ${dll}`,
+                        listed.at,
+                        listed.length,
+                        plural(listed.out.length, 'function'),
+                        'What it imports, as in an import lookup table.',
+                        brokenDown(listed.fields),
+                        'Delay Import Name Table'
+                    );
                 libraries.push({ name: dll, functions: listed.out, delayed: true });
-                children.push(field(dll, p, 32, plural(listed.out.length, 'function'), 'Loaded the first time one of them is called.'));
+                children.push(delayDescriptor(b, p, dll, listed.out.length));
             }
-            part('Delay-loaded imports', f.at, p - f.at, plural(libraries.filter((l) => l.delayed).length, 'library'), undefined, children);
+            part(
+                'Delay-loaded imports',
+                f.at,
+                p - f.at,
+                plural(libraries.filter((l) => l.delayed).length, 'library'),
+                'An entry for each library loaded only when one of its functions is first called.',
+                children,
+                'Delay-Load Directory Table'
+            );
         }
         runs('Imported names', names);
         for (const lib of libraries)
@@ -484,40 +484,51 @@ const parser: FormatParser = {
                 const fnAt = fileOf(b.u32(e + 28));
                 const namesAt = fileOf(b.u32(e + 32));
                 const ordsAt = fileOf(b.u32(e + 36));
-                part('Export directory', e, 40, exportName || 'no name', undefined, [
-                    field('Flags', e, 4, b.u32(e)),
-                    field('Made', e + 4, 4, date(b.u32(e + 4))),
-                    field('Version', e + 8, 4, `${b.u16(e + 8)}.${b.u16(e + 10)}`),
-                    field('Name at', e + 12, 4, rvaText(b.u32(e + 12))),
-                    field('First ordinal', e + 16, 4, base),
-                    field('Functions', e + 20, 4, fnCount),
-                    field('Names', e + 24, 4, nameCount),
-                    field('Addresses at', e + 28, 4, rvaText(b.u32(e + 28))),
-                    field('Names at', e + 32, 4, rvaText(b.u32(e + 32))),
-                    field('Name ordinals at', e + 36, 4, rvaText(b.u32(e + 36))),
-                ]);
+                place(exportDirectory(b, e, exportName));
                 if (fnCount && !fnAt) missing('list of exported functions', b.u32(e + 28));
                 if (nameCount && (!namesAt || !ordsAt)) missing(namesAt ? 'list of exported names’ ordinals' : 'list of exported names', b.u32(namesAt ? e + 36 : e + 32));
                 if (fnAt) {
                     fnCount = fitting(fnCount, 4, fnAt.room, 'Exported functions');
-                    part('Export addresses', fnAt.at, fnCount * 4, plural(fnCount, 'function'));
                     const named = new Map<number, string[]>();
                     if (namesAt && ordsAt) {
                         nameCount = fitting(fitting(nameCount, 4, namesAt.room, 'Exported names'), 2, ordsAt.room, 'Exported names’ ordinals');
-                        part('Export names', namesAt.at, nameCount * 4, plural(nameCount, 'name'));
-                        part('Export name ordinals', ordsAt.at, nameCount * 2, plural(nameCount, 'name'), 'For each name, which of the addresses it is.');
                         const strings: Field[] = [];
+                        const pointers: Field[] = [];
+                        const ordinals: Field[] = [];
                         let wrong = 0;
                         for (let i = 0; i < nameCount; i++) {
                             const k = b.u16(ordsAt.at + i * 2);
                             const s = stringAt(b.u32(namesAt.at + i * 4), 512);
+                            const label = s?.text || `Name ${i + 1}`;
+                            pointers.push(field(label, namesAt.at + i * 4, 4, rvaText(b.u32(namesAt.at + i * 4)), undefined, 'Export Name Pointer', `0x${hex(b.u32(namesAt.at + i * 4))}`));
+                            ordinals.push(
+                                field(label, ordsAt.at + i * 2, 2, k < fnCount ? `Address ${k}, ordinal ${base + k}` : `${k}, past the end of the addresses`, undefined, 'Export Ordinal', k)
+                            );
                             if (!s || k >= fnCount) {
                                 wrong++;
                                 continue;
                             }
-                            strings.push(field(s.text, s.at, s.length));
+                            strings.push(field(s.text, s.at, s.length, undefined, 'An exported function’s name, ending with a zero byte.', 'Export Name'));
                             named.set(k, [...(named.get(k) ?? []), s.text]);
                         }
+                        part(
+                            'Export names',
+                            namesAt.at,
+                            nameCount * 4,
+                            plural(nameCount, 'name'),
+                            'The export name pointer table: where each name is, sorted by name so a function can be looked up by halves.',
+                            brokenDown(pointers),
+                            'Export Name Pointer Table'
+                        );
+                        part(
+                            'Export name ordinals',
+                            ordsAt.at,
+                            nameCount * 2,
+                            plural(nameCount, 'name'),
+                            'The export ordinal table: for each name, which of the addresses it is, counting from 0 (its ordinal less the first ordinal).',
+                            brokenDown(ordinals),
+                            'Export Ordinal Table'
+                        );
                         if (wrong)
                             warnings.push(
                                 `${plural(wrong, 'exported name')} ${wrong === 1 ? 'isn’t' : 'aren’t'} in the file, or ${wrong === 1 ? 'names' : 'name'} a function past the end of the list.`
@@ -525,18 +536,46 @@ const parser: FormatParser = {
                         runs('Exported names', strings);
                     }
                     const forwards: Field[] = [];
+                    const addresses: Field[] = [];
                     for (let k = 0; k < fnCount; k++) {
                         const rva = b.u32(fnAt.at + k * 4);
-                        if (!rva) continue;
+                        const label = `#${base + k}${named.has(k) ? ` ${named.get(k)!.join(', ')}` : ''}`;
+                        if (!rva) {
+                            addresses.push(field(label, fnAt.at + k * 4, 4, 'Unused', 'A gap in the ordinals: no function has this one.', 'Export Address Table', 0));
+                            continue;
+                        }
                         exportCount++;
                         const forwarded = rva >= exportsDir.rva && rva < exportsDir.rva + exportsDir.size ? stringAt(rva, 512) : null;
-                        if (forwarded) forwards.push(field(forwarded.text, forwarded.at, forwarded.length, 'Forwarded'));
+                        addresses.push(
+                            field(
+                                label,
+                                fnAt.at + k * 4,
+                                4,
+                                forwarded ? `Forwarded to ${forwarded.text}` : rvaText(rva),
+                                forwarded
+                                    ? 'An address inside the export table: not code, but the name of the function in another library to use instead (a forwarder RVA).'
+                                    : 'Where the function is (an export RVA).',
+                                forwarded ? 'Forwarder RVA' : 'Export RVA',
+                                `0x${hex(rva)}`
+                            )
+                        );
+                        if (forwarded)
+                            forwards.push(field(forwarded.text, forwarded.at, forwarded.length, 'Forwarded', 'The library and function to use instead, as LIBRARY.Function or LIBRARY.#ordinal.'));
                         for (const n of named.get(k) ?? [''])
                             rows.push({
                                 group: 'Exports',
                                 cells: { name: n || `#${base + k}`, ordinal: String(base + k), hint: '', where: forwarded ? `forwarded to ${forwarded.text}` : rvaText(rva) },
                             });
                     }
+                    part(
+                        'Export addresses',
+                        fnAt.at,
+                        fnCount * 4,
+                        plural(fnCount, 'function'),
+                        'The export address table: where each function is, in the order of their ordinals.',
+                        brokenDown(addresses),
+                        'Export Address Table'
+                    );
                     runs('Forwarded to', forwards);
                 }
             }
@@ -569,7 +608,7 @@ const parser: FormatParser = {
                 const n = Math.min(b.u16(at), Math.floor((room - (v & 0x7fffffff) - 2) / 2));
                 let s = '';
                 for (let i = 0; i < n; i++) s += String.fromCharCode(b.u16(at + 2 + i * 2));
-                nameFields.push(field(s, at, 2 + n * 2));
+                nameFields.push(resourceName(at, n, s));
                 return s;
             };
             let deep = false;
@@ -595,10 +634,32 @@ const parser: FormatParser = {
                     return;
                 }
                 const what = ['Types', `${path[0]?.name}: names`, `${path[0]?.name} ${path[1]?.name}: languages`][level] ?? 'Deeper';
-                part('Resource directory', at, 16 + count * 8, what, undefined, [
-                    field('Header', at, 16, `${b.u16(at + 12)} named, ${b.u16(at + 14)} numbered`),
-                    ...(count ? [field('Entries', at + 16, count * 8, plural(count, 'entry'))] : []),
-                ]);
+                const entryFields: Field[] = [];
+                const detailed = spend(count * 3);
+                const levelNote = [
+                    'The first level: an entry for each type of resource (icons, dialogs, version information…).',
+                    'The second level: an entry for each resource of one type, by name or number.',
+                    'The third level: an entry for each language a resource is in.',
+                ][level];
+                part(
+                    'Resource directory',
+                    at,
+                    16 + count * 8,
+                    what,
+                    levelNote ?? 'A level past the three Windows reads.',
+                    [
+                        { ...field('Header', at, 16, `${b.u16(at + 12)} named, ${b.u16(at + 14)} numbered`), children: resourceDirectoryHeader(b, at) },
+                        ...(count
+                            ? [
+                                  {
+                                      ...field('Entries', at + 16, count * 8, plural(count, 'entry'), 'Those with names first, sorted by name; then those with numbers, in order.'),
+                                      ...(detailed ? { children: entryFields } : {}),
+                                  },
+                              ]
+                            : []),
+                    ],
+                    'IMAGE_RESOURCE_DIRECTORY'
+                );
                 for (let i = 0; i < count; i++) {
                     const e = at + 16 + i * 8;
                     const key = b.u32(e);
@@ -606,6 +667,7 @@ const parser: FormatParser = {
                     const id = key & 0x80000000 ? -1 : key & 0xffff;
                     const name = key & 0x80000000 ? label(key) : level === 0 ? (RESOURCE_TYPES[id]?.name ?? `Type ${id}`) : level === 1 ? `#${id}` : languageName(id);
                     const here = [...path, { id, name }];
+                    if (detailed) entryFields.push(resourceDirectoryEntry(b, e, name, level));
                     if (target & 0x80000000) {
                         if (level >= 2) deep = true;
                         else walk(target & 0x7fffffff, level + 1, here);
@@ -618,7 +680,7 @@ const parser: FormatParser = {
                     }
                     const rva = b.u32(base + leaf);
                     const size = b.u32(base + leaf + 4);
-                    part('Resource entry', base + leaf, 16, `${here.map((x) => x.name).join(' › ')}`, `Where it is (${rvaText(rva)}), its size, and its code page (${b.u32(base + leaf + 8)}).`);
+                    place(resourceDataEntry(b, base + leaf, here.map((x) => x.name).join(' › ')));
                     // Two levels where three belong (a resource with no language): it's still read, as language-neutral.
                     const [t, n, l] = [here[0], here[1] ?? { id: -1, name: '' }, here[2] ?? { id: 0, name: 'neutral' }];
                     const f = fileOf(rva);
@@ -669,7 +731,40 @@ const parser: FormatParser = {
                 let n = 0;
                 for (let q = p + 8; q + 2 <= p + size; q += 2) if (b.u16(q) >> 12) n++;
                 places += n;
-                blocks.push(field(`Page ${rvaText(b.u32(p))}`, p, size, plural(n, 'place')));
+                const page = b.u32(p);
+                const children: Field[] = [
+                    field('Page', p, 4, rvaText(page), 'The 4 KB page the places in this block are on.', 'VirtualAddress', `0x${hex(page)}`),
+                    field('Block size', p + 4, 4, bytesLabel(size), 'How many bytes the block takes, these 8 included: a multiple of 4.', 'SizeOfBlock', size),
+                ];
+                const count = Math.floor((size - 8) / 2);
+                if (spend(count)) {
+                    for (let i = 0, q = p + 8; i < count; i++, q += 2) {
+                        const v = b.u16(q);
+                        const [what, term] = relocationKind(v >> 12, machine);
+                        const offset = v & 0xfff;
+                        children.push(
+                            field(
+                                v >> 12 ? rvaText(page + offset) : 'Padding',
+                                q,
+                                2,
+                                v >> 12 ? what : 'Padding, to keep the block a multiple of 4 bytes',
+                                'The top 4 bits are the kind of place; the low 12, where on the page it is.',
+                                term,
+                                `0x${hex(v, 4)}`
+                            )
+                        );
+                        // HIGHADJ takes the next entry too: the low 16 bits of the address, to round the high half by.
+                        if (v >> 12 === 4 && i + 1 < count) {
+                            i++;
+                            q += 2;
+                            children.push(
+                                field('Low half', q, 2, `0x${hex(b.u16(q), 4)}`, 'The low 16 bits of the address the entry before adjusts, to round its high half by.', 'IMAGE_REL_BASED_HIGHADJ')
+                            );
+                        }
+                    }
+                    if ((size - 8) % 2) children.push(field('Odd byte', p + size - 1, 1, hex(data[p + size - 1], 2), 'A block’s size should be a multiple of 4.'));
+                }
+                blocks.push({ ...field(`Page ${rvaText(page)}`, p, size, plural(n, 'place'), undefined, 'IMAGE_BASE_RELOCATION'), children });
                 p += size;
             }
             part(
@@ -677,8 +772,9 @@ const parser: FormatParser = {
                 f.at,
                 p - f.at,
                 `${plural(places, 'place')} in ${plural(blocks.length, 'page')}`,
-                'Where addresses are, to change if Windows loads it somewhere else than it asks.',
-                blocks
+                'Where addresses are, to change if Windows loads it somewhere else than it asks: a block for each page that has some.',
+                blocks,
+                '.reloc'
             );
         }
 
@@ -695,8 +791,8 @@ const parser: FormatParser = {
                 const type = b.u32(e + 12);
                 const size = b.u32(e + 16);
                 const at = b.u32(e + 24);
-                const kind = DEBUG_TYPES[type] ?? `type ${type}`;
-                children.push(field(kind, e, 28, bytesLabel(size)));
+                const kind = debugKind(type);
+                children.push(debugEntry(b, e, bytesLabel(size)));
                 if (!size || !at) continue;
                 // Signing appends the signatures where the linker's debug data was, and leaves the entry pointing there
                 // (Tiberian Sun's Game.exe, as Steam has it): what it points to now is the signature.
@@ -709,20 +805,15 @@ const parser: FormatParser = {
                     repeat('debug', `The ${kind} debug information is said to be ${bytesLabel(size)} at ${at.toLocaleString('en-US')}, past the end of the file.`);
                     continue;
                 }
-                let value = bytesLabel(size);
                 // CodeView: "RSDS", the PDB's GUID and age, then its path; or (older) "NB10", an offset, a date and age, then the path.
-                const cv = b.ascii(at, 4);
-                if (type === 2 && (cv === 'RSDS' || cv === 'NB10')) {
-                    const from = at + (cv === 'RSDS' ? 24 : 16);
-                    pdb = b.ascii(from, Math.max(0, size - (from - at))).replace(/\0[\s\S]*$/, '');
-                    value = pdb;
-                }
-                const debugField = field(`Debug info (${kind})`, at, size, value, type === 2 ? 'Where the debugger finds the program’s symbols: the PDB file the linker wrote.' : undefined);
+                const cv = type === 2 ? codeView(b, at, size) : null;
+                if (cv) pdb = cv.path;
+                const debugField = cv?.field ?? field(`Debug info (${kind})`, at, size, bytesLabel(size));
                 // Data no section holds is after them, where a linker can append it.
-                if (sections.some((s) => s.fileAt !== null && at >= s.fileAt && at < s.fileAt + s.fileLength) || at < sizeOfHeaders) part(debugField.name, at, size, value, debugField.note);
+                if (sections.some((s) => s.fileAt !== null && at >= s.fileAt && at < s.fileAt + s.fileLength) || at < sizeOfHeaders) place(debugField);
                 else appended.push(debugField);
             }
-            part('Debug directory', f.at, count * 28, plural(count, 'entry'), undefined, children);
+            part('Debug directory', f.at, count * 28, plural(count, 'entry'), 'An entry for each kind of debug information, saying where it is.', children, 'Debug Directory');
         }
 
         // Thread-local storage: the data each thread gets a copy of, and the callbacks, which Windows runs before the entry point.
@@ -731,13 +822,32 @@ const parser: FormatParser = {
         if (tls && fileOf(tls.rva)) {
             const f = fileOf(tls.rva)!;
             const size = wide ? 40 : 24;
-            part('TLS directory', f.at, size, 'Thread-local storage');
-            const listVa = wide ? u64(f.at + 24) : b.u32(f.at + 12);
+            if (f.room >= size) place(tlsDirectory(b, f.at, wide, imageBase));
+            else warnings.push('The TLS directory is cut short by the end of its section.');
+            const listVa = wide ? u64at(f.at + 24) : b.u32(f.at + 12);
             const list = listVa ? fileOf(listVa - imageBase) : null;
             if (list) {
                 let p = list.at;
-                for (; p + width <= list.at + list.room && (wide ? u64(p) : b.u32(p)) && callbacks < 4096; p += width) callbacks++;
-                part('TLS callbacks', list.at, p - list.at + width, plural(callbacks, 'function'), 'Windows runs each before the program’s own entry point.');
+                const each: Field[] = [];
+                for (; p + width <= list.at + list.room && (wide ? u64at(p) : b.u32(p)) && callbacks < 4096; p += width) {
+                    callbacks++;
+                    const va = wide ? u64at(p) : b.u32(p);
+                    const s = sectionOf(va - imageBase);
+                    each.push(
+                        field(
+                            `Callback ${callbacks}`,
+                            p,
+                            width,
+                            `0x${hex64(va)}${va >= imageBase ? ` (${rvaText(va - imageBase)}${s ? `, in ${s.name}` : ', in no section'})` : ''}`,
+                            'A function Windows calls before the program’s entry point, and as each thread starts and ends: an address in memory, not an RVA.',
+                            undefined,
+                            `0x${hex64(va)}`
+                        )
+                    );
+                }
+                const ended = p + width <= list.at + list.room;
+                if (ended) each.push(field('End', p, width, 'Zero: the end of the list'));
+                part('TLS callbacks', list.at, p - list.at + (ended ? width : 0), plural(callbacks, 'function'), 'Windows runs each before the program’s own entry point.', brokenDown(each));
             }
         }
 
@@ -746,21 +856,120 @@ const parser: FormatParser = {
         let dotnet = '';
         if (clr && fileOf(clr.rva)) {
             const f = fileOf(clr.rva)!;
-            part('.NET runtime header', f.at, 72, `version ${b.u16(f.at + 4)}.${b.u16(f.at + 6)}`);
+            place(clrHeader(b, f.at));
             const meta = fileOf(b.u32(f.at + 8));
-            if (meta && b.u32(meta.at) === 0x424a5342) {
-                dotnet = b.asciiz(meta.at + 16).text.slice(0, Math.min(255, b.u32(meta.at + 12)));
-                part('.NET metadata', meta.at, Math.min(b.u32(f.at + 12), meta.room), `for runtime ${dotnet}`, 'The program’s types and methods, which the .NET runtime reads.');
+            const read = meta ? metadata(b, meta.at, Math.min(b.u32(f.at + 12), meta.room)) : null;
+            if (read) {
+                dotnet = read.version;
+                place(read.field);
             } else dotnet = 'unknown';
         }
-        for (const [i, name] of [
-            [3, 'Exception table'],
-            [10, 'Load configuration'],
-            [11, 'Bound imports'],
-        ] as const) {
-            const d = dir(i);
-            const f = d ? fileOf(d.rva) : null;
-            if (d && f) part(name, f.at, Math.min(d.size, f.room), bytesLabel(d.size));
+        // The load configuration: its own size first, which may be less than the directory says (or more, in old programs).
+        const config = dir(10);
+        const configAt = config ? fileOf(config.rva) : null;
+        if (configAt) {
+            const said = b.u32(configAt.at);
+            const length = Math.min(configAt.room, said || config!.size);
+            if (length >= 4) place(loadConfig(b, configAt.at, length, wide, imageBase));
+        }
+        // The exception table: for x64, 12 bytes a function (where it starts and ends, and where its unwind information is).
+        const exceptions = dir(3);
+        const exceptionsAt = exceptions ? fileOf(exceptions.rva) : null;
+        if (exceptions && exceptionsAt) {
+            const length = Math.min(exceptions.size, exceptionsAt.room);
+            const x64 = machine === 0x8664;
+            const count = Math.floor(length / 12);
+            const functions =
+                x64 && spend(count * 4)
+                    ? Array.from({ length: count }, (_, i) => {
+                          const e = exceptionsAt.at + i * 12;
+                          const [from, to, unwind] = [b.u32(e), b.u32(e + 4), b.u32(e + 8)];
+                          return {
+                              ...field(rvaText(from), e, 12, bytesLabel(to - from), undefined, 'RUNTIME_FUNCTION'),
+                              children: [
+                                  field('Starts at', e, 4, rvaText(from), 'Where the function starts.', 'BeginAddress', `0x${hex(from)}`),
+                                  field('Ends at', e + 4, 4, rvaText(to), 'Where it ends.', 'EndAddress', `0x${hex(to)}`),
+                                  field(
+                                      'Unwind information at',
+                                      e + 8,
+                                      4,
+                                      rvaText(unwind),
+                                      'How to undo what it did to the stack, when an exception passes through it.',
+                                      'UnwindInfoAddress',
+                                      `0x${hex(unwind)}`
+                                  ),
+                              ],
+                          };
+                      })
+                    : undefined;
+            part(
+                'Exception table',
+                exceptionsAt.at,
+                length,
+                x64 ? plural(count, 'function') : bytesLabel(length),
+                'How to unwind each function’s stack when an exception passes through it, sorted by where they start.',
+                functions,
+                '.pdata'
+            );
+        }
+        // Bound imports: an 8-byte entry for each library bound to (its time, where its name is and how many forwarder
+        // entries follow it), each forwarder 8 bytes too, until 8 zeros; then the names, counted from the table's start.
+        const bound = dir(11);
+        const boundAt = bound ? fileOf(bound.rva) : null;
+        if (bound && boundAt) {
+            const end = boundAt.at + Math.min(bound.size, boundAt.room);
+            const children: Field[] = [];
+            const boundName = (k: number) => {
+                const n = b.u16(k + 4);
+                return boundAt.at + n < end ? b.asciiz(boundAt.at + n).text.slice(0, 256) : `(at ${n}, past the table)`;
+            };
+            const nameNote = 'Where the library’s name is, counting from the start of this table.';
+            let p = boundAt.at;
+            let libraryCount = 0;
+            while (p + 8 <= end && children.length < 4096) {
+                if (data.subarray(p, p + 8).every((v) => v === 0)) {
+                    children.push(field('End', p, 8, 'Zeros: the end of the list', undefined, 'IMAGE_BOUND_IMPORT_DESCRIPTOR'));
+                    p += 8;
+                    break;
+                }
+                const refs = b.u16(p + 6);
+                libraryCount++;
+                children.push({
+                    ...field(
+                        boundName(p),
+                        p,
+                        8,
+                        date(b.u32(p)),
+                        'A library its imports were bound to: the addresses are right only for the version with this link time.',
+                        'IMAGE_BOUND_IMPORT_DESCRIPTOR'
+                    ),
+                    children: [
+                        field('Bound to', p, 4, date(b.u32(p)), 'The link time of the library the addresses were worked out for.', 'TimeDateStamp', b.u32(p)),
+                        field('Name at', p + 4, 2, b.u16(p + 4), nameNote, 'OffsetModuleName'),
+                        field('Forwarders', p + 6, 2, refs, 'How many libraries it passes functions on to, each with an entry after this one.', 'NumberOfModuleForwarderRefs'),
+                    ],
+                });
+                p += 8;
+                for (let i = 0; i < refs && p + 8 <= end; i++, p += 8)
+                    children.push({
+                        ...field(boundName(p), p, 8, date(b.u32(p)), 'A library the one before passes functions on to.', 'IMAGE_BOUND_FORWARDER_REF'),
+                        children: [
+                            field('Bound to', p, 4, date(b.u32(p)), undefined, 'TimeDateStamp', b.u32(p)),
+                            field('Name at', p + 4, 2, b.u16(p + 4), nameNote, 'OffsetModuleName'),
+                            field('Reserved', p + 6, 2, b.u16(p + 6), 'Should be 0.', 'Reserved'),
+                        ],
+                    });
+            }
+            if (p < end) children.push(field('Names', p, end - p, bytesLabel(end - p), 'The libraries’ names, each ending with a zero byte.'));
+            part(
+                'Bound imports',
+                boundAt.at,
+                end - boundAt.at,
+                plural(libraryCount, 'library'),
+                'The versions of the libraries its import addresses were worked out for, ahead of time.',
+                children,
+                'Bound Import Table'
+            );
         }
 
         // The signatures, which aren't loaded: by file offset, each a length, a revision and a type, on 8-byte boundaries.
@@ -783,7 +992,7 @@ const parser: FormatParser = {
                 const type = b.u16(p + 6);
                 const kind = type === 2 ? 'Authenticode (PKCS #7)' : type === 1 ? 'X.509 certificate' : `type ${type}`;
                 // What it says: who signed it, and the hash of the program it vouches for (see pkcs7.ts).
-                const inside: Field[] = [field('Length', p, 4, bytesLabel(length)), field('Revision', p + 4, 2, `0x${hex(b.u16(p + 4), 4)}`), field('Type', p + 6, 2, kind)];
+                const inside: Field[] = certificateHeader(b, p, kind);
                 let said = '';
                 if (type === 2) {
                     try {
@@ -795,7 +1004,7 @@ const parser: FormatParser = {
                         repeat('signature', `Signature ${children.length + 1} isn’t a signature Windows could read: ${e instanceof Error ? e.message : String(e)}.`);
                     }
                 }
-                children.push({ ...field(`Signature ${children.length + 1}`, p, length, said || kind), children: fillGaps(data, inside, p, p + length, 'Not read') });
+                children.push({ ...field(`Signature ${children.length + 1}`, p, length, said || kind, undefined, 'WIN_CERTIFICATE'), children: fillGaps(data, inside, p, p + length, 'Not read') });
                 entries.push({
                     name: `${stem}-signature-${children.length}.${type === 2 ? 'p7s' : 'bin'}`,
                     label: `Signature ${children.length}`,
@@ -809,10 +1018,28 @@ const parser: FormatParser = {
             }
             if (sig.rva < data.length)
                 appended.push({
-                    ...field('Signatures', sig.rva, end - sig.rva, signed || 'none read', 'Not loaded with the program, so found by where they are in the file. Not checked here.'),
+                    ...field(
+                        'Signatures',
+                        sig.rva,
+                        end - sig.rva,
+                        signed || 'none read',
+                        'Not loaded with the program, so found by where they are in the file. Not checked here.',
+                        'Attribute Certificate Table'
+                    ),
                     children,
                 });
         }
+        /** The COFF symbols, each with its auxiliary records. */
+        const symbolFields = (at: number, count: number, strings: number) => {
+            const out: Field[] = [];
+            const end = Math.min(data.length, at + count * 18);
+            for (let p = at; p + 18 <= end;) {
+                const sym = coffSymbol(b, p, strings, (n) => sections[n - 1]?.name ?? 'not one of its sections');
+                out.push(sym.field);
+                p += sym.records * 18;
+            }
+            return out;
+        };
         // The COFF symbols (18 bytes each) and their string table (its size first), which MinGW's linker leaves in programs,
         // sometimes with no symbols at all: only the table, for the long section names (DXVK's libraries).
         if (symbolsAt) {
@@ -830,8 +1057,32 @@ const parser: FormatParser = {
                         'The linker’s names for the program’s parts, for a debugger.'
                     ),
                     children: [
-                        ...(symbolCount ? [field('Symbol table', symbolsAt, symbolCount * 18, plural(symbolCount, 'symbol'))] : []),
-                        field('String table', strings, Math.min(data.length - strings, Math.max(4, stringsSize)), bytesLabel(stringsSize)),
+                        ...(symbolCount
+                            ? [
+                                  {
+                                      ...field(
+                                          'Symbol table',
+                                          symbolsAt,
+                                          symbolCount * 18,
+                                          plural(symbolCount, 'symbol'),
+                                          'An 18-byte record for each symbol, some followed by records with more about it.',
+                                          'COFF Symbol Table'
+                                      ),
+                                      ...(symbolCount <= 0x100000 && spend(symbolCount * 7) ? { children: symbolFields(symbolsAt, symbolCount, strings) } : {}),
+                                  },
+                              ]
+                            : []),
+                        {
+                            ...field(
+                                'String table',
+                                strings,
+                                Math.min(data.length - strings, Math.max(4, stringsSize)),
+                                bytesLabel(stringsSize),
+                                'The names longer than 8 characters, each ending with a zero byte.',
+                                'COFF String Table'
+                            ),
+                            children: [field('Size', strings, 4, bytesLabel(stringsSize), 'How many bytes the table takes, these 4 included.', 'Size', stringsSize)],
+                        },
                     ],
                 });
             }
@@ -841,15 +1092,8 @@ const parser: FormatParser = {
         const fields: Field[] = [];
         const mzEnd = Math.min(64, pe);
         fields.push({
-            name: 'MZ header',
-            offset: 0,
-            length: mzEnd,
-            value: 'DOS’s header',
-            children: [
-                field('Signature', 0, 2, '"MZ"'),
-                field('DOS header', 2, Math.min(mzEnd, 0x3c) - 2, 'Sizes, memory, registers, relocations'),
-                ...(pe >= 64 ? [field('PE header at', 0x3c, 4, pe, 'Where the Windows program starts.')] : []),
-            ],
+            ...field('MZ header', 0, mzEnd, 'DOS’s header', 'What DOS reads to run the DOS stub, and where the Windows program’s own header is.', 'IMAGE_DOS_HEADER'),
+            children: dosHeader(b, mzEnd, pe),
         });
         let stubEnd = pe;
         let rich = false;
@@ -866,7 +1110,21 @@ const parser: FormatParser = {
                     const tool = (b.u32(p) ^ key) >>> 0;
                     const count = (b.u32(p + 4) ^ key) >>> 0;
                     sum = (sum + rotl(tool, count)) >>> 0;
-                    records.push(field(`Tool ${hex(tool >>> 16, 4)}, build ${tool & 0xffff}`, p, 8, `used ${plural(count, 'time')}`));
+                    records.push({
+                        ...field(`Tool ${hex(tool >>> 16, 4)}, build ${tool & 0xffff}`, p, 8, `used ${plural(count, 'time')}`),
+                        children: [
+                            field(
+                                'Tool',
+                                p,
+                                4,
+                                `Product ${hex(tool >>> 16, 4)}, build ${tool & 0xffff}`,
+                                'Which tool (compiler, assembler, linker…) and the build of it, XORed with the key: the product in the high 16 bits, the build in the low.',
+                                undefined,
+                                `0x${hex(b.u32(p))}`
+                            ),
+                            field('Count', p + 4, 4, count, 'How many of the program’s object files it made, XORed with the key.', undefined, `0x${hex(b.u32(p + 4))}`),
+                        ],
+                    });
                 }
                 if (sum !== key) warnings.push('The Rich header’s checksum doesn’t match it or the DOS header: one of them was changed after the program was linked.');
                 stubEnd = dans;
@@ -887,101 +1145,40 @@ const parser: FormatParser = {
                 });
             }
         }
-        if (stubEnd > 64) fields.push(field('DOS stub', 64, stubEnd - 64, bytesLabel(stubEnd - 64), 'What runs under DOS: usually a message that the program needs Windows.'));
+        if (stubEnd > 64)
+            fields.push({ ...field('DOS stub', 64, stubEnd - 64, bytesLabel(stubEnd - 64), 'What runs under DOS: usually a message that the program needs Windows.'), ...dosStub(data, 64, stubEnd) });
 
-        const fileFlags = flagWords(characteristics, FILE_FLAGS);
-        fields.push({
-            name: 'PE header',
-            offset: pe,
-            length: 24,
-            value: MACHINES[machine] ?? `machine ${hex(machine, 4)}`,
-            children: [
-                field('Signature', pe, 4, '"PE"'),
-                field('Machine', pe + 4, 2, MACHINES[machine] ?? hex(machine, 4), 'The processor it’s for.'),
-                field('Sections', pe + 6, 2, sectionCount),
-                field('Linked', pe + 8, 4, date(stamp), 'When the linker made it (some linkers write something else, or nothing).'),
-                field('Symbols at', pe + 12, 4, symbolsAt, symbolsAt ? undefined : 'None.'),
-                field('Symbols', pe + 16, 4, symbolCount),
-                field('Optional header size', pe + 20, 2, optSize),
-                field('Flags', pe + 22, 2, hex(characteristics, 4), fileFlags),
-            ],
-        });
-        const sizeField = (name: string, k32: number, k64: number, note?: string) =>
-            wide ? field(name, opt + k64, 8, bytesLabel(u64(opt + k64)), note) : field(name, opt + k32, 4, bytesLabel(b.u32(opt + k32)), note);
+        fields.push(fileHeader(b, pe, symbolsAt ? 'Where the COFF symbol table is in the file. Deprecated for programs, but MinGW’s linker still writes one.' : 'None: the spec has 0 for a program.'));
         const entrySection = sectionOf(entry);
-        fields.push({
-            name: 'Optional header',
-            offset: opt,
-            length: Math.min(optSize, data.length - opt),
-            value: wide ? 'PE32+ (64-bit)' : 'PE32 (32-bit)',
-            children: [
-                field(
-                    'Magic',
-                    opt,
-                    2,
-                    hex(magic, 4),
-                    wide ? '0x20B: 64-bit.' : win32s ? 'Should be 0x10B (32-bit). 0 is what Win32s’s own DLLs of 1996 have: Win32s loads them, Windows NT wouldn’t.' : '0x10B: 32-bit.'
-                ),
-                field('Linker version', opt + 2, 2, `${data[opt + 2]}.${data[opt + 3]}`),
-                field('Code size', opt + 4, 4, bytesLabel(b.u32(opt + 4))),
-                field('Data size', opt + 8, 4, bytesLabel(b.u32(opt + 8))),
-                field('Uninitialized data size', opt + 12, 4, bytesLabel(b.u32(opt + 12))),
-                field(
-                    'Entry point',
-                    opt + 16,
-                    4,
-                    entry ? rvaText(entry) : 'None',
-                    entry ? `Where it starts running${entrySection ? `, in ${entrySection.name}` : ''}.` : 'A library needn’t have one.'
-                ),
-                field('Code starts at', opt + 20, 4, rvaText(b.u32(opt + 20))),
-                ...(wide ? [] : [field('Data starts at', opt + 24, 4, rvaText(b.u32(opt + 24)))]),
-                field('Image base', opt + (wide ? 24 : 28), wide ? 8 : 4, `0x${hex64(imageBase)}`, 'Where in memory it asks to be loaded.'),
-                field('Section alignment', opt + 32, 4, sa.toLocaleString('en-US'), 'In memory.'),
-                field('File alignment', opt + 36, 4, fa.toLocaleString('en-US'), 'In the file.'),
-                field('Windows version', opt + 40, 4, `${b.u16(opt + 40)}.${b.u16(opt + 42)}`, 'The version of Windows it was made for.'),
-                field('Image version', opt + 44, 4, `${b.u16(opt + 44)}.${b.u16(opt + 46)}`),
-                field('Subsystem version', opt + 48, 4, `${b.u16(opt + 48)}.${b.u16(opt + 50)}`, 'The oldest Windows it runs on.'),
-                field('Win32 version', opt + 52, 4, b.u32(opt + 52), b.u32(opt + 52) ? 'Reserved: should be 0.' : undefined),
-                field('Size in memory', opt + 56, 4, bytesLabel(sizeOfImage)),
-                field('Headers size', opt + 60, 4, bytesLabel(sizeOfHeaders)),
-                field('Checksum', opt + 64, 4, checksum ? hex(checksum) : 'Not set', 'Windows checks it only for drivers and the libraries it loads at startup.'),
-                field('Subsystem', opt + 68, 2, SUBSYSTEMS[subsystem] ?? subsystem, 'What it runs under.'),
-                field('DLL flags', opt + 70, 2, hex(dllFlags, 4), flagWords(dllFlags, DLL_FLAGS)),
-                sizeField('Stack reserved', 72, 72),
-                sizeField('Stack committed', 76, 80),
-                sizeField('Heap reserved', 80, 88),
-                sizeField('Heap committed', 84, 96),
-                field('Loader flags', opt + (wide ? 104 : 88), 4, b.u32(opt + (wide ? 104 : 88))),
-                field('Data directories', dirCountAt, 4, dirsClaimed),
-                ...(dirs.length
-                    ? [
-                          {
-                              ...field('Directories', dirsAt, dirs.length * 8, `${dirs.filter((d) => d.rva || d.size).length} used`),
-                              children: dirs.map((d) =>
-                                  field(
-                                      d.name[0].toUpperCase() + d.name.slice(1),
-                                      d.at,
-                                      8,
-                                      d.rva || d.size ? `${d.i === 4 ? `at ${d.rva.toLocaleString('en-US')}` : rvaText(d.rva)}, ${bytesLabel(d.size)}` : 'None'
-                                  )
-                              ),
-                          },
-                      ]
-                    : []),
-            ],
-        });
+        fields.push(
+            optionalHeader(b, {
+                opt,
+                optSize,
+                wide,
+                win32s,
+                entryNote: entry
+                    ? `Where it starts running${entrySection ? `, in ${entrySection.name}` : ''}, as an RVA (from the image base).`
+                    : 'None. A library needn’t have one: nothing runs when it’s loaded.',
+                checksum: checksum ? peChecksum(data, opt + 64) : 0,
+                dirs,
+                dirsClaimed,
+                dataLength: data.length,
+            })
+        );
         if (sections.length)
             fields.push({
-                ...field('Section table', tableAt, sections.length * 40, sections.map((s) => s.name).join(', ')),
-                children: sections.map((s) =>
-                    field(
-                        s.name || `Section ${s.i + 1}`,
-                        s.entryAt,
-                        40,
-                        `${rvaText(s.va)}, ${bytesLabel(s.memSize)} in memory, ${bytesLabel(s.rawSize)} in the file`,
-                        `${flagWords(s.flags, SECTION_FLAGS)}.${s.fileAt === null && s.rawSize ? ' Its bytes are said to be at 0: none are in the file.' : ''}`
-                    )
+                ...field(
+                    'Section table',
+                    tableAt,
+                    sections.length * 40,
+                    sections.map((s) => s.name).join(', '),
+                    'A 40-byte entry for each section: its name, where it is in memory and in the file, and what it holds.',
+                    'Section Table'
                 ),
+                children: sections.map((s) => ({
+                    ...sectionHeader(b, s.entryAt, s.name || `Section ${s.i + 1}`, `${rvaText(s.va)}, ${bytesLabel(s.memSize)} in memory, ${bytesLabel(s.rawSize)} in the file`),
+                    note: `${flagWords(s.flags, SECTION_FLAGS)}.${s.fileAt === null && s.rawSize ? ' Its bytes are said to be at 0: none are in the file.' : ''}`,
+                })),
             });
 
         // Each section's bytes, and the tables in each.
@@ -1072,7 +1269,7 @@ const parser: FormatParser = {
                 ...(strings.get('FileVersion') || version?.fileVersion ? [['Version', strings.get('FileVersion') || version!.fileVersion!] as [string, string]] : []),
                 ...said('OriginalFilename', 'Original name'),
                 ...(exportName ? [['Linked as', exportName] as [string, string]] : []),
-                ['For', `${MACHINES[machine] ?? `machine ${hex(machine, 4)}`}, ${SUBSYSTEMS[subsystem] ?? `subsystem ${subsystem}`}, Windows ${b.u16(opt + 48)}.${b.u16(opt + 50)} or later`],
+                ['For', `${machineName(machine)}, ${subsystemName(subsystem)}, Windows ${b.u16(opt + 48)}.${b.u16(opt + 50)} or later`],
                 ['Linked', `${date(stamp)}, linker ${data[opt + 2]}.${data[opt + 3]}${rich ? ' (Microsoft’s: it left a Rich header)' : ''}`],
                 ['Starts', entryNote],
                 ...(callbacks ? [['Runs first', `${plural(callbacks, 'TLS callback')}, before the entry point`] as [string, string]] : []),
@@ -1117,6 +1314,52 @@ const parser: FormatParser = {
         };
     },
 };
+
+/**
+ * The checksum Windows checks drivers by: the file's 16-bit words added up, the carries folded back in, with the checksum
+ * field taken as 0, plus the file's length. As imagehlp's CheckSumMappedFile works it out.
+ */
+function peChecksum(data: Uint8Array, at: number): number {
+    let sum = 0;
+    const n = data.length & ~1;
+    for (let i = 0; i < n; i += 2) {
+        if (i >= at && i < at + 4) continue;
+        sum += data[i] | (data[i + 1] << 8);
+        if (sum > 0xffff) sum = (sum & 0xffff) + (sum >>> 16);
+    }
+    if (data.length & 1) sum += data[data.length - 1];
+    sum = (sum & 0xffff) + (sum >>> 16);
+    sum = (sum & 0xffff) + (sum >>> 16);
+    return (sum + data.length) >>> 0;
+}
+
+/**
+ * The DOS stub's parts, when it's the usual one: code that prints a message with DOS's print function (INT 21h, function
+ * 9), which prints up to a "$", and then quits.
+ */
+function dosStub(data: Uint8Array, from: number, to: number): { children?: Field[] } {
+    const b = new Bytes(data);
+    const text = b.ascii(from, to - from);
+    const m = /This program[^$]{0,200}\$/.exec(text);
+    if (!m) return {};
+    const at = from + m.index;
+    const message = m[0]
+        .slice(0, -1)
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+    return {
+        children: fillGaps(
+            data,
+            [
+                ...(at > from ? [field('Code', from, at - from, bytesLabel(at - from), 'Prints the message below and quits, under DOS.')] : []),
+                field('Message', at, m[0].length, `"${message}"`, 'What the stub prints, ending with the "$" DOS’s print function stops at.'),
+            ],
+            from,
+            to,
+            'After the message'
+        ),
+    };
+}
 
 /** A list of names in a sentence. */
 function list(names: string[]): string {
