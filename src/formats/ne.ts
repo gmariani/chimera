@@ -1,4 +1,4 @@
-import { Bytes, bytesLabel, field, fillGaps, hex } from '../core/bytes';
+import { Bytes, bytesLabel, field, fillGaps } from '../core/bytes';
 import { checkCount } from '../core/limits';
 import { minOf } from '../core/math';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../core/types';
@@ -8,6 +8,8 @@ import { pictureFinder, readDialog } from './win-dialogs';
 import { readAccelerators } from './win-accelerators';
 import { readMenu } from './win-menus';
 import { neOffset } from './ne-sniff';
+import { dosHeader, dosStub } from './dos-header';
+import { entryTable, nameEntry, NE_SYSTEMS, neHeader, relocations, resourceAlign, resourceEntry, resourceType, segmentEntry } from './ne-fields';
 import { bitmapFile, iconGroupFile, readStringTable, readVersionInfo, versionText, namesForResources, resourceCounts, RESOURCE_TYPES as TYPES, type VersionInfo } from './win-resources';
 
 /**
@@ -26,10 +28,11 @@ import { bitmapFile, iconGroupFile, readStringTable, readVersionInfo, versionTex
  * (a BITMAPINFOHEADER, the colors, the pixels bottom row first, and for icons
  * and cursors a 1-bit mask of what's see-through).
  * See Microsoft's "Executable-File Header Format" (the NE spec in the Windows
- * 3.1 SDK), mirrored at https://wiki.osdev.org/NE.
+ * 3.1 SDK), mirrored at https://wiki.osdev.org/NE, and ne-fields.ts for its
+ * structures, named as winnt.h and newexe.h name them.
  */
 
-const OS: Record<number, string> = { 0: 'unknown', 1: 'OS/2', 2: 'Windows', 3: 'European MS-DOS 4', 4: 'Windows 386', 5: 'Borland Operating System Services' };
+const OS = NE_SYSTEMS;
 
 interface Resource {
     type: number;
@@ -81,7 +84,7 @@ const parser: FormatParser = {
             return Object.assign(out, { end: Math.min(data.length, p + 1) });
         };
         const resident = names(table.resident, data.length);
-        const nonresident = fits(nonresidentAt, nonresidentSize) ? names(nonresidentAt, nonresidentAt + nonresidentSize) : [];
+        const nonresident = fits(nonresidentAt, nonresidentSize) ? names(nonresidentAt, nonresidentAt + nonresidentSize) : Object.assign([], { end: 0 });
         if (nonresidentSize && !fits(nonresidentAt, nonresidentSize)) warnings.push('The table of names not kept in memory runs past the end of the file.');
         checkCount(moduleCount, 2, data.length - table.modules, 'Imported modules');
         const imports = Array.from({ length: moduleCount }, (_, i) => pascal(table.imports + b.u16(table.modules + i * 2)));
@@ -104,11 +107,14 @@ const parser: FormatParser = {
         // The resources: an alignment shift, then for each type its ID, a count and 4 unused bytes, then that many 12-byte
         // entries (where, how long, flags, ID), until a type of 0. Names (for IDs without the high bit) follow, as Pascal strings.
         const resources: Resource[] = [];
+        const resourceFields: Field[] = [];
+        const budget = { left: 40_000 };
         let resourcesEnd = table.resources;
         let resShift = 0;
         if (table.resources !== table.resident) {
             resShift = b.u16(table.resources);
             if (resShift > 16) throw new Error(`The resources are aligned to 2^${resShift} bytes, which no module uses.`);
+            resourceFields.push(resourceAlign(b, table.resources));
             let p = table.resources + 2;
             // A type or ID without the high bit is a name: where it is in this table. Each name read is marked, wherever it is.
             const named: { at: number; length: number }[] = [];
@@ -123,9 +129,13 @@ const parser: FormatParser = {
                 const type = b.u16(p);
                 const count = checkCount(b.u16(p + 2), 12, data.length - p - 8, 'Resources');
                 const typeName = label(type) ?? TYPES[type & 0x7fff]?.name ?? `Type ${type & 0x7fff}`;
+                const entryFields: Field[] = [];
+                const detailed = budget.left >= count * 7;
+                if (detailed) budget.left -= count * 7;
                 for (let i = 0; i < count; i++) {
                     const e = p + 8 + i * 12;
                     const id = b.u16(e + 6);
+                    if (detailed) entryFields.push(resourceEntry(b, e, label(id) ?? `#${id & 0x7fff}`, resShift));
                     resources.push({
                         type: type & 0x8000 ? type & 0x7fff : -1,
                         typeName,
@@ -136,12 +146,26 @@ const parser: FormatParser = {
                         length: b.u16(e + 2) * 2 ** resShift,
                     });
                 }
+                resourceFields.push(resourceType(b, p, typeName, count, entryFields));
                 p += 8 + count * 12;
             }
+            if (p + 2 <= data.length) resourceFields.push(field('End', p, 2, 0, 'A type of 0: the end of the types.', 'rt_id'));
             // The types end with a 0, and the names follow: as far as the last one read, and the 0 that ends them after it.
             let q = p + 2;
             for (const n of named) q = Math.max(q, n.at + n.length);
-            if (q < data.length && data[q] === 0) q++;
+            const seen = new Set<number>();
+            for (const n of named.toSorted((x, y) => x.at - y.at))
+                if (!seen.has(n.at) && n.length && n.at + n.length <= data.length && n.at >= p + 2) {
+                    seen.add(n.at);
+                    resourceFields.push({
+                        ...field(`"${pascal(n.at)}"`, n.at, n.length, pascal(n.at), 'A type’s or resource’s name: its length, then its characters (no zero at the end).'),
+                        children: [field('Length', n.at, 1, n.length - 1, 'How many characters follow.'), field('Name', n.at + 1, n.length - 1, `"${pascal(n.at)}"`)],
+                    });
+                }
+            if (q < data.length && data[q] === 0) {
+                resourceFields.push(field('End', q, 1, 0, 'A name of length 0: the end of the names.'));
+                q++;
+            }
             resourcesEnd = Math.min(data.length, q);
         }
         // Where the segments' and resources' bytes start: the tables all come before. A names table said to be past here is
@@ -280,70 +304,32 @@ const parser: FormatParser = {
 
         // Fields, marking every byte: what the headers and tables say is where, and anything left over.
         const fields: Field[] = [];
-        const mz: Field = {
-            name: 'MZ header',
-            offset: 0,
-            length: 64,
-            value: 'DOS’s header',
-            children: [
-                field('Signature', 0, 2, '"MZ"'),
-                field('Bytes in the last page', 2, 2, b.u16(2)),
-                field('Pages', 4, 2, b.u16(4), 'Of 512 bytes: how much DOS loads.'),
-                field('Relocations', 6, 2, b.u16(6)),
-                field('Header size', 8, 2, `${b.u16(8)} paragraphs`, 'In 16-byte steps.'),
-                field('DOS header rest', 10, 50, 'Memory, stack, entry point, checksum, reserved'),
-                field('NE header at', 0x3c, 4, ne, 'Where the Windows module starts.'),
-            ],
-        };
-        fields.push(mz);
-        if (ne > 64) fields.push(field('DOS stub', 64, ne - 64, bytesLabel(ne - 64), 'What runs under DOS: usually a message that the program needs Windows.'));
         fields.push({
-            name: 'NE header',
-            offset: ne,
-            length: 64,
-            value: `for ${OS[os] ?? `system ${os}`}`,
-            children: [
-                field('Signature', ne, 2, '"NE"'),
-                field('Linker version', ne + 2, 2, `${data[ne + 2]}.${data[ne + 3]}`),
-                field('Entry table at', ne + 4, 2, b.u16(ne + 4), 'From the NE header.'),
-                field('Entry table length', ne + 6, 2, entryLength),
-                field('Checksum', ne + 8, 4, hex(b.u32(ne + 8))),
-                field('Flags', ne + 0x0c, 2, hex(b.u16(ne + 0x0c), 4), 'Bit 15: a library. Bits 0–1: how its data is shared.'),
-                field('Data segment', ne + 0x0e, 2, b.u16(ne + 0x0e)),
-                field('Heap and stack', ne + 0x10, 4, `${b.u16(ne + 0x10)} and ${b.u16(ne + 0x12)} bytes`),
-                field('Entry point (CS:IP)', ne + 0x14, 4, `${b.u16(ne + 0x16)}:${hex(b.u16(ne + 0x14), 4)}`, 'Segment, then where in it.'),
-                field('Stack (SS:SP)', ne + 0x18, 4, `${b.u16(ne + 0x1a)}:${hex(b.u16(ne + 0x18), 4)}`),
-                field('Segments', ne + 0x1c, 2, segmentCount),
-                field('Imported modules', ne + 0x1e, 2, moduleCount),
-                field('Non-resident names size', ne + 0x20, 2, nonresidentSize),
-                field('Table offsets', ne + 0x22, 10, 'segments, resources, resident names, modules, imported names', 'Each from the NE header.'),
-                field('Non-resident names at', ne + 0x2c, 4, nonresidentAt, 'From the start of the file.'),
-                field('Movable entry points', ne + 0x30, 2, b.u16(ne + 0x30)),
-                field('Segment alignment', ne + 0x32, 2, `2^${shift} = ${2 ** shift} bytes`),
-                field('Resource segments', ne + 0x34, 2, b.u16(ne + 0x34)),
-                field('Target system', ne + 0x36, 1, OS[os] ?? os),
-                field('Other flags', ne + 0x37, 1, hex(data[ne + 0x37], 2)),
-                field('Fast-load area', ne + 0x38, 4, `${b.u16(ne + 0x38)}, ${b.u16(ne + 0x3a)}`),
-                field('Code swap area', ne + 0x3c, 2, b.u16(ne + 0x3c)),
-                field('Windows version', ne + 0x3e, 2, `${data[ne + 0x3f]}.${data[ne + 0x3e].toString().padStart(2, '0')}`, 'The Windows it expects.'),
-            ],
+            ...field('MZ header', 0, 64, 'DOS’s header', 'What DOS reads to run the DOS stub, and where the module’s own header is.', 'IMAGE_DOS_HEADER'),
+            children: dosHeader(b, 64, ne, 'NE'),
         });
-        const tableField = (name: string, from: number, to: number, value: string, children?: Field[]) => {
-            if (to > from && from < data.length) fields.push({ name, offset: from, length: Math.min(to, data.length) - from, value, children });
+        if (ne > 64) fields.push({ ...field('DOS stub', 64, ne - 64, bytesLabel(ne - 64), 'What runs under DOS: usually a message that the program needs Windows.'), ...dosStub(data, 64, ne) });
+        fields.push(neHeader(b, ne));
+        const tableField = (name: string, from: number, to: number, value: string, children?: Field[], note?: string, term?: string) => {
+            if (to > from && from < data.length) fields.push({ ...field(name, from, Math.min(to, data.length) - from, value, note, term), ...(children ? { children } : {}) });
         };
+        const importName = (offset: number) => pascal(table.imports + offset);
+        const moduleName = (n: number) => imports[n - 1] ?? `module ${n}`;
         tableField(
             'Segment table',
             table.segments,
             table.segments + segmentCount * 8,
             `${segmentCount} segment${segmentCount === 1 ? '' : 's'}`,
-            segments.map((s) => field(`Segment ${s.i + 1}`, s.entryAt, 8, `${s.data ? 'data' : 'code'}, ${bytesLabel(s.length)}`))
+            segments.map((s) => segmentEntry(b, s.entryAt, s.i + 1, shift)),
+            'An 8-byte entry for each segment: where its bytes are, how many, its flags and how much memory it takes.'
         );
         tableField(
             'Resource table',
             table.resources,
             resourcesEnd,
             `${resources.length} resource${resources.length === 1 ? '' : 's'}`,
-            resources.map((r) => field(`${r.typeName} ${r.name}`, r.entryAt, 12, bytesLabel(r.length)))
+            resourceFields,
+            'The alignment, then for each type of resource an entry for each resource of it, then the names.'
         );
         if (!residentLost)
             tableField(
@@ -351,17 +337,73 @@ const parser: FormatParser = {
                 table.resident,
                 resident.end,
                 resident.map((n) => n.name || '(empty)').join(', ') || 'none',
-                resident.map((n) => field(n.name || '(empty)', n.at, 1 + n.name.length + 2, `ordinal ${n.ordinal}`))
+                [
+                    ...resident.map((n, i) => nameEntry(b, n.at, n.name, n.ordinal, i ? null : 'Module name')),
+                    ...(resident.end > table.resident && data[resident.end - 1] === 0 ? [field('End', resident.end - 1, 1, 0, 'A length of 0: the end of the names.')] : []),
+                ],
+                'The module’s own name first, then the names of the entry points Windows keeps in memory, each with its number.'
             );
-        tableField('Module references', table.modules, table.modules + moduleCount * 2, imports.join(', ') || 'none');
+        tableField(
+            'Module references',
+            table.modules,
+            table.modules + moduleCount * 2,
+            imports.join(', ') || 'none',
+            imports.map((name, i) => field(name || '(empty)', table.modules + i * 2, 2, b.u16(table.modules + i * 2), 'Where the module’s name is, counting from the start of the imported names.')),
+            'For each module it imports from, where its name is.'
+        );
         // Its size isn't given: it runs to the entry table, which follows it.
-        if (table.entry > table.imports) tableField('Imported names', table.imports, table.entry, imports.join(', ') || 'none');
-        tableField('Entry table', table.entry, table.entry + entryLength, `${bytesLabel(entryLength)}`);
-        if (nonresidentSize && fits(nonresidentAt, nonresidentSize)) tableField('Non-resident names', nonresidentAt, nonresidentAt + nonresidentSize, nonresident[0]?.name ?? '');
+        if (table.entry > table.imports) {
+            const strings: Field[] = [];
+            for (let p = table.imports; p < Math.min(table.entry, data.length) && strings.length < 4096; p += 1 + data[p]) {
+                const n = data[p];
+                if (p + 1 + n > table.entry) break;
+                strings.push({
+                    ...field(n ? `"${b.ascii(p + 1, n)}"` : 'Empty', p, 1 + n, b.ascii(p + 1, n)),
+                    children: [field('Length', p, 1, n, 'How many characters follow.'), ...(n ? [field('Name', p + 1, n, `"${b.ascii(p + 1, n)}"`)] : [])],
+                });
+            }
+            tableField(
+                'Imported names',
+                table.imports,
+                table.entry,
+                imports.join(', ') || 'none',
+                strings,
+                'The names of the modules it imports from, and of the functions it imports by name: each its length, then its characters.'
+            );
+        }
+        const entryList = entryTable(b, table.entry, Math.min(data.length, table.entry + entryLength), budget);
+        tableField(
+            'Entry table',
+            table.entry,
+            table.entry + entryLength,
+            `${entryList.count.toLocaleString('en-US')} entry point${entryList.count === 1 ? '' : 's'}`,
+            entryList.fields,
+            'The functions it offers, and its own entry points, in bundles: each entry point’s number is its place here, from 1.'
+        );
+        if (nonresidentSize && fits(nonresidentAt, nonresidentSize))
+            tableField(
+                'Non-resident names',
+                nonresidentAt,
+                nonresidentAt + nonresidentSize,
+                nonresident[0]?.name ?? '',
+                [
+                    ...nonresident.map((n, i) => nameEntry(b, n.at, n.name, n.ordinal, i ? null : 'Description')),
+                    ...(nonresident.end > nonresidentAt && data[nonresident.end - 1] === 0 ? [field('End', nonresident.end - 1, 1, 0, 'A length of 0: the end of the names.')] : []),
+                ],
+                'The module’s description first, then the names of the entry points Windows reads only when asked for one by name.'
+            );
         for (const s of segments)
             if (s.length && fits(s.start, 1)) {
                 tableField(`Segment ${s.i + 1}`, s.start, s.start + s.length, `${s.data ? 'Data' : 'Code'}, ${bytesLabel(s.length)}`);
-                if (s.relocations) tableField(`Segment ${s.i + 1} relocations`, s.start + s.length, s.start + s.length + 2 + s.relocations * 8, `${s.relocations}`);
+                if (s.relocations)
+                    tableField(
+                        `Segment ${s.i + 1} relocations`,
+                        s.start + s.length,
+                        s.start + s.length + 2 + s.relocations * 8,
+                        `${s.relocations}`,
+                        fits(s.start + s.length, 2 + s.relocations * 8) ? relocations(b, s.start + s.length, s.relocations, moduleName, importName, budget) : undefined,
+                        'The places in the segment that hold an address, which Windows fills in once it knows where things are.'
+                    );
             }
         for (const r of resources) {
             if (!fits(r.at, 1)) continue;

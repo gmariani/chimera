@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Parsed } from '../core/types';
+import type { Field, Parsed } from '../core/types';
 import { gameDir, gameFile } from '../testing/game-data';
 import { iconLibrary } from '../testing/samples';
 import { debugInfo } from './debug-info';
@@ -180,5 +180,96 @@ describe('16-bit Windows modules (NE)', () => {
             expect(x.warnings).toEqual([]);
             expect(x.summary).toContainEqual(['Sizes', '32 × 32']);
         }
+    });
+});
+
+/** The field at the end of a path of names, each a child of the one before. */
+const fieldAt = (fields: Field[], ...path: string[]): Field => {
+    let f: Field | undefined;
+    for (const name of path) {
+        f = (f ? f.children! : fields).find((x) => x.name === name);
+        if (!f) throw new Error(`no field ${name} in ${path.join(' › ')}`);
+    }
+    return f!;
+};
+const terms = (f: Field) => f.children!.map((c) => c.term);
+const all = (fields: Field[]): Field[] => fields.flatMap((f) => [f, ...all(f.children ?? [])]);
+
+describe('16-bit Windows modules’ parts, as Microsoft names them', () => {
+    const r = parse(iconLibrary());
+
+    it('names the NE header’s fields as winnt.h does', () => {
+        expect(terms(fieldAt(r.fields, 'NE header'))).toEqual([
+            'ne_magic',
+            'ne_ver',
+            'ne_rev',
+            'ne_enttab',
+            'ne_cbenttab',
+            'ne_crc',
+            'ne_flags',
+            'ne_autodata',
+            'ne_heap',
+            'ne_stack',
+            'ne_csip',
+            'ne_sssp',
+            'ne_cseg',
+            'ne_cmod',
+            'ne_cbnrestab',
+            'ne_segtab',
+            'ne_rsrctab',
+            'ne_restab',
+            'ne_modtab',
+            'ne_imptab',
+            'ne_nrestab',
+            'ne_cmovent',
+            'ne_align',
+            'ne_cres',
+            'ne_exetyp',
+            'ne_flagsothers',
+            'ne_pretthunks',
+            'ne_psegrefbytes',
+            'ne_swaparea',
+            'ne_expver',
+        ]);
+        expect(fieldAt(r.fields, 'MZ header', 'NE header at').term).toBe('e_lfanew');
+    });
+
+    it('breaks the resource table into the alignment, each type and its resources, and the end', () => {
+        const table = fieldAt(r.fields, 'Resource table');
+        // The types end with a type of 0 (rt_id), and the names (none here) with a length of 0.
+        expect(table.children!.map((f) => [f.name, f.term])).toEqual([
+            ['Alignment', 'rs_align'],
+            ['Icon group', 'rsrc_typeinfo'],
+            ['Icon', 'rsrc_typeinfo'],
+            ['End', 'rt_id'],
+            ['End', undefined],
+        ]);
+        const group = table.children!.find((f) => f.name === 'Icon group')!;
+        expect(terms(group)).toEqual(['rt_id', 'rt_nres', 'rt_proc', 'rsrc_nameinfo']);
+        expect(terms(group.children![3])).toEqual(['rn_offset', 'rn_length', 'rn_flags', 'rn_id', 'rn_handle', 'rn_usage']);
+    });
+
+    it('splits each name into its length, its characters and the entry point it names', () => {
+        const name = fieldAt(r.fields, 'Resident names', 'Module name');
+        expect(name.value).toBe('CHIMERA');
+        expect(name.children!.map((f) => [f.name, f.value])).toEqual([
+            ['Length', '7'],
+            ['Name', '"CHIMERA"'],
+            ['Entry point', '0'],
+        ]);
+    });
+});
+
+const install = gameDir('cncRemastered') && join(gameDir('cncRemastered')!, 'TIBERIAN_DAWN/CD1/INSTALL.EXE');
+describe.skipIf(!install)('Tiberian Dawn’s installer, a Windows 3 program', () => {
+    it('reads each segment’s relocations, and every import names a module it lists', () => {
+        const r = parse(new Uint8Array(readFileSync(install!)), 'INSTALL.EXE');
+        const modules = r.fields.find((f) => f.name === 'Module references')!.children!.map((f) => f.name);
+        expect(modules).toContain('KERNEL');
+        const records = all(r.fields).filter((f) => f.term === 'new_rlc');
+        expect(records.length).toBeGreaterThan(100);
+        const imported = records.filter((f) => /^(NRRORD|NRRNAM)$/.test(f.children![1].term!));
+        expect(imported.length).toBeGreaterThan(0);
+        for (const f of imported) expect(modules).toContain(f.children![3].value!.replace(/^\d+, /, ''));
     });
 });

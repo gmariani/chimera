@@ -6,6 +6,7 @@ import { peOffset } from './pe-sniff';
 import { viewResources } from './win-resource-view';
 import { languageName, namesForResources, resourceCounts, RESOURCE_TYPES } from './win-resources';
 import { readSignature, signedBy } from './pkcs7';
+import { dosHeader, dosStub } from './dos-header';
 import {
     certificateHeader,
     clrHeader,
@@ -16,7 +17,6 @@ import {
     debugKind,
     delayDescriptor,
     DIRECTORIES,
-    dosHeader,
     exportDirectory,
     fileHeader,
     flagWords,
@@ -1093,7 +1093,7 @@ const parser: FormatParser = {
         const mzEnd = Math.min(64, pe);
         fields.push({
             ...field('MZ header', 0, mzEnd, 'DOS’s header', 'What DOS reads to run the DOS stub, and where the Windows program’s own header is.', 'IMAGE_DOS_HEADER'),
-            children: dosHeader(b, mzEnd, pe),
+            children: dosHeader(b, mzEnd, pe, 'PE'),
         });
         let stubEnd = pe;
         let rich = false;
@@ -1331,34 +1331,6 @@ function peChecksum(data: Uint8Array, at: number): number {
     sum = (sum & 0xffff) + (sum >>> 16);
     sum = (sum & 0xffff) + (sum >>> 16);
     return (sum + data.length) >>> 0;
-}
-
-/**
- * The DOS stub's parts, when it's the usual one: code that prints a message with DOS's print function (INT 21h, function
- * 9), which prints up to a "$", and then quits.
- */
-function dosStub(data: Uint8Array, from: number, to: number): { children?: Field[] } {
-    const b = new Bytes(data);
-    const text = b.ascii(from, to - from);
-    const m = /This program[^$]{0,200}\$/.exec(text);
-    if (!m) return {};
-    const at = from + m.index;
-    const message = m[0]
-        .slice(0, -1)
-        .replace(/[\r\n]+/g, ' ')
-        .trim();
-    return {
-        children: fillGaps(
-            data,
-            [
-                ...(at > from ? [field('Code', from, at - from, bytesLabel(at - from), 'Prints the message below and quits, under DOS.')] : []),
-                field('Message', at, m[0].length, `"${message}"`, 'What the stub prints, ending with the "$" DOS’s print function stops at.'),
-            ],
-            from,
-            to,
-            'After the message'
-        ),
-    };
 }
 
 /** A list of names in a sentence. */

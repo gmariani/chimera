@@ -218,42 +218,6 @@ function version(b: Bytes, at: number, size: 1 | 2, name: string, note: string, 
     };
 }
 
-/** IMAGE_DOS_HEADER: what DOS reads to run the stub, and where the PE header is. Only the fields inside `end`. */
-export function dosHeader(b: Bytes, end: number, pe: number): Field[] {
-    const w = (at: number) => h(b.u16(at), 4);
-    const paragraphs = (at: number) => `${b.u16(at).toLocaleString('en-US')} paragraphs (${bytesLabel(b.u16(at) * 16)})`;
-    const zeros = (at: number, n: number) => (b.data.subarray(at, at + n).every((v) => v === 0) ? 'Zeros' : 'Not zeros');
-    const all = [
-        field('Signature', 0, 2, '"MZ"', 'Marks a DOS program. Every Windows program starts as one, so that DOS can say it needs Windows.', 'e_magic', '0x5A4D'),
-        field('Bytes in the last page', 2, 2, b.u16(2), 'How many bytes of the last 512-byte page are the DOS program’s: 0 for all of them.', 'e_cblp'),
-        field('Pages', 4, 2, b.u16(4), 'How many 512-byte pages DOS loads, this header included.', 'e_cp'),
-        field('Relocations', 6, 2, b.u16(6), 'How many places in the DOS program DOS changes to where it loaded it.', 'e_crlc'),
-        field('Header size', 8, 2, paragraphs(8), 'The DOS header’s size, in 16-byte paragraphs: the DOS program starts after it.', 'e_cparhdr', b.u16(8)),
-        field('Least extra memory', 0x0a, 2, paragraphs(0x0a), 'The memory the DOS program can’t run without beyond its own size, in 16-byte paragraphs.', 'e_minalloc', b.u16(0x0a)),
-        field('Most extra memory', 0x0c, 2, paragraphs(0x0c), 'The most memory it asks for beyond its own size, in 16-byte paragraphs.', 'e_maxalloc', b.u16(0x0c)),
-        field('Stack segment (SS)', 0x0e, 2, w(0x0e), 'Where the DOS program’s stack is, in paragraphs from where it’s loaded.', 'e_ss'),
-        field('Stack pointer (SP)', 0x10, 2, w(0x10), 'The top of the DOS program’s stack, in its segment.', 'e_sp'),
-        field('Checksum', 0x12, 2, b.u16(0x12) ? w(0x12) : 'Not set', 'Nothing checks it.', 'e_csum', w(0x12)),
-        field('Instruction pointer (IP)', 0x14, 2, w(0x14), 'Where the DOS program starts running, in its code segment.', 'e_ip'),
-        field('Code segment (CS)', 0x16, 2, w(0x16), 'The segment the DOS program starts running in, in paragraphs from where it’s loaded.', 'e_cs'),
-        field(
-            'Relocations at',
-            0x18,
-            2,
-            b.u16(0x18),
-            'Where the DOS relocations are, from the start of the file. Windows programs have it 0x40 or more, past the fields of a newer header.',
-            'e_lfarlc'
-        ),
-        field('Overlay number', 0x1a, 2, b.u16(0x1a), '0: the program itself, not an overlay.', 'e_ovno'),
-        field('Reserved', 0x1c, 8, zeros(0x1c, 8), 'Should be 0. Linkers and packers sometimes leave their mark here.', 'e_res'),
-        field('OEM ID', 0x24, 2, b.u16(0x24), 'Which maker the next field is for. Nothing uses it.', 'e_oemid'),
-        field('OEM information', 0x26, 2, b.u16(0x26), 'Nothing uses it.', 'e_oeminfo'),
-        field('Reserved', 0x28, 20, zeros(0x28, 20), 'Should be 0.', 'e_res2'),
-        field('PE header at', 0x3c, 4, pe, 'Where the Windows program’s header ("PE") is, counting from the start of the file.', 'e_lfanew', h(pe, 8)),
-    ];
-    return within(all, 0, end, 'Cut short by the PE header');
-}
-
 /** IMAGE_FILE_HEADER, after the "PE" signature. */
 export function fileHeader(b: Bytes, pe: number, symbolsNote: string): Field {
     const machine = b.u16(pe + 4);

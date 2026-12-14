@@ -1,4 +1,5 @@
-import { bytesLabel, field, fillGaps } from '../core/bytes';
+import { Bytes, bytesLabel, field, fillGaps } from '../core/bytes';
+import { dosHeader } from './dos-header';
 import type { FormatParser } from '../core/types';
 import { leOffset } from './le-sniff';
 import { readLinear } from './linear';
@@ -22,12 +23,8 @@ const parser: FormatParser = {
         const lin = readLinear(data, 0, at, stem, extender);
         const parts = [
             {
-                ...field('DOS header', 0, 0x40, '"MZ"'),
-                children: [
-                    field('Signature', 0, 2, '"MZ"'),
-                    field('DOS header fields', 2, 0x3a, bytesLabel(0x3a), 'For the stub, which DOS runs.'),
-                    field('Newer header at', 0x3c, 4, at.toLocaleString('en-US'), 'Where the linear header is.'),
-                ],
+                ...field('DOS header', 0, Math.min(0x40, at), '"MZ"', 'What DOS reads to run the stub, and where the linear header is.', 'IMAGE_DOS_HEADER'),
+                children: dosHeader(new Bytes(data), Math.min(0x40, at), at, lin.kind),
             },
             ...(at > 0x40
                 ? [

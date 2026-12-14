@@ -21,8 +21,9 @@ import type { Entry, Field, TableRow } from '../core/types';
  *
  * See IBM's "LX - Linear eXecutable Module Format Description" (1992; reprinted at
  * http://www.edm2.com/index.php/LX_-_Linear_eXecutable_Module_Format_Description; IBM's copyright, so facts only) for
- * the tables, and Open Watcom's exeflat.h (https://github.com/open-watcom/open-watcom-v2, bld/watcom/h; Sybase Open
- * Watcom Public License, facts only) for where LE differs. The byte order of LE's page numbers was worked out from
+ * the tables, whose names for their fields are the terms here, and Open Watcom's exeflat.h
+ * (https://github.com/open-watcom/open-watcom-v2, bld/watcom/h; Sybase Open Watcom Public License, facts only) for where
+ * LE differs. The byte order of LE's page numbers was worked out from
  * DOS/4GW programs (TD's and Counterstrike's README.EXE and installers).
  */
 
@@ -41,6 +42,19 @@ const OBJECT_FLAGS: [number, string][] = [
     [0x4000, 'conforming'],
     [0x8000, 'I/O privilege'],
 ];
+const OBJECT_FLAG_NOTES: Record<number, string> = {
+    0x0001: 'It can be read.',
+    0x0002: 'It can be written.',
+    0x0004: 'It can be run as code.',
+    0x0008: 'It holds resources.',
+    0x0010: 'It can be thrown away and loaded again.',
+    0x0020: 'Every process that loads it shares one copy.',
+    0x0040: 'Some of its pages are loaded when the module is.',
+    0x0080: 'Some of its pages are invalid.',
+    0x2000: 'Its code is 32-bit (the "big" bit of its segment).',
+    0x4000: 'Its code is conforming: it runs at the privilege of whatever calls it.',
+    0x8000: 'Its code may use the I/O instructions.',
+};
 const PAGE_KINDS = ['in the file', 'iterated (compressed)', 'invalid', 'zeros', 'a range'];
 const TARGETS = ['inside the program', 'imported by number', 'imported by name', 'an entry point'];
 
@@ -162,6 +176,87 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
         field('Heap', at + 0xa8, 4, bytesLabel(u(0xa8)), 'For 16-bit code.'),
         field('Stack', at + 0xac, 4, bytesLabel(u(0xac))),
     ];
+    // IBM's names for the header's fields, as its description of LX lays them out; LE's last-page size is Watcom's, which it doesn't name.
+    const terms: Record<number, string> = {
+        0x00: 'SIGNATURE',
+        0x02: 'B-ORD',
+        0x03: 'W-ORD',
+        0x04: 'FORMAT LEVEL',
+        0x08: 'CPU TYPE',
+        0x0a: 'OS TYPE',
+        0x0c: 'MODULE VERSION',
+        0x10: 'MODULE FLAGS',
+        0x14: 'MODULE # PAGES',
+        0x18: 'EIP OBJECT #',
+        0x1c: 'EIP',
+        0x20: 'ESP OBJECT #',
+        0x24: 'ESP',
+        0x28: 'PAGE SIZE',
+        0x30: 'FIXUP SECTION SIZE',
+        0x34: 'FIXUP SECTION CHECKSUM',
+        0x38: 'LOADER SECTION SIZE',
+        0x3c: 'LOADER SECTION CHECKSUM',
+        0x40: 'OBJECT TABLE OFF',
+        0x44: '# OBJECTS IN MODULE',
+        0x48: 'OBJECT PAGE TABLE OFF',
+        0x4c: 'OBJECT ITER PAGES OFF',
+        0x50: 'RESOURCE TABLE OFFSET',
+        0x54: '#RESOURCE TABLE ENTRIES',
+        0x58: 'RESIDENT NAME TBL OFF',
+        0x5c: 'ENTRY TABLE OFFSET',
+        0x60: 'MODULE DIRECTIVES OFF',
+        0x64: '# MODULE DIRECTIVES',
+        0x68: 'FIXUP PAGE TABLE OFF',
+        0x6c: 'FIXUP RECORD TABLE OFF',
+        0x70: 'IMPORT MODULE TBL OFF',
+        0x74: '# IMPORT MOD ENTRIES',
+        0x78: 'IMPORT PROC TBL OFF',
+        0x7c: 'PER-PAGE CHECKSUM OFF',
+        0x80: 'DATA PAGES OFFSET',
+        0x84: '#PRELOAD PAGES',
+        0x88: 'NON-RES NAME TBL OFF',
+        0x8c: 'NON-RES NAME TBL LEN',
+        0x90: 'NON-RES NAME TBL CKSM',
+        0x94: 'AUTO DS OBJECT #',
+        0x98: 'DEBUG INFO OFF',
+        0x9c: 'DEBUG INFO LEN',
+        0xa0: '#INSTANCE PRELOAD',
+        0xa4: '#INSTANCE DEMAND',
+        0xa8: 'HEAPSIZE',
+        0xac: 'STACKSIZE',
+    };
+    if (kind === 'LX') terms[0x2c] = 'PAGE OFFSET SHIFT';
+    // What each says, for those whose meaning the value alone doesn't give.
+    const notes: Record<number, string> = {
+        0x00: `Marks a linear executable: "LE" for DOS extenders’ programs and Windows drivers, "LX" for OS/2’s.`,
+        0x02: 'The byte order of its numbers: 0 for least significant first, as on Intel processors.',
+        0x03: 'The order of the 16-bit halves of its 32-bit numbers: 0 for least significant first.',
+        0x04: 'The version of the format: 0 is the only one.',
+        0x0a: 'The system it’s for. Watcom’s linker marks DOS/4GW programs as OS/2’s.',
+        0x0c: 'The module’s own version, as its maker set it.',
+        0x14: 'How many pages it has, in the file and not (zeros, invalid pages).',
+        0x18: 'Which object (counting from 1) it starts running in; 0 for a library with no start.',
+        0x20: 'Which object (counting from 1) its stack is in.',
+        0x28: 'How big each page is in memory: 4,096 bytes.',
+        0x34: 'A checksum of the fixups, or 0 for none.',
+        0x3c: 'A checksum of the loader tables, or 0 for none.',
+        0x44: 'How many entries the object table has.',
+        0x54: 'How many entries the resource table has.',
+        0x64: 'How many module directives there are.',
+        0x74: 'How many modules it imports from.',
+        0x84: 'How many of its pages are loaded when it is, not when first used.',
+        0x8c: 'How many bytes the non-resident names take.',
+        0x90: 'A checksum of the non-resident names, or 0 for none.',
+        0x9c: 'How many bytes the debug information takes.',
+        0xa0: 'How many pages of instance data to load when it is.',
+        0xa4: 'How many pages of instance data to load when first used.',
+        0xac: 'How big a stack to give it.',
+    };
+    for (const f of header) {
+        const term = terms[f.offset - at];
+        if (term) f.term = term;
+        if (!f.note && notes[f.offset - at]) f.note = notes[f.offset - at];
+    }
     if (headerEnd - at === 0xc4) {
         if (os === 4)
             header.push(
@@ -205,13 +300,19 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
             repeat('object pages', `Object ${o.n} is said to be pages ${o.first} to ${o.first + o.count - 1}, but there are ${plural(pageCount, 'page')}.`);
         objectFields.push({
             ...field(`Object ${o.n}`, e, 24, `${bytesLabel(o.size)}, ${words(o.flags, OBJECT_FLAGS)}`),
+            term: 'Object Table entry',
             children: [
-                field('Size in memory', e, 4, bytesLabel(o.size)),
-                field('Address', e + 4, 4, `0x${hex(o.address)}`, 'Where it’s meant to be loaded.'),
-                field('Flags', e + 8, 4, words(o.flags, OBJECT_FLAGS)),
-                field('First page', e + 12, 4, o.first),
-                field('Pages', e + 16, 4, o.count),
-                field('Reserved', e + 20, 4, b.u32(e + 20)),
+                field('Size in memory', e, 4, bytesLabel(o.size), 'How much memory it takes once loaded.', 'VIRTUAL SIZE', o.size),
+                field('Address', e + 4, 4, `0x${hex(o.address)}`, 'Where it’s meant to be loaded: the fixups correct addresses if it goes elsewhere.', 'RELOC BASE ADDR'),
+                {
+                    ...field('Flags', e + 8, 4, words(o.flags, OBJECT_FLAGS), 'What it holds, and how it may be used.', 'OBJECT FLAGS', `0x${hex(o.flags)}`),
+                    children: OBJECT_FLAGS.filter(([bit]) => o.flags & bit).map(([bit, w]) =>
+                        field(w[0].toUpperCase() + w.slice(1), e + 8, 4, 'Yes', OBJECT_FLAG_NOTES[bit], undefined, `0x${hex(bit, 4)}`)
+                    ),
+                },
+                field('First page', e + 12, 4, o.first, 'Its first page’s place in the page table, counting from 1.', 'PAGE TABLE INDEX'),
+                field('Pages', e + 16, 4, o.count, 'How many pages it has, one after another in the page table.', '# PAGE TABLE ENTRIES'),
+                field('Reserved', e + 20, 4, b.u32(e + 20), 'Should be 0.', 'RESERVED'),
             ],
         });
     }
@@ -238,12 +339,32 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
             const flag = data[e + 3];
             page = { n: i + 1, at: pagesAt + (number - 1) * pageSize, size: number === pageCount ? u(0x2c) : pageSize, kind: flag };
             if (flag === 0 && (number < 1 || number > pageCount)) repeat('page number', `Page ${i + 1} is said to be page ${number} in the file, which has ${plural(pageCount, 'page')}.`);
-            pageFields.push(field(`Page ${i + 1}`, e, 4, flag === 0 ? `page ${number} in the file` : (PAGE_KINDS[flag] ?? `kind ${flag}`)));
+            pageFields.push({
+                ...field(`Page ${i + 1}`, e, 4, flag === 0 ? `page ${number} in the file` : (PAGE_KINDS[flag] ?? `kind ${flag}`)),
+                children: [
+                    field('Page number', e, 3, number, 'Which page of the file it is, counting from 1: 3 bytes, most significant first (unlike everything else here).', undefined, number),
+                    field('Kind', e + 3, 1, PAGE_KINDS[flag] ?? `kind ${flag}`, '0 for a page in the file; the others as LX’s page flags.', undefined, flag),
+                ],
+            });
         } else {
             const off = b.u32(e) * 2 ** pageShift;
             const flag = b.u16(e + 6);
             page = { n: i + 1, at: flag === 1 ? base + u(0x4c) + off : pagesAt + off, size: b.u16(e + 4), kind: flag };
-            pageFields.push(field(`Page ${i + 1}`, e, 8, `${PAGE_KINDS[flag] ?? `kind ${flag}`}, ${bytesLabel(page.size)}`));
+            pageFields.push({
+                ...field(`Page ${i + 1}`, e, 8, `${PAGE_KINDS[flag] ?? `kind ${flag}`}, ${bytesLabel(page.size)}`, undefined, 'Object Page Table entry'),
+                children: [
+                    field(
+                        'Where',
+                        e,
+                        4,
+                        b.u32(e),
+                        `Where its bytes are, shifted left by the page offset shift, counting from the ${flag === 1 ? 'iterated pages' : 'data pages'}.`,
+                        'PAGE DATA OFFSET'
+                    ),
+                    field('Size', e + 4, 2, bytesLabel(page.size), 'How many of its bytes are in the file.', 'DATA SIZE', page.size),
+                    field('Kind', e + 6, 2, PAGE_KINDS[flag] ?? `kind ${flag}`, 'In the file, iterated (compressed), invalid, zeros, or a range.', 'FLAGS', flag),
+                ],
+            });
         }
         pageList.push(page);
     }
@@ -302,7 +423,10 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
             const count = data[p];
             const type = data[p + 1] & 0x7f;
             if (type === 0) {
-                bundles.push(field(`Unused ${ordinal}–${ordinal + count - 1}`, p, 2, `${count} numbers skipped`));
+                bundles.push({
+                    ...field(`Unused ${ordinal}–${ordinal + count - 1}`, p, 2, `${count} numbers skipped`),
+                    children: [field('Count', p, 1, count, 'How many entry numbers to skip.', 'CNT'), field('Type', p + 1, 1, 'Unused', '0: no entry points, only numbers skipped.', 'TYPE', 0)],
+                });
                 ordinal += count;
                 p += 2;
                 continue;
@@ -326,7 +450,23 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
                         : { ordinal: ordinal + i, object, offset: offsetIn }
                 );
             }
-            bundles.push(field(`Entries ${ordinal}–${ordinal + count - 1}`, p, size, `${['', '16-bit', '286 call gates', '32-bit', 'forwarded'][type]}${type < 4 ? `, in object ${object}` : ''}`));
+            bundles.push({
+                ...field(`Entries ${ordinal}–${ordinal + count - 1}`, p, size, `${['', '16-bit', '286 call gates', '32-bit', 'forwarded'][type]}${type < 4 ? `, in object ${object}` : ''}`),
+                children: [
+                    field('Count', p, 1, count, 'How many entry points the bundle has.', 'CNT'),
+                    field(
+                        'Type',
+                        p + 1,
+                        1,
+                        ['', '16-bit', '286 call gates', '32-bit', 'forwarded'][type],
+                        'What kind of entry points they are: 1 16-bit, 2 286 call gates, 3 32-bit, 4 forwarded to another module.',
+                        'TYPE',
+                        data[p + 1]
+                    ),
+                    field('Object', p + 2, 2, type === 4 ? 'Reserved' : object, type === 4 ? 'Should be 0 for forwarders.' : 'Which object they’re all in, counting from 1.', 'OBJECT'),
+                    field('Entries', p + 4, size - 4, `${count} of ${sizes[type]} bytes`, 'Each its flags, then where it is in the object (or, forwarded, which module and function).'),
+                ],
+            });
             ordinal += count;
             p += size;
         }
@@ -340,7 +480,23 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
     const targetCounts = [0, 0, 0, 0];
     if (inFile(fixupPages, (pageCount + 1) * 4) && inFile(fixupRecords)) {
         const starts = Array.from({ length: pageCount + 1 }, (_, i) => b.u32(fixupPages + i * 4));
-        fields.push({ ...field('Fixup page table', fixupPages, (pageCount + 1) * 4, plural(pageCount, 'page'), 'Where each page’s fixups start in the records, and where the last ends.') });
+        fields.push({
+            ...field('Fixup page table', fixupPages, (pageCount + 1) * 4, plural(pageCount, 'page'), 'Where each page’s fixups start in the records, and where the last ends.'),
+            ...(pageCount <= 20_000
+                ? {
+                      children: starts.map((v, i) =>
+                          field(
+                              i < pageCount ? `Page ${i + 1}` : 'End',
+                              fixupPages + i * 4,
+                              4,
+                              v.toLocaleString('en-US'),
+                              i < pageCount ? 'Where its fixups start in the fixup records.' : 'Where the last page’s fixups end.',
+                              'OFFSET FOR PAGE'
+                          )
+                      ),
+                  }
+                : {}),
+        });
         const records: Field[] = [];
         for (let i = 0; i < pageCount; i++) {
             const from = fixupRecords + starts[i];
@@ -390,7 +546,10 @@ export function readLinear(data: Uint8Array, base: number, at: number, stem: str
         for (let i = 0; i < u(0x74) && p < data.length; i++) {
             const n = data[p];
             imports.push(b.ascii(p + 1, n));
-            list.push(field(imports.at(-1)!, p, 1 + n));
+            list.push({
+                ...field(imports.at(-1)!, p, 1 + n),
+                children: [field('Length', p, 1, n, 'How many characters follow.', 'LEN'), field('Name', p + 1, n, `"${imports.at(-1)!}"`, 'The module’s name.', 'NAME')],
+            });
             p += 1 + n;
         }
         fields.push({ ...field('Imported modules', importTable, Math.min(p, data.length) - importTable, imports.join(', ')), children: list });

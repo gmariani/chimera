@@ -155,3 +155,32 @@ describe.skipIf(!CNC)('the programs Westwood bound to DOS/4GW', () => {
         );
     });
 });
+
+describe('Linear Executables’ parts, as IBM names them', () => {
+    it('names the header’s fields and each object’s as the LX description does', () => {
+        const r = le.parse(linearProgram({ lx: true }), { name: 'program.exe', names: [] }) as Parsed;
+        const header = r.fields.find((f) => f.name === 'LX header')!;
+        expect(header.children!.slice(0, 16).map((f) => f.term)).toEqual([
+            'SIGNATURE',
+            'B-ORD',
+            'W-ORD',
+            'FORMAT LEVEL',
+            'CPU TYPE',
+            'OS TYPE',
+            'MODULE VERSION',
+            'MODULE FLAGS',
+            'MODULE # PAGES',
+            'EIP OBJECT #',
+            'EIP',
+            'ESP OBJECT #',
+            'ESP',
+            'PAGE SIZE',
+            'PAGE OFFSET SHIFT',
+            'FIXUP SECTION SIZE',
+        ]);
+        const object = r.fields.find((f) => f.name === 'Object table')!.children![0];
+        expect(object.children!.map((f) => f.term)).toEqual(['VIRTUAL SIZE', 'RELOC BASE ADDR', 'OBJECT FLAGS', 'PAGE TABLE INDEX', '# PAGE TABLE ENTRIES', 'RESERVED']);
+        const page = r.fields.find((f) => f.name === 'Page table')!.children![0];
+        expect(page.children!.map((f) => f.term)).toEqual(['PAGE DATA OFFSET', 'DATA SIZE', 'FLAGS']);
+    });
+});
