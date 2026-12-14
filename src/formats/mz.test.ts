@@ -45,7 +45,7 @@ describe('DOS programs (MZ)', () => {
             ['Segments', '5 in TLINK’s table: 1 code, 1 overlaid, 3 data'],
         ]);
         const header = find(r.fields, 'Header')!.children!;
-        expect(find(header, 'Checksum')?.note).toBe('Matches: the file’s words add up to 0xFFFF.');
+        expect(find(header, 'Checksum')?.note).toBe('Matches: the file’s 16-bit words, this one included, add up to 0xFFFF.');
         expect(find(header, 'Stack pointer (SP)')?.note).toBe('The stack’s top is 256 bytes past the image, in the memory DOS adds.');
         expect(find(r.fields, 'Relocations')?.children?.map((f) => [f.name, f.value])).toEqual([['In segment 0x0000', '2 places']]);
         expect(find(r.fields, 'Program image')?.children?.map((f) => [f.name, f.offset, f.length, f.value])).toEqual([

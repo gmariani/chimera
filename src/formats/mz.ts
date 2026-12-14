@@ -26,7 +26,8 @@ import { mzLayout } from './mz-sniff';
  * II's 1.07 patch is one).
  *
  * The header follows Microsoft's MS-DOS Programmer's Reference (and Ralf
- * Brown's notes on INT 21h function 4Bh). The overlays follow Borland's
+ * Brown's notes on INT 21h function 4Bh); its fields' terms are the names
+ * winnt.h gives them in IMAGE_DOS_HEADER. The overlays follow Borland's
  * run-time library (SE.ASM), as LoadBorlandOverlays.java reads them:
  * https://github.com/GeReV/ghidra_scripts/blob/main/LoadBorlandOverlays.java.
  * Nothing here runs the code.
@@ -163,26 +164,46 @@ const parser: FormatParser = {
                 value: `"${signature}"`,
                 note: `The fields DOS reads. The whole header, relocations and all, is ${bytesLabel(headerSize)}.`,
                 children: [
-                    field('Signature', 0, 2, `"${signature}"`, signature === 'ZM' ? 'Reversed: early DOS took either.' : undefined),
-                    field('Bytes in the last page', 2, 2, lastPage, lastPage ? undefined : '0: the last page is full.'),
-                    field('Pages', 4, 2, pages, `Of 512 bytes, counting the header: ${bytesLabel(imageEnd)} in all.`),
-                    field('Relocations', 6, 2, relocations),
-                    field('Header size', 8, 2, `${b.u16(8)} paragraphs`, `In 16-byte steps: ${bytesLabel(headerSize)}.`),
+                    field(
+                        'Signature',
+                        0,
+                        2,
+                        `"${signature}"`,
+                        signature === 'ZM' ? 'Reversed: early DOS took either.' : 'Marks a DOS program: the initials of Mark Zbikowski, who designed the format.',
+                        'e_magic',
+                        signature === 'ZM' ? '0x4D5A' : '0x5A4D'
+                    ),
+                    field('Bytes in the last page', 2, 2, lastPage, lastPage ? 'How many bytes of the last 512-byte page are the program’s.' : '0: the last page is full.', 'e_cblp'),
+                    field('Pages', 4, 2, pages, `How many 512-byte pages DOS loads, counting the header: ${bytesLabel(imageEnd)} in all.`, 'e_cp'),
+                    field('Relocations', 6, 2, relocations, 'How many places in the image hold a segment, which DOS changes to where it loaded the program.', 'e_crlc'),
+                    field(
+                        'Header size',
+                        8,
+                        2,
+                        `${b.u16(8)} paragraphs (${bytesLabel(headerSize)})`,
+                        'The header’s size, relocations included, in 16-byte paragraphs: the image starts after it.',
+                        'e_cparhdr',
+                        b.u16(8)
+                    ),
                     field(
                         'Least extra memory',
                         0x0a,
                         2,
                         `${minAlloc} paragraphs`,
-                        minAlloc ? `${bytesLabel(minAlloc * 16)} after the image, which it can’t run without.` : 'It needs none beyond its image.'
+                        minAlloc ? `The memory it can’t run without beyond its image, in 16-byte paragraphs: ${bytesLabel(minAlloc * 16)}.` : 'It needs no memory beyond its image.',
+                        'e_minalloc',
+                        minAlloc
                     ),
                     field(
                         'Most extra memory',
                         0x0c,
                         2,
                         maxAlloc === 0xffff ? 'All there is' : `${maxAlloc} paragraphs`,
-                        maxAlloc === 0xffff ? '0xFFFF: as much as DOS has.' : bytesLabel(maxAlloc * 16)
+                        maxAlloc === 0xffff ? '0xFFFF: as much as DOS has.' : `The most memory it asks for beyond its image, in 16-byte paragraphs: ${bytesLabel(maxAlloc * 16)}.`,
+                        'e_maxalloc',
+                        `0x${maxAlloc.toString(16).toUpperCase().padStart(4, '0')}`
                     ),
-                    field('Stack segment (SS)', 0x0e, 2, seg(ss), 'From the start of the image.'),
+                    field('Stack segment (SS)', 0x0e, 2, seg(ss), 'Where the stack is, in paragraphs from the start of the image.', 'e_ss'),
                     field(
                         'Stack pointer (SP)',
                         0x10,
@@ -192,19 +213,33 @@ const parser: FormatParser = {
                             ? `The stack’s top is ${bytesLabel(stackTop - imageSize)} past the image, in the memory DOS adds.`
                             : stackTop > 0
                               ? 'The stack’s top is inside the image.'
-                              : 'The stack’s top is before the image.'
+                              : 'The stack’s top is before the image.',
+                        'e_sp'
                     ),
                     field(
                         'Checksum',
                         0x12,
                         2,
                         checksum ? seg(checksum) : 'Not set',
-                        checksum ? (sum === 0xffff ? 'Matches: the file’s words add up to 0xFFFF.' : 'Doesn’t match the file, which nothing checks.') : undefined
+                        checksum
+                            ? sum === 0xffff
+                                ? 'Matches: the file’s 16-bit words, this one included, add up to 0xFFFF.'
+                                : 'Doesn’t match the file, which nothing checks. With it, the file’s 16-bit words should add up to 0xFFFF.'
+                            : 'Set, the file’s 16-bit words would add up to 0xFFFF with it. Nothing checks it, and most linkers leave it 0.',
+                        'e_csum',
+                        seg(checksum)
                     ),
-                    field('Instruction pointer (IP)', 0x14, 2, seg(ip)),
-                    field('Code segment (CS)', 0x16, 2, seg(cs), `Where it starts running, from the start of the image: ${at(cs, ip)}.`),
-                    field('Relocations at', 0x18, 2, relocationsAt),
-                    field('Overlay number', 0x1a, 2, overlayNumber, overlayNumber ? 'Not 0: an overlay for another program, not a program of its own.' : '0: the program itself.'),
+                    field('Instruction pointer (IP)', 0x14, 2, seg(ip), 'Where it starts running, in its code segment.', 'e_ip'),
+                    field('Code segment (CS)', 0x16, 2, seg(cs), `The segment it starts running in, in paragraphs from the start of the image: it starts at ${at(cs, ip)}.`, 'e_cs'),
+                    field('Relocations at', 0x18, 2, relocationsAt, 'Where the list of relocations is, from the start of the file.', 'e_lfarlc'),
+                    field(
+                        'Overlay number',
+                        0x1a,
+                        2,
+                        overlayNumber,
+                        overlayNumber ? 'Not 0: an overlay for another program, not a program of its own.' : '0: the program itself, not an overlay.',
+                        'e_ovno'
+                    ),
                 ],
             },
         ];
@@ -221,7 +256,7 @@ const parser: FormatParser = {
         // A newer header's offset, where a plain DOS program's relocations don't cover it.
         const lfanew = b.u32(0x3c);
         if (headerSize >= 0x40 && (!relocations || relocationsAt >= 0x40) && lfanew && !(made && 0x1c + made.length > 0x3c))
-            fields.push(field('Newer header at', 0x3c, 4, lfanew, 'Where a Windows or OS/2 program’s own header would be. There’s none there: this one is for DOS alone.'));
+            fields.push(field('Newer header at', 0x3c, 4, lfanew, 'Where a Windows or OS/2 program’s own header would be. There’s none there: this one is for DOS alone.', 'e_lfanew'));
         // The rest of the header: zeros, or bytes that nothing points to (DOS doesn't load them).
         const headerFields = fields.toSorted((x, y) => x.offset - y.offset);
         const header: Field[] = [];
