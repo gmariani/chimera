@@ -29,6 +29,14 @@ const SYSTEMS: Record<number, string> = {
     255: 'unknown',
 };
 const FLAGS = { text: 1, headerCrc: 2, extra: 4, name: 8, comment: 16 };
+/** FLG's bits: each one's name in words, RFC 1952's name, and what it means when set. */
+const FLAG_BITS: [number, string, string, string][] = [
+    [1, 'Text', 'FTEXT', 'The file is probably text. Only a hint: readers needn’t heed it.'],
+    [2, 'Header CRC', 'FHCRC', 'A CRC-16 of the header comes just before the compressed data.'],
+    [4, 'Extra field', 'FEXTRA', 'An extra field follows the header: its length, then subfields.'],
+    [8, 'Name', 'FNAME', 'The original file’s name follows, ending with a zero byte.'],
+    [16, 'Comment', 'FCOMMENT', 'A comment follows, ending with a zero byte.'],
+];
 
 const latin1 = new TextDecoder('latin1');
 
@@ -53,22 +61,56 @@ const parser: FormatParser = {
                 break;
             }
             const time = view.getUint32(at + 4, true);
+            const hex2 = (v: number) => `0x${v.toString(16).toUpperCase().padStart(2, '0')}`;
+            const xfl = data[at + 8];
             children.push(
-                field('Signature', at, 2, '1F 8B'),
-                field('Method', at + 2, 1, '8: Deflate'),
+                field('Signature', at, 1, hex2(0x1f), 'The first of the two bytes every gzip member starts with.', 'ID1'),
+                field('Signature', at + 1, 1, hex2(0x8b), 'The second.', 'ID2'),
+                field('Method', at + 2, 1, 'Deflate', 'How the data is compressed: 8, Deflate (RFC 1951), is the only method defined.', 'CM', 8),
+                {
+                    ...field(
+                        'Flags',
+                        at + 3,
+                        1,
+                        FLAG_BITS.filter(([b]) => flags & b)
+                            .map(([, n]) => n)
+                            .join(', ') || 'None',
+                        'Which of the optional parts follow the header.',
+                        'FLG',
+                        hex2(flags)
+                    ),
+                    children: [
+                        ...FLAG_BITS.map(([b, n, t, meaning]) => field(n, at + 3, 1, flags & b ? 'Yes' : 'No', meaning, t, flags & b ? 1 : 0)),
+                        ...(flags & 0xe0 ? [field('Reserved', at + 3, 1, hex2(flags & 0xe0), 'Bits 5 to 7 are reserved, and must be 0.', 'reserved')] : []),
+                    ],
+                },
                 field(
-                    'Flags',
-                    at + 3,
-                    1,
-                    `0x${flags.toString(16).padStart(2, '0')}`,
-                    Object.entries(FLAGS)
-                        .filter(([, b]) => flags & b)
-                        .map(([k]) => k)
-                        .join(', ') || 'none'
+                    'Modified',
+                    at + 4,
+                    4,
+                    time ? new Date(time * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC') : 'Not given',
+                    'When the original file was last changed, in seconds since 1970; 0 when not given.',
+                    'MTIME',
+                    time
                 ),
-                field('Modified', at + 4, 4, time ? new Date(time * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC') : 'not given'),
-                field('Extra flags', at + 8, 1, data[at + 8] === 2 ? '2: smallest' : data[at + 8] === 4 ? '4: fastest' : data[at + 8]),
-                field('Made on', at + 9, 1, SYSTEMS[data[at + 9]] ?? `system ${data[at + 9]}`)
+                field(
+                    'Extra flags',
+                    at + 8,
+                    1,
+                    xfl === 2 ? 'Smallest: compressed as tightly as it can be' : xfl === 4 ? 'Fastest: compressed as quickly as it can be' : xfl ? String(xfl) : 'None',
+                    'For Deflate, how hard the compressor worked: 2 for the smallest, 4 for the fastest.',
+                    'XFL',
+                    xfl
+                ),
+                field(
+                    'Made on',
+                    at + 9,
+                    1,
+                    SYSTEMS[data[at + 9]] ?? `system ${data[at + 9]}`,
+                    'The file system it was compressed on, which says how its name and line ends are written.',
+                    'OS',
+                    data[at + 9]
+                )
             );
             if (flags & 0xe0) warnings.push(`Member ${member + 1} has flags set that RFC 1952 reserves (0x${(flags & 0xe0).toString(16)}): readers are to refuse it.`);
             at += 10;
@@ -76,14 +118,29 @@ const parser: FormatParser = {
                 const end = data.indexOf(0, at);
                 if (end < 0) throw new Error(`Member ${member + 1}’s ${what} never ends: it runs to the end of the file.`);
                 const s = latin1.decode(data.subarray(at, end));
-                children.push(field(what[0].toUpperCase() + what.slice(1), at, end + 1 - at, s, 'Ending in a NUL.'));
+                children.push(
+                    field(
+                        what === 'name' ? 'Name' : 'Comment',
+                        at,
+                        end + 1 - at,
+                        s,
+                        what === 'name' ? 'The original file’s name, in ISO 8859-1 (Latin-1), ending with a zero byte.' : 'A comment for people, in ISO 8859-1 (Latin-1), ending with a zero byte.',
+                        what === 'name' ? 'FNAME' : 'FCOMMENT'
+                    )
+                );
                 at = end + 1;
                 return s;
             };
             if (flags & FLAGS.extra) {
                 const length = view.getUint16(at, true);
                 if (at + 2 + length > data.length) throw new Error(`Member ${member + 1}’s extra field runs past the end of the file.`);
-                children.push(field('Extra field', at, 2 + length, bytesLabel(length)));
+                children.push({
+                    ...field('Extra field', at, 2 + length, bytesLabel(length), 'Subfields, each two letters naming it, its length, and its data.', 'FEXTRA'),
+                    children: [
+                        field('Length', at, 2, bytesLabel(length), 'How many bytes of subfields follow.', 'XLEN', length),
+                        ...(length ? [field('Subfields', at + 2, length, bytesLabel(length), 'Each SI1 and SI2 (two letters), LEN, and that many bytes.')] : []),
+                    ],
+                });
                 at += 2 + length;
             }
             const name = flags & FLAGS.name ? text('name') : null;
@@ -93,7 +150,16 @@ const parser: FormatParser = {
                 const stored = view.getUint16(at, true);
                 const actual = crc32(data.subarray(start, at)) & 0xffff;
                 if (stored !== actual) warnings.push(`Member ${member + 1}’s header CRC is 0x${stored.toString(16)}, but its header’s is 0x${actual.toString(16)}.`);
-                children.push(field('Header CRC', at, 2, `0x${stored.toString(16)}`));
+                children.push(
+                    field(
+                        'Header CRC',
+                        at,
+                        2,
+                        `0x${stored.toString(16).toUpperCase().padStart(4, '0')}${stored === actual ? ' (matches)' : ''}`,
+                        'The low 16 bits of the CRC-32 of the header before it.',
+                        'CRC16'
+                    )
+                );
                 at += 2;
             }
             const ends: { at?: number } = {};
@@ -101,7 +167,7 @@ const parser: FormatParser = {
             const out = inflate(data.subarray(at), 0, undefined, { raw: true, ends, partial });
             if (partial.problem || ends.at === undefined) {
                 warnings.push(`Member ${member + 1}’s compressed data is damaged: ${partial.problem ?? 'it never ends'} What came before is shown.`);
-                children.push(field('Compressed data', at, data.length - at, bytesLabel(data.length - at)));
+                children.push(field('Compressed data', at, data.length - at, bytesLabel(data.length - at), 'Deflate data (RFC 1951).', 'compressed blocks'));
                 parts.push(out);
                 total += out.length;
                 fields.push({ name: `Member ${member + 1}`, offset: start, length: data.length - start, children });
@@ -109,7 +175,7 @@ const parser: FormatParser = {
                 member++;
                 break;
             }
-            children.push(field('Compressed data', at, ends.at, `${bytesLabel(ends.at)}, ${bytesLabel(out.length)} once uncompressed`));
+            children.push(field('Compressed data', at, ends.at, `${bytesLabel(ends.at)}, ${bytesLabel(out.length)} once uncompressed`, 'Deflate data (RFC 1951).', 'compressed blocks'));
             at += ends.at;
             if (at + 8 > data.length) {
                 warnings.push(`Member ${member + 1} ends without its CRC and size: the file has been cut short.`);
@@ -124,11 +190,21 @@ const parser: FormatParser = {
             const actual = crc32(out);
             if (crc !== actual) warnings.push(`Member ${member + 1}’s CRC-32 is 0x${crc.toString(16)}, but what it holds has 0x${actual.toString(16)}: it’s damaged, or was changed.`);
             if (size !== out.length % 2 ** 32) warnings.push(`Member ${member + 1} says it holds ${size.toLocaleString('en-US')} bytes, but it holds ${out.length.toLocaleString('en-US')}.`);
-            children.push(field('CRC-32', at, 4, `0x${crc.toString(16).padStart(8, '0')}`), field('Size', at + 4, 4, bytesLabel(size)));
+            children.push(
+                field(
+                    'CRC-32',
+                    at,
+                    4,
+                    `0x${crc.toString(16).toUpperCase().padStart(8, '0')}${crc === actual ? ' (matches)' : ''}`,
+                    'The CRC-32 of the uncompressed data, to check it came out right.',
+                    'CRC32'
+                ),
+                field('Size', at + 4, 4, bytesLabel(size), 'How many bytes the uncompressed data has, modulo 2³² (so a file of 4 GB or more wraps around).', 'ISIZE', size)
+            );
             at += 8;
             parts.push(out);
             total += out.length;
-            fields.push({ name: `Member ${member + 1}`, offset: start, length: at - start, value: name ?? bytesLabel(out.length), children });
+            fields.push({ name: `Member ${member + 1}`, offset: start, length: at - start, value: name ?? bytesLabel(out.length), term: 'member', children });
             member++;
         }
         if (!member) throw new Error('This isn’t gzip: no member could be read.');
