@@ -91,9 +91,7 @@ export function OpenPanel({ onOpen, onOpenFolder }: { onOpen: (file: OpenFile) =
                     }}
                     onDragLeave={() => setDragging(false)}
                     onDrop={drop}>
-                    <h1 className='display-4 bd-title mb-3'>
-                        What's inside this <em>file</em>?
-                    </h1>
+                    <h1 className='display-4 bd-title mb-3'>.chimera</h1>
                     <p className='lead text-body-secondary mb-4'>
                         Drop a file here to see how it's put together: every field, what it means, and the bytes behind it. Archives open up so you can look inside each file they hold, and pull any of
                         it out.

@@ -231,13 +231,6 @@ html {
     letter-spacing: -0.02em;
 }
 
-/* A word set in italic serif, for emphasis in a headline. */
-.bd-title em {
-    font-family: Georgia, 'Times New Roman', serif;
-    font-weight: 400;
-    letter-spacing: 0;
-}
-
 .bd-content dl > dt {
     text-align: end;
     font-weight: 600;
