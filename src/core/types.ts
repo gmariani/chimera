@@ -213,7 +213,7 @@ export type Preview =
           /** Show this many lines, the rest scrolling inside: for a long outline with more previews below it. */
           maxLines?: number;
           /** What it's written in, for coloring its syntax. */
-          language?: 'xml';
+          language?: 'xml' | 'html';
       }
     /** Rows of values in groups, to filter and sort; a cell can name files to open. */
     | { kind: 'table'; columns: TableColumn[]; groups: string[]; rows: TableRow[] }

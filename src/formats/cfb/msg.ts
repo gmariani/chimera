@@ -1371,13 +1371,14 @@ export function messagePreviews(m: MsgMessage): { title: string; preview: Previe
             title: 'Message',
             preview: {
                 kind: 'text',
-                text: `${lines.join('\n')}\n\n${body || (html ? '(Only an HTML body: it’s under Properties.)' : m.rtf ? '(Only an RTF body: it’s under Contents, as body.rtf.)' : '(No body.)')}`,
+                text: `${lines.join('\n')}\n\n${body || (html ? '(Only an HTML body: it’s below.)' : m.rtf ? '(Only an RTF body: it’s under Contents, as body.rtf.)' : '(No body.)')}`,
             },
         },
     ];
     const headers = text(0x007d);
     if (headers) items.push({ title: 'Mail headers', preview: { kind: 'text', text: headers } });
-    if (html && !body) items.push({ title: 'Body (HTML)', preview: { kind: 'text', text: html } });
+    // The HTML body as its source, colored, even beside a text body: the two can differ, and what the HTML holds (links, pictures fetched from elsewhere) is what Outlook shows.
+    if (html) items.push({ title: 'Body (HTML)', preview: { kind: 'text', text: html, language: 'html', maxLines: 40 } });
     const rows: { group: string; cells: Record<string, string> }[] = [];
     const add = (group: string, props: MsgProperty[]) => {
         for (const p of props)

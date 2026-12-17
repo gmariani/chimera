@@ -11,9 +11,11 @@ export const MOST_PIECES = 20_000;
 /**
  * XML (and XMP, and XFA) cut into pieces, every character in exactly one: markup and its names, attributes and their
  * values, comments, declarations and processing instructions, CDATA, entities, and the text between. Something left
- * unclosed at the end is text.
+ * unclosed at the end is text. With `html`, what's inside <script> and <style> is text up to their end tag, as HTML
+ * reads it: it isn't markup, and a < in it isn't a tag. (HTML's other differences, such as names in any case,
+ * attributes without quotes and Outlook's <![if …]> blocks, already come out right.)
  */
-export function xmlPieces(text: string): [XmlPiece, string][] {
+export function xmlPieces(text: string, { html = false }: { html?: boolean } = {}): [XmlPiece, string][] {
     const out: [XmlPiece, string][] = [];
     const push = (kind: XmlPiece, s: string) => {
         if (!s) return;
@@ -64,14 +66,23 @@ export function xmlPieces(text: string): [XmlPiece, string][] {
             i++;
             continue;
         }
-        push('punctuation', tag[0].startsWith('</') ? '</' : '<');
+        const closing = tag[0].startsWith('</');
+        push('punctuation', closing ? '</' : '<');
         push('tag', tag[1]);
         i += tag[0].length;
+        const raw = html && !closing && /^(script|style)$/i.test(tag[1]) ? tag[1].toLowerCase() : null;
         while (i < n) {
             const c = text[i];
             if (c === '>') {
                 push('punctuation', '>');
                 i++;
+                // The script's or style sheet's own text, up to its end tag (or the end, if it has none).
+                if (raw) {
+                    const end = text.toLowerCase().indexOf(`</${raw}`, i);
+                    const s = end < 0 ? text.slice(i) : text.slice(i, end);
+                    push('text', s);
+                    i += s.length;
+                }
                 break;
             }
             if (c === '/' && text[i + 1] === '>') {

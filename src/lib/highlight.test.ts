@@ -45,6 +45,21 @@ describe('XML highlighting', () => {
             ).toBe(text);
     });
 
+    it('reads what’s inside <style> and <script> as text, as HTML does', () => {
+        const html = '<style>p > a { color: red }</style><SCRIPT>if (a < b) x = "<b>";</SCRIPT><p class=x>&nbsp;Hi</p>';
+        const pieces = xmlPieces(html, { html: true });
+        expect(pieces.map(([, s]) => s).join('')).toBe(html);
+        expect(pieces).toContainEqual(['text', 'p > a { color: red }']);
+        expect(pieces).toContainEqual(['text', 'if (a < b) x = "<b>";']);
+        expect(pieces.filter(([k]) => k === 'tag').map(([, s]) => s)).toEqual(['style', 'style', 'SCRIPT', 'SCRIPT', 'p', 'p']);
+        expect(pieces).toContainEqual(['attribute', 'class']);
+        expect(pieces).toContainEqual(['entity', '&nbsp;']);
+        // Without its end tag, the rest is the script's.
+        expect(xmlPieces('<script>a < b', { html: true }).at(-1)).toEqual(['text', 'a < b']);
+        // As XML, the same is markup.
+        expect(xmlPieces('<style>a<b>c</b></style>').filter(([k]) => k === 'tag').length).toBe(4);
+    });
+
     it('knows XML by how it starts', () => {
         expect(looksLikeXml('﻿  <?xml version="1.0"?><a/>')).toBe(true);
         expect(looksLikeXml('<?xpacket begin="?>')).toBe(true);

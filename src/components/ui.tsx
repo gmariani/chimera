@@ -57,8 +57,8 @@ export function SectionTitle({ children, className = '' }: { children: ReactNode
 }
 
 /** Preformatted text; with `maxLines`, that many lines show and the rest scroll inside. */
-export function CodeBlock({ children, copy, maxLines, language }: { children: string; copy?: boolean; maxLines?: number; language?: 'xml' }) {
-    const pieces = language === 'xml' ? xmlPieces(children) : null;
+export function CodeBlock({ children, copy, maxLines, language }: { children: string; copy?: boolean; maxLines?: number; language?: 'xml' | 'html' }) {
+    const pieces = language ? xmlPieces(children, { html: language === 'html' }) : null;
     const plainFrom = pieces && pieces.length > MOST_PIECES ? pieces.slice(0, MOST_PIECES).reduce((n, [, s]) => n + s.length, 0) : children.length;
     return (
         <div className='bd-code-snippet'>
