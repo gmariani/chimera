@@ -3,16 +3,29 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Parsed } from '../core/types';
+import type { Field, Parsed } from '../core/types';
 import { gameDir, gameFile } from '../testing/game-data';
-import { authenticode, certificate, certificateBag } from '../testing/samples';
+import { authenticode, certificate, certificateBag, der, derOid } from '../testing/samples';
 import { detect } from './index';
 import { inspect } from './inspect';
 import pe from './pe';
 import pkcs7 from './pkcs7';
 
-const parse = (data: Uint8Array) => pkcs7.parse(data, { name: 'signature.p7s', names: [] }) as Parsed;
+const parse = (data: Uint8Array | number[]) => pkcs7.parse(Uint8Array.from(data), { name: 'signature.p7s', names: [] }) as Parsed;
 const summary = (r: Parsed) => Object.fromEntries(r.summary);
+/** Every field, depth first. */
+const all = (fields: Field[]): Field[] => fields.flatMap((f) => [f, ...all(f.children ?? [])]);
+const byTerm = (r: Parsed, term: string) => all(r.fields).find((f) => f.term === term)!;
+/** Each DER value as OpenSSL's asn1parse lists it: where it starts, its header's length, its contents' length. */
+const values = (r: Parsed) =>
+    all(r.fields)
+        .filter((f) => f.children?.[0]?.term === 'identifier octets')
+        .map((f) => {
+            const length = f.children![1];
+            const header = length.offset + length.length - f.offset;
+            return `${f.offset}:${header}:${f.length - header}`;
+        });
+const text = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
 
 describe('signatures and certificates (PKCS #7, X.509)', () => {
     it('reads an Authenticode signature: who signed, the program’s hash, when, every byte marked', async () => {
@@ -93,6 +106,154 @@ describe('signatures and certificates (PKCS #7, X.509)', () => {
     });
 });
 
+describe('the structure: every value as DER writes it, named as its specification does', () => {
+    it('breaks each value into its tag, length and contents, and names it by RFC 5280', () => {
+        const data = certificate();
+        const r = parse(data);
+        // Every byte is in exactly one innermost field: a tag, a length, or contents.
+        const leaves = all(r.fields).filter((f) => !f.children?.length);
+        const covered = new Uint8Array(data.length);
+        for (const f of leaves) for (let i = f.offset; i < f.offset + f.length; i++) covered[i]++;
+        expect([...covered].every((v) => v === 1)).toBe(true);
+
+        expect(r.fields[0].term).toBe('Certificate');
+        const serial = byTerm(r, 'serialNumber');
+        expect([serial.value, serial.raw]).toEqual(['1234', '4660']);
+        expect(serial.children!.map((f) => [f.term, f.raw])).toEqual([
+            ['identifier octets', '0x02'],
+            ['length octets', '2'],
+            ['contents octets', '4660'],
+        ]);
+        expect(serial.children![0].facts).toContainEqual(['Form', 'primitive: it is one value (bit 6 clear)']);
+        // The whole certificate's length is in the long form: 0x82 and two bytes.
+        const length = r.fields[0].children![1];
+        expect([length.length, length.facts]).toEqual([3, [['Form', 'long: 0x82 says 2 bytes of length follow']]]);
+        expect(byTerm(r, 'notBefore').value).toBe('2020-01-01 00:00:00 UTC');
+        expect(byTerm(r, 'issuer').value).toBe('Chimera Test CA');
+        expect(byTerm(r, 'AttributeTypeAndValue').name).toBe('Common name');
+        // The DER inside: the RSA key in its BIT STRING, the extension in its OCTET STRING.
+        expect(byTerm(r, 'RSAPublicKey').value).toBe('RSA, 1024 bits');
+        expect(byTerm(r, 'publicExponent').value).toBe('65,537');
+        expect(byTerm(r, 'unused bits').value).toBe('0');
+        expect(byTerm(r, 'ExtKeyUsageSyntax').value).toBe('code signing');
+        expect(byTerm(r, 'Extension').name).toBe('Extended key usage');
+    });
+
+    it('names Authenticode’s parts and the signer’s, by Microsoft’s document and RFC 5652', () => {
+        const r = parse(authenticode());
+        expect(r.fields[0].term).toBe('ContentInfo');
+        expect(byTerm(r, 'SignedData').name).toBe('Signed data');
+        expect(byTerm(r, 'SpcIndirectDataContent')).toBeDefined();
+        expect(byTerm(r, 'digest').value).toBe('AB'.repeat(32));
+        expect(byTerm(r, 'programName').value).toBe('Chimera Sample');
+        expect(byTerm(r, 'unicode').value).toBe('Chimera Sample');
+        expect(byTerm(r, 'MessageDigest').value).toBe('CD'.repeat(32));
+        expect(byTerm(r, 'SigningTime').value).toBe('2021-06-15 12:00:00 UTC');
+        expect(byTerm(r, 'sid').value).toBe('Chimera Test CA’s, serial 1234');
+    });
+
+    it('names what’s inside each extension RFC 5280 has', () => {
+        const extension = (oid: string, value: number[], critical = false) => der(0x30, derOid(oid), ...(critical ? [der(0x01, [0xff])] : []), der(0x04, value));
+        const r = parse(
+            certificate({
+                extensions: [
+                    extension('2.5.29.19', der(0x30, der(0x01, [0xff]), der(0x02, [0])), true),
+                    // digitalSignature and keyCertSign: bits 0 and 5, with 1 unused bit.
+                    extension('2.5.29.15', der(0x03, [1, 0x84]), true),
+                    extension('2.5.29.14', der(0x04, [1, 2, 3, 4])),
+                    extension('2.5.29.35', der(0x30, der(0x80, [5, 6, 7, 8]))),
+                    extension('2.5.29.17', der(0x30, der(0x82, text('example.com')), der(0x87, [192, 0, 2, 1]))),
+                    extension('2.5.29.31', der(0x30, der(0x30, der(0xa0, der(0xa0, der(0x86, text('http://example.com/ca.crl'))))))),
+                    extension('2.5.29.32', der(0x30, der(0x30, derOid('2.23.140.1.4.1'), der(0x30, der(0x30, derOid('1.3.6.1.5.5.7.2.1'), der(0x16, text('http://example.com/cps'))))))),
+                    extension('1.3.6.1.5.5.7.1.1', der(0x30, der(0x30, derOid('1.3.6.1.5.5.7.48.1'), der(0x86, text('http://ocsp.example.com'))))),
+                ],
+            })
+        );
+        expect(r.warnings).toEqual([]);
+        expect(byTerm(r, 'BasicConstraints').value).toBe('may vouch for others, through at most 0 more');
+        expect(byTerm(r, 'critical').value).toBe('Yes');
+        expect(byTerm(r, 'KeyUsage').value).toBe('signing, signing certificates');
+        expect(byTerm(r, 'SubjectKeyIdentifier').value).toBe('01020304');
+        expect(byTerm(r, 'keyIdentifier').value).toBe('05060708');
+        expect(byTerm(r, 'GeneralNames').value).toBe('example.com, 192.0.2.1');
+        expect(byTerm(r, 'CRLDistributionPoints').value).toBe('http://example.com/ca.crl');
+        expect(byTerm(r, 'CertificatePolicies').value).toBe('code signing (CA/Browser Forum)');
+        expect(byTerm(r, 'cPSuri').value).toBe('http://example.com/cps');
+        expect(byTerm(r, 'AccessDescription').value).toBe('http://ocsp.example.com');
+    });
+
+    it('takes VeriSign’s 1996 zero after an extension’s DER quietly', () => {
+        const r = parse(certificate({ extensions: [der(0x30, derOid('2.5.29.4'), der(0x04, [...der(0x30, der(0x02, [1])), 0]))] }));
+        expect(r.warnings).toEqual([]);
+        expect(all(r.fields).find((f) => f.name === 'Zeros')!.length).toBe(1);
+    });
+
+    it('says when a certificate breaks RFC 5280’s rules', () => {
+        const eku = der(0x30, derOid('2.5.29.37'), der(0x04, der(0x30, derOid('1.3.6.1.5.5.7.3.3'))));
+        expect(parse(certificate({ signedWith: '1.2.840.113549.1.1.5' })).warnings).toEqual([
+            'Certificate 1 (“Chimera Sample”) says it’s signed with SHA-256 with RSA inside what’s signed, but SHA-1 with RSA outside it: RFC 5280 has the two be the same, and only the inside one is protected by the signature.',
+        ]);
+        expect(parse(certificate({ validity: ['301231235959Z', '200101000000Z'] })).warnings).toEqual([
+            'Certificate 1 (“Chimera Sample”) is valid from 2030-12-31 23:59:59 UTC to 2020-01-01 00:00:00 UTC: it ends before it begins, so no one could trust it.',
+        ]);
+        expect(parse(certificate({ validity: ['20200101000000Z', '301231235959Z'] })).warnings).toEqual([
+            'Certificate 1 (“Chimera Sample”)’s validity has “20200101000000Z”, which isn’t a time as DER writes one.',
+        ]);
+        expect(parse(certificate({ v1: true, extensions: [eku] })).warnings).toEqual([
+            'Certificate 1 (“Chimera Sample”) has extensions, but says it’s version 1: only version 3 has them (RFC 5280 4.1.2.1).',
+        ]);
+        expect(parse(certificate({ extensions: [eku, eku] })).warnings).toEqual([
+            'Certificate 1 (“Chimera Sample”) has the extension extended key usage more than once, which RFC 5280 (4.2) doesn’t allow: programs may read either.',
+        ]);
+        expect(parse(certificate({ extensions: [der(0x30, derOid('2.5.29.15'), der(0x04, [0x03, 0x05, 0x00]))] })).warnings).toEqual([
+            'Certificate 1 (“Chimera Sample”)’s key usage extension isn’t DER inside, as RFC 5280 has every extension’s value be.',
+        ]);
+    });
+
+    it('says when a value breaks DER’s rules, which BER would allow', () => {
+        // In a basic constraints extension: TRUE as 01, not FF; 5 as 00 05; then a key usage's length as 81 02.
+        const r = parse(
+            certificate({
+                extensions: [
+                    der(0x30, derOid('2.5.29.19'), der(0x04, der(0x30, der(0x01, [0x01]), der(0x02, [0x00, 0x05])))),
+                    der(0x30, derOid('2.5.29.15'), der(0x04, [0x03, 0x81, 0x02, 0x07, 0x80])),
+                ],
+            })
+        );
+        expect(r.warnings).toHaveLength(1);
+        expect(r.warnings[0]).toMatch(
+            /^It breaks DER’s rules, though BER would allow it: May vouch for others at \d+ is a BOOLEAN that isn’t one byte of 00 or FF, as DER has it\. Most authorities below it at \d+ is an INTEGER with a needless first byte, which DER doesn’t allow\. Key usage at \d+ gives its length in 1 bytes, where DER has it in as few as hold it\. A signature is checked/
+        );
+        // A BIT STRING's unused bits must be zeros.
+        const bits = parse(certificate({ extensions: [der(0x30, derOid('2.5.29.15'), der(0x04, der(0x03, [7, 0x81])))] }));
+        expect(bits.warnings[0]).toMatch(/Key usage at \d+ is a BIT STRING whose unused bits aren’t zeros, as DER has them\./);
+    });
+
+    it('says when a signer’s attributes break RFC 5652’s rules', () => {
+        // The content type attribute's OID changed from …2.1.4 to …2.1.15; the message digest's from 1.2.840.113549.1.9.4 to .9.2.
+        const data = authenticode();
+        const at = (bytes: number[], from = 0) => [...data].findIndex((_, i) => i >= from && bytes.every((v, k) => data[i + k] === v));
+        const spc = [0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x04];
+        const type = data.slice();
+        type[at(spc, at(spc) + 1) + spc.length - 1] = 0x0f;
+        expect(parse(type).warnings).toEqual([
+            'A signer’s content type attribute says Authenticode: a program (PE), but what was signed is Authenticode: what was signed: RFC 5652 has the two be the same.',
+        ]);
+        const digest = data.slice();
+        const md = [0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
+        digest[at(md) + md.length - 1] = 0x02;
+        expect(parse(digest).warnings).toEqual(['A signer’s signed attributes have no message digest, which RFC 5652 (5.3) has them hold: the signature doesn’t cover what was signed.']);
+    });
+
+    it('leaves values whole past its budget of fields', () => {
+        const bag = der(0x30, der(0x02, [1]), der(0x31), der(0x30, derOid('1.2.840.113549.1.7.1')), der(0xa0, ...new Array(250).fill(certificate())), der(0x31));
+        const r = parse(bag);
+        expect(summary(r).Certificates).toBe('250');
+        expect(r.warnings).toEqual(['It holds more values than any real signature: past the first ones, each is left as one field, not broken down.']);
+        expect(all(r.fields).length).toBeLessThan(45_000);
+    });
+});
+
 // Ground truth from outside: what OpenSSL makes, and says, when it's installed.
 const openssl = spawnSync('openssl', ['version']).status === 0;
 describe.skipIf(!openssl)('what OpenSSL makes', () => {
@@ -113,6 +274,14 @@ describe.skipIf(!openssl)('what OpenSSL makes', () => {
 
             const cert = parse(new Uint8Array(readFileSync(join(dir, 'cert.der'))));
             expect(cert.warnings).toEqual([]);
+            // Every value OpenSSL's asn1parse finds, where it finds it, with the same header and contents.
+            const asn1 = (file: string) =>
+                run('asn1parse', '-inform', 'DER', '-in', file)
+                    .split('\n')
+                    .map((line) => line.match(/^\s*(\d+):d=\d+\s+hl=(\d+)\s+l=\s*(\d+)/))
+                    .filter((m) => m)
+                    .map((m) => `${m![1]}:${m![2]}:${m![3]}`);
+            expect(values(cert)).toEqual(expect.arrayContaining(asn1('cert.der')));
             expect(summary(cert)).toMatchObject({
                 Subject: 'Chimera OpenSSL (Chimera Test, US)',
                 Issuer: 'Chimera OpenSSL (Chimera Test, US)',
@@ -133,7 +302,9 @@ describe.skipIf(!openssl)('what OpenSSL makes', () => {
             const wrapped = parse(bag);
             expect([wrapped.title, summary(wrapped).Certificates, wrapped.warnings]).toEqual(['Certificates (PKCS #7, no signer)', '2', []]);
             // The signed data inside its ContentInfo: [0] at the ContentInfo's second value, holding it.
-            const inner = parse(bag).fields[0].children![1].children![0];
+            const inner = parse(bag)
+                .fields[0].children!.find((f) => f.term === 'content')!
+                .children!.find((f) => f.term === 'SignedData')!;
             const alone = bag.slice(inner.offset, inner.offset + inner.length);
             expect(detect(alone, null).id).toBe('pkcs7');
             expect([parse(alone).title, summary(parse(alone)).Certificates]).toEqual(['Certificates (PKCS #7, no signer; the signed data alone)', '2']);
@@ -145,6 +316,7 @@ describe.skipIf(!openssl)('what OpenSSL makes', () => {
             expect(r.title).toBe('Signed data (PKCS #7)');
             expect(summary(r)['Signed by']).toBe('Chimera OpenSSL, vouched for by Chimera OpenSSL');
             expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(sig.length);
+            expect(values(r)).toEqual(expect.arrayContaining(asn1('sig.p7s')));
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

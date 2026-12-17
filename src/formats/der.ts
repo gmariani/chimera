@@ -19,12 +19,13 @@ export interface Tlv {
 
 export const SEQUENCE = 0x30;
 export const SET = 0x31;
+export const BOOLEAN = 0x01;
 export const INTEGER = 0x02;
 export const BIT_STRING = 0x03;
 export const OCTET_STRING = 0x04;
 export const OID = 0x06;
 
-/** The universal types' names, by tag number. */
+/** The universal types' names, by tag number (X.680, 8.4). */
 const UNIVERSAL: Record<number, string> = {
     1: 'BOOLEAN',
     2: 'INTEGER',
@@ -32,18 +33,71 @@ const UNIVERSAL: Record<number, string> = {
     4: 'OCTET STRING',
     5: 'NULL',
     6: 'OBJECT IDENTIFIER',
+    7: 'ObjectDescriptor',
+    8: 'EXTERNAL',
+    9: 'REAL',
     10: 'ENUMERATED',
     12: 'UTF8String',
+    13: 'RELATIVE-OID',
     16: 'SEQUENCE',
     17: 'SET',
+    18: 'NumericString',
     19: 'PrintableString',
     20: 'T61String',
+    21: 'VideotexString',
     22: 'IA5String',
     23: 'UTCTime',
     24: 'GeneralizedTime',
+    25: 'GraphicString',
     26: 'VisibleString',
+    27: 'GeneralString',
+    28: 'UniversalString',
     30: 'BMPString',
 };
+
+/** The universal types that are text, by tag number. */
+export const STRING_TYPES = new Set([12, 18, 19, 20, 21, 22, 25, 26, 27, 28, 30]);
+
+const CLASSES = ['universal', 'application', 'context-specific', 'private'];
+
+/** A tag's three parts in words: its class, whether it holds other values, and its number. */
+export function tagFacts(tag: number): [string, string][] {
+    return [
+        ['Class', `${CLASSES[tag >> 6]} (the top two bits, ${tag >> 6})`],
+        ['Form', tag & 0x20 ? 'constructed: it holds other values (bit 6 set)' : 'primitive: it is one value (bit 6 clear)'],
+        ['Number', `${tag & 0x1f} (the low five bits)`],
+    ];
+}
+
+/**
+ * What DER doesn't allow in a value whose bytes BER would accept, in words, or null: a length in more bytes than it
+ * needs (X.690 10.1), an INTEGER with a needless leading byte (8.3.2), a BOOLEAN other than 00 or FF (11.1), a NULL
+ * with contents (8.8.2), a BIT STRING whose unused bits aren't 0 to 7 (8.6.2.2) or aren't zeros (11.2.1).
+ */
+export function derProblem(data: Uint8Array, t: Tlv): string | null {
+    const first = data[t.at + 1];
+    const size = t.end - t.contentAt;
+    if (first > 0x80 && (size < 0x80 || data[t.at + 2] === 0)) return `gives its length in ${first & 0x7f} bytes, where DER has it in as few as hold it`;
+    const bytes = data.subarray(t.contentAt, t.end);
+    switch (t.tag) {
+        case INTEGER:
+            if (!size) return 'is an INTEGER with no bytes';
+            if (size > 1 && ((bytes[0] === 0 && bytes[1] < 0x80) || (bytes[0] === 0xff && bytes[1] >= 0x80))) return 'is an INTEGER with a needless first byte, which DER doesn’t allow';
+            return null;
+        case BOOLEAN:
+            return size !== 1 || (bytes[0] !== 0 && bytes[0] !== 0xff) ? 'is a BOOLEAN that isn’t one byte of 00 or FF, as DER has it' : null;
+        case 0x05:
+            return size ? 'is a NULL with contents' : null;
+        case BIT_STRING: {
+            if (!size) return 'is a BIT STRING without its count of unused bits';
+            const unused = bytes[0];
+            if (unused > 7 || (size === 1 && unused)) return `is a BIT STRING that says ${unused} of its bits are unused, which can’t be`;
+            if (unused && bytes[size - 1] & ((1 << unused) - 1)) return 'is a BIT STRING whose unused bits aren’t zeros, as DER has them';
+            return null;
+        }
+    }
+    return null;
+}
 
 /** A tag in words: "SEQUENCE", "[0]". */
 export function tagName(tag: number): string {
@@ -112,13 +166,28 @@ export function stringText(data: Uint8Array, t: Tlv): string {
         for (let i = 0; i + 1 < bytes.length; i += 2) s += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
         return s;
     }
+    // UniversalString: UTF-32, most significant byte first.
+    if (t.tag === 0x1c) {
+        let s = '';
+        for (let i = 0; i + 3 < bytes.length; i += 4) {
+            const c = ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
+            s += c <= 0x10ffff ? String.fromCodePoint(c) : '\ufffd';
+        }
+        return s;
+    }
     return new TextDecoder((t.tag & 0x1f) === 12 ? 'utf-8' : 'latin1').decode(bytes);
+}
+
+/** A UTCTime or GeneralizedTime as DER writes it (X.690 11.7 and 11.8): in UTC, with its seconds, ending in Z. */
+export function timeParts(data: Uint8Array, t: Tlv): RegExpMatchArray | null {
+    const s = stringText(data, t);
+    return (t.tag & 0x1f) === 23 ? s.match(/^(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?Z$/) : s.match(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?(?:\.\d+)?Z$/);
 }
 
 /** A UTCTime or GeneralizedTime, as "2023-07-14 00:00:00 UTC"; UTCTime's two-digit years are 1950 to 2049. */
 export function timeText(data: Uint8Array, t: Tlv): string {
     const s = stringText(data, t);
-    const m = (t.tag & 0x1f) === 23 ? s.match(/^(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?Z$/) : s.match(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?(?:\.\d+)?Z$/);
+    const m = timeParts(data, t);
     if (!m) return s;
     const year = (t.tag & 0x1f) === 23 ? (Number(m[1]) < 50 ? 2000 : 1900) + Number(m[1]) : Number(m[1]);
     return `${year}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6] ?? '00'} UTC`;

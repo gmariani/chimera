@@ -1009,14 +1009,14 @@ export function resourceFile(): Uint8Array {
     return Uint8Array.from([...empty, ...entry(3, 1, icon), ...entry(14, 1, group), ...entry(6, 7, strings), ...entry(5, 100, dialog)]);
 }
 
-// Signatures and certificates, in DER: each value its tag, its length (one byte under 128, else 0x81 or 0x82 and the
-// length), and its contents.
-const der = (tag: number, ...contents: number[][]) => {
+// Signatures and certificates, in DER: each value its tag, its length (one byte under 128, else 0x81, 0x82 or 0x83 and
+// the length), and its contents.
+export const der = (tag: number, ...contents: number[][]) => {
     const body = contents.flat();
     const n = body.length;
-    return [tag, ...(n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff]), ...body];
+    return [tag, ...(n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : n < 0x10000 ? [0x82, n >> 8, n & 0xff] : [0x83, n >> 16, (n >> 8) & 0xff, n & 0xff]), ...body];
 };
-const derOid = (oid: string) => {
+export const derOid = (oid: string) => {
     const [a, b, ...rest] = oid.split('.').map(Number);
     const base128 = (v: number) => {
         const out = [v & 0x7f];
@@ -1031,9 +1031,16 @@ const derName = (parts: [string, string][]) => der(0x30, ...parts.map(([oid, v])
  * A certificate (X.509 version 3) as a certificate authority issues one, for code signing: serial number 0x1234, signed
  * with SHA-256 and RSA, issued by "Chimera Test CA" to "Chimera Sample" (organization "Chimera", country US), valid
  * from 2020-01-01 to 2030-12-31, a 1,024-bit RSA key (its modulus 0x80 followed by 127 bytes of 0x11; exponent 65537),
- * an extended key usage of code signing, and 32 bytes standing in for the issuer's signature.
+ * an extended key usage of code signing, and 32 bytes standing in for the issuer's signature. For tests: `signedWith`
+ * changes the algorithm written outside what's signed, `validity` the two times (as UTCTime), and `extensions` replaces
+ * the extended key usage (each an Extension's DER; with `v1` too, they're written anyway).
  */
-export function certificate({ v1 = false }: { v1?: boolean } = {}): number[] {
+export function certificate({
+    v1 = false,
+    signedWith = '1.2.840.113549.1.1.11',
+    validity = ['200101000000Z', '301231235959Z'],
+    extensions,
+}: { v1?: boolean; signedWith?: string; validity?: [string, string]; extensions?: number[][] } = {}): number[] {
     const sha256Rsa = der(0x30, derOid('1.2.840.113549.1.1.11'), der(0x05));
     const modulus = der(0x02, [0x00, 0x80, ...new Array(127).fill(0x11)]);
     const key = der(0x30, der(0x30, derOid('1.2.840.113549.1.1.1'), der(0x05)), der(0x03, [0, ...der(0x30, modulus, der(0x02, [1, 0, 1]))]));
@@ -1045,16 +1052,16 @@ export function certificate({ v1 = false }: { v1?: boolean } = {}): number[] {
         der(0x02, [0x12, 0x34]),
         sha256Rsa,
         derName([['2.5.4.3', 'Chimera Test CA']]),
-        der(0x30, der(0x17, text('200101000000Z')), der(0x17, text('301231235959Z'))),
+        der(0x30, der(0x17, text(validity[0])), der(0x17, text(validity[1]))),
         derName([
             ['2.5.4.6', 'US'],
             ['2.5.4.10', 'Chimera'],
             ['2.5.4.3', 'Chimera Sample'],
         ]),
         key,
-        ...(v1 ? [] : [der(0xa3, der(0x30, eku))])
+        ...(extensions ? [der(0xa3, der(0x30, ...extensions))] : v1 ? [] : [der(0xa3, der(0x30, eku))])
     );
-    return der(0x30, tbs, sha256Rsa, der(0x03, [0, ...new Array(32).fill(0x5a)]));
+    return der(0x30, tbs, der(0x30, derOid(signedWith), der(0x05)), der(0x03, [0, ...new Array(32).fill(0x5a)]));
 }
 
 /**
