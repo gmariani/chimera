@@ -37,6 +37,7 @@ import { sniffDune2000Map } from './dune2000/map-sniff';
 import { sniffBig } from './big-layout';
 import { sniffIso } from './iso/layout';
 import { sniffLnk } from './lnk-sniff';
+import { sniffTnef } from './tnef-sniff';
 import { sniffRefPack } from './refpack-sniff';
 import { sniffDecorations, sniffEobFont, sniffInf, sniffItems, sniffItemTypes, sniffLevelStates, sniffMaze, sniffSave, sniffVcn, sniffVmp } from './eob/sniff';
 import { sniffD2kLayout, sniffD2kStringTable } from './dune2000/strings-sniff';
@@ -422,6 +423,16 @@ export const FORMATS: FormatDescriptor[] = [
         sniff: sniffCfb,
         byNameAlone: false,
         load: parserOf(() => import('./cfb')),
+    },
+    // Outlook's name for it is winmail.dat; other mail programs save it as ATT00001.dat, or .bin.
+    {
+        id: 'tnef',
+        name: 'Outlook message wrapper (TNEF, winmail.dat)',
+        extensions: ['tnef'],
+        fileNames: ['winmail.dat'],
+        alsoNamed: ['dat', 'bin'],
+        sniff: sniffTnef,
+        load: parserOf(() => import('./tnef')),
     },
     { id: 'ole-properties', name: 'Document properties (OLE property set)', extensions: ['bin'], sniff: () => false, byNameAlone: false, load: parserOf(() => import('./cfb/properties')) },
     { id: 'vba-dir', name: 'Macro project directory (VBA dir stream)', extensions: ['bin'], sniff: () => false, byNameAlone: false, load: parserOf(() => import('./cfb/vba-dir')) },

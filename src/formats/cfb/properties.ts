@@ -218,7 +218,7 @@ function setName(id: string): string {
 }
 
 /** A 16-bit Windows code page's name, for the code page property. */
-function codePageName(codePage: number): string {
+export function codePageName(codePage: number): string {
     const named: Record<number, string> = { 1200: 'UTF-16', 65001: 'UTF-8', 1252: 'Windows Western (1252)', 437: 'DOS (437)', 10000: 'Macintosh Roman' };
     return named[codePage] ?? String(codePage);
 }

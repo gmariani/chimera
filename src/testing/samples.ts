@@ -2317,6 +2317,157 @@ function messageItems(parts: MsgSample, top: boolean): CompoundItem[] {
     ];
 }
 
+/** A TNEF attribute for tnefStream: its level (1 the message, 2 an attachment), ID and data; `checksum` and `length` when they aren't the true ones. */
+export interface TnefAttribute {
+    level: 1 | 2;
+    id: number;
+    data: ArrayLike<number>;
+    checksum?: number;
+    length?: number;
+}
+
+/**
+ * A TNEF stream ([MS-OXTNEF] 2.1.3): the signature 0x223E9F78 and a legacy key, then each attribute: its level, ID and
+ * length, the data, and a checksum, the sum of the data's bytes modulo 65,536.
+ */
+export function tnefStream(attributes: TnefAttribute[], key = 0x5a5a): Uint8Array {
+    const out = [0x78, 0x9f, 0x3e, 0x22, ...u16(key)];
+    for (const a of attributes) {
+        const data = Array.from(a.data);
+        const sum = data.reduce((s, x) => s + x, 0) & 0xffff;
+        out.push(a.level, ...u32(a.id), ...u32(a.length ?? data.length));
+        for (const x of data) out.push(x);
+        out.push(...u16(a.checksum ?? sum));
+    }
+    return Uint8Array.from(out);
+}
+
+/** A MAPI property for tnefProperties: its type and ID, its name when the ID is 0x8000 or more, and its values, each as bytes. */
+export interface TnefProperty {
+    type: number;
+    id: number;
+    named?: { set: number[]; lid?: number; name?: string };
+    values: number[][];
+}
+
+/** The common property set, PSETID_Common {00062008-0000-0000-C000-000000000046}, as its 16 bytes. */
+const PSETID_COMMON = [0x08, 0x20, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+/** PS_PUBLIC_STRINGS {00020329-0000-0000-C000-000000000046}, where the categories are. */
+const PS_PUBLIC_STRINGS = [0x29, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+/** IID_IMessage {00020307-0000-0000-C000-000000000046}: an object property that holds a message, as a TNEF stream. */
+export const IID_IMESSAGE = [0x07, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+
+/**
+ * A property list (MsgPropertyList, [MS-OXTNEF] 2.1.3.4): the count, then each property's tag (type, then ID), its name
+ * if it's named (the set's GUID, 0 and a number, or 1 and a UTF-16 string with its length), and its value. Fixed-size
+ * values come padded to 4 bytes, after a count for several; text, bytes and objects come as a count, then each one's
+ * size, bytes and padding.
+ */
+export function tnefProperties(props: TnefProperty[]): number[] {
+    const out = [...u32(props.length)];
+    for (const p of props) {
+        out.push(...u16(p.type), ...u16(p.id));
+        if (p.named) {
+            out.push(...p.named.set);
+            if (p.named.name === undefined) out.push(...u32(0), ...u32(p.named.lid ?? 0));
+            else {
+                const name = utf16z(p.named.name);
+                out.push(...u32(1), ...u32(name.length), ...pad4(name));
+            }
+        }
+        const base = p.type & 0xfff;
+        if ([0x001e, 0x001f, 0x0102, 0x000d].includes(base)) {
+            out.push(...u32(p.values.length));
+            for (const v of p.values) out.push(...u32(v.length), ...pad4(v));
+        } else {
+            if (p.type & 0x1000) out.push(...u32(p.values.length));
+            for (const v of p.values) out.push(...pad4(v));
+        }
+    }
+    return out;
+}
+
+/** A property of UTF-16 text (PtypString), ending in a zero. */
+export const tnefText = (id: number, s: string): TnefProperty => ({ type: 0x001f, id, values: [utf16z(s)] });
+/** A property of 32-bit number (PtypInteger32). */
+export const tnefLong = (id: number, v: number): TnefProperty => ({ type: 0x0003, id, values: [u32(v)] });
+/** A date as TNEF's attributes keep one (DTR): year, month, day, hour, minute, second, day of the week. */
+export const tnefDate = (...parts: [number, number, number, number, number, number, number]) => parts.flatMap(u16);
+/** A string attribute: 8-bit text ending in a zero. */
+export const tnefString = (s: string) => [...text(s), 0];
+
+/** The sample message's attributes, each changeable for a test. */
+export function tnefAttributes(): TnefAttribute[] {
+    const rtf = text('{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fswiss Arial;}}\\pard\\f0\\fs20 The body, as RTF. The body, as RTF, again.\\par\r\n}');
+    const [name, address] = [tnefString('Chimera'), tnefString('SMTP:sample@example.com')];
+    // TRP: a one-off address (4), the whole length, the name's and address's lengths, both, then 8 zeros.
+    const from = [...u16(4), ...u16(16 + name.length + address.length), ...u16(name.length), ...u16(address.length), ...name, ...address, ...Array(8).fill(0)];
+    const sent = tnefDate(1997, 4, 23, 14, 2, 10, 3);
+    const notes = text('Notes attached to the .chimera sample message.\r\n');
+    const inner = tnefStream([
+        { level: 1, id: 0x00089006, data: u32(0x00010000) },
+        { level: 1, id: 0x00069007, data: [...u32(1252), ...u32(0)] },
+        { level: 1, id: 0x00078008, data: tnefString('IPM.Note') },
+        { level: 1, id: 0x00018004, data: tnefString('The note forwarded') },
+        { level: 1, id: 0x00069003, data: tnefProperties([tnefText(0x1000, 'A message attached to the sample.')]) },
+    ]);
+    return [
+        { level: 1, id: 0x00089006, data: u32(0x00010000) },
+        { level: 1, id: 0x00069007, data: [...u32(1252), ...u32(0)] },
+        // The old Microsoft Mail name for IPM.Note, as the spec maps it (2.1.3.3.1).
+        { level: 1, id: 0x00078008, data: tnefString('IPM.Microsoft Mail.Note') },
+        { level: 1, id: 0x00008000, data: from },
+        { level: 1, id: 0x00018004, data: tnefString('Chimera sample message') },
+        { level: 1, id: 0x00038005, data: sent },
+        { level: 1, id: 0x0004800d, data: u16(2) },
+        // Read, and with attachments.
+        { level: 1, id: 0x00068007, data: [0xa0] },
+        {
+            level: 1,
+            id: 0x00069004,
+            data: [...u32(1), ...tnefProperties([tnefText(0x3001, 'Reader'), { type: 0x001e, id: 0x3002, values: [tnefString('SMTP')] }, tnefText(0x3003, 'reader@example.com'), tnefLong(0x0c15, 1)])],
+        },
+        {
+            level: 1,
+            id: 0x00069003,
+            data: tnefProperties([
+                tnefText(0x0037, 'Chimera sample message'),
+                tnefText(0x1000, 'The body, as text.\r\nIt has two lines.'),
+                { type: 0x0102, id: 0x1009, values: [Array.from(lzfuCompress(Uint8Array.from(rtf)))] },
+                { type: 0x0040, id: 0x0039, values: [[...u32(Number(SENT & 0xffffffffn)), ...u32(Number(SENT >> 32n))]] },
+                tnefLong(0x0017, 1),
+                tnefLong(0x3fde, 1252),
+                // PidLidAgingDontAgeMe, a yes or no named by a number in the common set.
+                { type: 0x000b, id: 0x8000, named: { set: PSETID_COMMON, lid: 0x850e }, values: [u16(1)] },
+                // The categories: several strings, named by a string, "Keywords", in PS_PUBLIC_STRINGS.
+                { type: 0x101f, id: 0x8001, named: { set: PS_PUBLIC_STRINGS, name: 'Keywords' }, values: [utf16z('Samples'), utf16z('Formats')] },
+            ]),
+        },
+        // A file: not placed in the body.
+        { level: 2, id: 0x00069002, data: [...u16(1), ...u32(0xffffffff), ...u16(0), ...u16(0), ...u32(0)] },
+        { level: 2, id: 0x00018010, data: tnefString('NOTES.TXT') },
+        { level: 2, id: 0x00038013, data: sent },
+        { level: 2, id: 0x0006800f, data: notes },
+        {
+            level: 2,
+            id: 0x00069005,
+            data: tnefProperties([tnefText(0x3707, 'notes.txt'), tnefLong(0x3705, 1), { type: 0x001e, id: 0x370e, values: [tnefString('text/plain')] }, tnefLong(0x0e20, notes.length)]),
+        },
+        // A message attached (method 5): its TNEF stream in the object property, after IID_IMessage.
+        { level: 2, id: 0x00069002, data: [...u16(1), ...u32(0xffffffff), ...u16(0), ...u16(0), ...u32(0)] },
+        {
+            level: 2,
+            id: 0x00069005,
+            data: tnefProperties([tnefText(0x3001, 'The note forwarded'), tnefLong(0x3705, 5), { type: 0x000d, id: 0x3701, values: [[...IID_IMESSAGE, ...inner]] }]),
+        },
+    ];
+}
+
+/** A TNEF stream (winmail.dat) of the sample message: an email from the .chimera sample to one recipient, a text file and a message attached. */
+export function tnefFile(attributes = tnefAttributes()): Uint8Array {
+    return tnefStream(attributes);
+}
+
 /** A file for zipArchive: its name, its data, and how it's packed. */
 export interface ZipFile {
     name: string;
@@ -4399,6 +4550,12 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu',
             data: outlookMessage(),
+        },
+        {
+            name: 'winmail.dat',
+            format: 'tnef',
+            about: 'TNEF stream: the sender, subject, date and a recipient as attributes, the properties with RTF compressed with LZFu and two named ones, a text file and a message attached',
+            data: tnefFile(),
         },
         { name: 'document.rtf', format: 'rtf', about: 'RTF document: fonts, colors, formatting, Unicode, a Symbol bullet, a table, a PNG picture, a link, a Paintbrush object', data: rtfDocument() },
         {

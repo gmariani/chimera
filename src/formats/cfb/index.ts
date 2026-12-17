@@ -1,7 +1,7 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
-import { readMsg, type MsgAttachment, type MsgFile, type MsgMessage, type MsgProperty, type StreamLayout } from './msg';
+import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
 import { readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
 import { readVbaProject, type VbaProject } from './vba';
@@ -444,21 +444,8 @@ const parser: FormatParser = {
             msg = readMsg((p) => byPath.get(p) ?? null, [...byPath.keys()]);
             warnings.push(...msg.problems);
             const m = msg.message;
-            const text = (id: number, props = m.properties) => props.find((p) => p.id === id && p.text !== undefined)?.text?.trim() || '';
-            const value = (id: number) => m.properties.find((p) => p.id === id)?.value ?? '';
-            const from = [text(0x0c1a), text(0x5d01) || text(0x0c1f)].filter(Boolean);
-            const sender = from.length === 2 && from[0] !== from[1] ? `${from[0]} <${from[1]}>` : from[0];
-            for (const [key, v] of [
-                ['Subject', text(0x0037)],
-                ['From', sender],
-                ['To', text(0x0e04)],
-                ['Cc', text(0x0e03)],
-                ['Sent', value(0x0039)],
-                ['Delivered', value(0x0e06)],
-            ] as [string, string][])
-                if (v) summary.push([key, v]);
+            summary.push(...messageSummary(m));
             const all = attachmentsIn(m);
-            if (all.length) summary.push(['Attachments', all.map((a) => `${a.fileName}${a.data ? ` (${bytesLabel(a.data.length)})` : ''}`).join(', ')]);
             for (const a of all) {
                 if (!a.data) continue;
                 const label = `${a.label}: ${a.fileName}`;
@@ -700,113 +687,6 @@ const parser: FormatParser = {
         const preview: Preview = items.length > 1 ? { kind: 'stack', items } : table;
         return { title, summary, fields, preview, entries: [...readable, ...list], end, warnings };
     },
-};
-
-/** A message's attachments, and those of the messages attached to it. */
-function attachmentsIn(m: MsgMessage): MsgAttachment[] {
-    return m.attachments.flatMap((a) => [a, ...(a.message ? attachmentsIn(a.message) : [])]);
-}
-
-/** What kind of Outlook item a message class (IPM.Note, IPM.Appointment) is. */
-function messageTitle(kind: string): string {
-    const known: [string, string][] = [
-        ['IPM.Note', 'Outlook email'],
-        ['IPM.Schedule.Meeting', 'Outlook meeting request'],
-        ['IPM.Appointment', 'Outlook appointment'],
-        ['IPM.Contact', 'Outlook contact'],
-        ['IPM.Task', 'Outlook task'],
-        ['IPM.StickyNote', 'Outlook note'],
-        ['IPM.Activity', 'Outlook journal entry'],
-        ['IPM.Post', 'Outlook post'],
-    ];
-    const found = known.find(([k]) => kind.toLowerCase() === k.toLowerCase() || kind.toLowerCase().startsWith(`${k.toLowerCase()}.`));
-    return found ? found[1] : kind ? `Outlook message (${kind})` : 'Outlook message';
-}
-
-/** A message as it reads (who it's from and to, when, the subject, the body), its mail headers, and all its properties. */
-function messagePreviews(m: MsgMessage): { title: string; preview: Preview }[] {
-    const text = (id: number, props: MsgProperty[] = m.properties) => props.find((p) => p.id === id && p.text !== undefined)?.text?.trim() || '';
-    const value = (id: number) => m.properties.find((p) => p.id === id)?.value ?? '';
-    const lines: string[] = [];
-    const sender = [text(0x0c1a), text(0x5d01) || text(0x0c1f)].filter(Boolean);
-    const said: [string, string][] = [
-        ['From', sender.length === 2 && sender[0] !== sender[1] ? `${sender[0]} <${sender[1]}>` : (sender[0] ?? '')],
-        ['To', text(0x0e04)],
-        ['Cc', text(0x0e03)],
-        ['Bcc', text(0x0e02)],
-        ['Sent', value(0x0039)],
-        ['Subject', text(0x0037)],
-        ['Attachments', m.attachments.map((a) => a.fileName).join(', ')],
-    ];
-    for (const [k, v] of said) if (v) lines.push(`${k}: ${v}`);
-    const body = text(0x1000);
-    const html = text(0x1013);
-    const items: { title: string; preview: Preview }[] = [
-        {
-            title: 'Message',
-            preview: {
-                kind: 'text',
-                text: `${lines.join('\n')}\n\n${body || (html ? '(Only an HTML body: it’s under Properties.)' : m.rtf ? '(Only an RTF body: it’s under Contents, as body.rtf.)' : '(No body.)')}`,
-            },
-        },
-    ];
-    const headers = text(0x007d);
-    if (headers) items.push({ title: 'Mail headers', preview: { kind: 'text', text: headers } });
-    if (html && !body) items.push({ title: 'Body (HTML)', preview: { kind: 'text', text: html } });
-    const rows: { group: string; cells: Record<string, string> }[] = [];
-    const add = (group: string, props: MsgProperty[]) => {
-        for (const p of props)
-            rows.push({ group, cells: { property: p.name, id: `0x${p.id.toString(16).padStart(4, '0').toUpperCase()}`, type: TYPE_NAMES[p.type] ?? `0x${p.type.toString(16)}`, value: p.value } });
-    };
-    const groups: string[] = [];
-    const walk = (msg: MsgMessage, prefix: string) => {
-        groups.push(prefix || 'Message');
-        add(prefix || 'Message', msg.properties);
-        msg.recipients.forEach((r, i) => {
-            const g = `${prefix ? `${prefix} › ` : ''}Recipient ${i + 1}`;
-            groups.push(g);
-            add(g, r);
-        });
-        for (const a of msg.attachments) {
-            groups.push(a.label);
-            add(a.label, a.properties);
-            if (a.message) walk(a.message, `${a.label} › Message`);
-        }
-    };
-    walk(m, '');
-    items.push({
-        title: 'Properties',
-        preview: {
-            kind: 'table',
-            columns: [
-                { key: 'property', label: 'Property' },
-                { key: 'id', label: 'ID' },
-                { key: 'type', label: 'Type' },
-                { key: 'value', label: 'Value' },
-            ],
-            groups,
-            rows,
-        },
-    });
-    return items;
-}
-
-const TYPE_NAMES: Record<number, string> = {
-    0x0002: 'number',
-    0x0003: 'number',
-    0x0014: 'number',
-    0x0004: 'number',
-    0x0005: 'number',
-    0x0006: 'currency',
-    0x0007: 'date',
-    0x0040: 'date',
-    0x000a: 'error',
-    0x000b: 'yes or no',
-    0x000d: 'object',
-    0x001e: 'text',
-    0x001f: 'text',
-    0x0048: 'GUID',
-    0x0102: 'bytes',
 };
 
 function sectorName(s: number): string {

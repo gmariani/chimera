@@ -1,6 +1,6 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { crc32 } from '../../core/crc32';
-import type { Field } from '../../core/types';
+import type { Field, Preview } from '../../core/types';
 import { decoder } from './properties';
 
 /**
@@ -30,13 +30,16 @@ import { decoder } from './properties';
  */
 
 /** What each property is, by ID, in words. From [MS-OXPROPS]. */
-const NAMES: Record<number, string> = {
+export const NAMES: Record<number, string> = {
     0x0002: 'Alternate recipient allowed',
+    0x000b: 'Conversation key',
     0x0017: 'Importance',
     0x001a: 'Kind of item (message class)',
     0x0023: 'Delivery report asked for',
     0x0026: 'Priority',
     0x0029: 'Read receipt asked for',
+    0x0031: 'Report tag',
+    0x0032: 'Report time',
     0x0036: 'Sensitivity',
     0x0037: 'Subject',
     0x0039: 'Sent',
@@ -48,6 +51,8 @@ const NAMES: Record<number, string> = {
     0x0042: 'Sent on behalf of: name',
     0x0043: 'Received for: entry ID',
     0x0044: 'Received for: name',
+    0x0047: 'Submission ID',
+    0x004d: 'Original author: name',
     0x0051: 'Received by: search key',
     0x0052: 'Received for: search key',
     0x0064: 'Sent on behalf of: address type',
@@ -58,6 +63,7 @@ const NAMES: Record<number, string> = {
     0x0076: 'Received by: address',
     0x0077: 'Received for: address type',
     0x0078: 'Received for: address',
+    0x007f: 'TNEF correlation key',
     0x007d: 'Mail headers',
     0x0c15: 'Recipient kind',
     0x0c19: 'Sender: entry ID',
@@ -83,10 +89,16 @@ const NAMES: Record<number, string> = {
     0x0ff4: 'Access',
     0x0ff6: 'Instance key',
     0x0ff7: 'Access level',
+    0x0ff8: 'Mapping signature',
     0x0ff9: 'Record key',
+    0x0ffa: 'Store: record key',
+    0x0ffb: 'Store: entry ID',
     0x0ffe: 'Object type',
     0x0fff: 'Entry ID',
     0x1000: 'Body (text)',
+    0x1001: 'Report text',
+    0x1006: 'RTF body’s text: CRC',
+    0x1007: 'RTF body’s text: length',
     0x1008: 'Start of the RTF body’s text',
     0x1009: 'Body (RTF, compressed)',
     0x1010: 'RTF body’s text: count',
@@ -100,6 +112,7 @@ const NAMES: Record<number, string> = {
     0x1081: 'Last action taken (reply, forward)',
     0x1082: 'When the last action was taken',
     0x1090: 'Flag status',
+    0x10f3: 'URL name',
     0x3000: 'Row ID',
     0x3001: 'Name (as shown)',
     0x3002: 'Address type',
@@ -123,12 +136,17 @@ const NAMES: Record<number, string> = {
     0x3712: 'Attachment content ID',
     0x3713: 'Attachment content location',
     0x3714: 'Attachment flags',
+    0x340d: 'Store support mask',
+    0x3414: 'Store provider',
     0x3900: 'Display type',
     0x39fe: 'SMTP address',
     0x39ff: 'Name (7-bit)',
     0x3a00: 'Account',
+    0x3a0c: 'Language',
     0x3a20: 'Name to send to',
+    0x3a40: 'Send rich text',
     0x3fde: 'Internet code page',
+    0x3fd9: 'Preview',
     0x3ff1: 'Locale',
     0x3ff8: 'Created by',
     0x3ff9: 'Created by: entry ID',
@@ -157,11 +175,14 @@ const NAMES: Record<number, string> = {
 /** Each property's name in [MS-OXPROPS], by ID. Where one ID has two names by type, TAGS_BY_TYPE has them. */
 const TAGS: Record<number, string> = {
     0x0002: 'PidTagAlternateRecipientAllowed',
+    0x000b: 'PidTagConversationKey',
     0x0017: 'PidTagImportance',
     0x001a: 'PidTagMessageClass',
     0x0023: 'PidTagOriginatorDeliveryReportRequested',
     0x0026: 'PidTagPriority',
     0x0029: 'PidTagReadReceiptRequested',
+    0x0031: 'PidTagReportTag',
+    0x0032: 'PidTagReportTime',
     0x0036: 'PidTagSensitivity',
     0x0037: 'PidTagSubject',
     0x0039: 'PidTagClientSubmitTime',
@@ -173,6 +194,8 @@ const TAGS: Record<number, string> = {
     0x0042: 'PidTagSentRepresentingName',
     0x0043: 'PidTagReceivedRepresentingEntryId',
     0x0044: 'PidTagReceivedRepresentingName',
+    0x0047: 'PidTagMessageSubmissionId',
+    0x004d: 'PidTagOriginalAuthorName',
     0x0051: 'PidTagReceivedBySearchKey',
     0x0052: 'PidTagReceivedRepresentingSearchKey',
     0x0064: 'PidTagSentRepresentingAddressType',
@@ -183,6 +206,7 @@ const TAGS: Record<number, string> = {
     0x0076: 'PidTagReceivedByEmailAddress',
     0x0077: 'PidTagReceivedRepresentingAddressType',
     0x0078: 'PidTagReceivedRepresentingEmailAddress',
+    0x007f: 'PidTagTnefCorrelationKey',
     0x007d: 'PidTagTransportMessageHeaders',
     0x0c15: 'PidTagRecipientType',
     0x0c19: 'PidTagSenderEntryId',
@@ -208,10 +232,16 @@ const TAGS: Record<number, string> = {
     0x0ff4: 'PidTagAccess',
     0x0ff6: 'PidTagInstanceKey',
     0x0ff7: 'PidTagAccessLevel',
+    0x0ff8: 'PidTagMappingSignature',
     0x0ff9: 'PidTagRecordKey',
+    0x0ffa: 'PidTagStoreRecordKey',
+    0x0ffb: 'PidTagStoreEntryId',
     0x0ffe: 'PidTagObjectType',
     0x0fff: 'PidTagEntryId',
     0x1000: 'PidTagBody',
+    0x1001: 'PidTagReportText',
+    0x1006: 'PidTagRtfSyncBodyCrc',
+    0x1007: 'PidTagRtfSyncBodyCount',
     0x1008: 'PidTagRtfSyncBodyTag',
     0x1009: 'PidTagRtfCompressed',
     0x1010: 'PidTagRtfSyncPrefixCount',
@@ -224,6 +254,7 @@ const TAGS: Record<number, string> = {
     0x1081: 'PidTagLastVerbExecuted',
     0x1082: 'PidTagLastVerbExecutionTime',
     0x1090: 'PidTagFlagStatus',
+    0x10f3: 'PidTagUrlCompName',
     0x3000: 'PidTagRowid',
     0x3001: 'PidTagDisplayName',
     0x3002: 'PidTagAddressType',
@@ -245,12 +276,17 @@ const TAGS: Record<number, string> = {
     0x3712: 'PidTagAttachContentId',
     0x3713: 'PidTagAttachContentLocation',
     0x3714: 'PidTagAttachFlags',
+    0x340d: 'PidTagStoreSupportMask',
+    0x3414: 'PidTagStoreProvider',
     0x3900: 'PidTagDisplayType',
     0x39fe: 'PidTagSmtpAddress',
     0x39ff: 'PidTagAddressBookDisplayNamePrintable',
     0x3a00: 'PidTagAccount',
+    0x3a0c: 'PidTagLanguage',
     0x3a20: 'PidTagTransmittableDisplayName',
+    0x3a40: 'PidTagSendRichInfo',
     0x3fde: 'PidTagInternetCodepage',
+    0x3fd9: 'PidTagPreview',
     0x3ff1: 'PidTagMessageLocaleId',
     0x3ff8: 'PidTagCreatorName',
     0x3ff9: 'PidTagCreatorEntryId',
@@ -294,11 +330,16 @@ const PROVIDERS: Record<string, string> = {
 };
 
 /** The common property set (PSETID_Common) and the named properties of it read here. */
-const COMMON = '{00062008-0000-0000-C000-000000000046}';
-const COMMON_NAMES: Record<number, string> = {
+export const COMMON = '{00062008-0000-0000-C000-000000000046}';
+export const COMMON_NAMES: Record<number, string> = {
     0x8501: 'Reminder: minutes before',
     0x8502: 'Reminder: when',
     0x8503: 'Reminder set',
+    0x8506: 'Private',
+    0x850e: 'Kept out of AutoArchive',
+    0x8510: 'What opening it may do (side effects)',
+    0x8514: 'Attachments hidden from view',
+    0x8518: 'Task mode',
     0x851c: 'Reminder: its own sound',
     0x851e: 'Reminder: play a sound',
     0x851f: 'Reminder: sound file',
@@ -310,12 +351,18 @@ const COMMON_NAMES: Record<number, string> = {
     0x8580: 'Internet account',
     0x8581: 'Internet account stamp',
     0x8582: 'Use TNEF',
+    0x85bf: 'When the flag was set',
 };
 /** The common set's named properties as [MS-OXPROPS] names them. */
-const COMMON_TERMS: Record<number, string> = {
+export const COMMON_TERMS: Record<number, string> = {
     0x8501: 'PidLidReminderDelta',
     0x8502: 'PidLidReminderTime',
     0x8503: 'PidLidReminderSet',
+    0x8506: 'PidLidPrivate',
+    0x850e: 'PidLidAgingDontAgeMe',
+    0x8510: 'PidLidSideEffects',
+    0x8514: 'PidLidSmartNoAttach',
+    0x8518: 'PidLidTaskMode',
     0x851c: 'PidLidReminderOverride',
     0x851e: 'PidLidReminderPlaySound',
     0x851f: 'PidLidReminderFileParameter',
@@ -327,8 +374,9 @@ const COMMON_TERMS: Record<number, string> = {
     0x8580: 'PidLidInternetAccountName',
     0x8581: 'PidLidInternetAccountStamp',
     0x8582: 'PidLidUseTnef',
+    0x85bf: 'PidLidValidFlagStringProof',
 };
-const SETS: Record<string, string> = {
+export const SETS: Record<string, string> = {
     [COMMON]: 'common',
     '{00062002-0000-0000-C000-000000000046}': 'appointment',
     '{00062003-0000-0000-C000-000000000046}': 'task',
@@ -337,10 +385,15 @@ const SETS: Record<string, string> = {
     '{0006200B-0000-0000-C000-000000000046}': 'note',
     '{00020329-0000-0000-C000-000000000046}': 'public strings',
     '{00020386-0000-0000-C000-000000000046}': 'Internet headers',
+    '{00020328-0000-0000-C000-000000000046}': 'MAPI',
+    '{41F28F13-83F4-4114-A584-EEDB5A6B0BFF}': 'messaging',
+    '{96357F7F-59E1-47D0-99A7-46515C183B54}': 'attachment',
+    '{4442858E-A9E3-4E80-B900-317A210CC15B}': 'unified messaging',
+    '{23239608-685D-4732-9C55-4C95CB4E8E33}': 'extracted entities',
     '{6ED8DA90-450B-101B-98DA-00AA003F1305}': 'meeting',
 };
 
-const TYPES: Record<number, string> = {
+export const TYPES: Record<number, string> = {
     0x0002: '16-bit number',
     0x0003: '32-bit number',
     0x0004: 'floating point (32-bit)',
@@ -358,7 +411,7 @@ const TYPES: Record<number, string> = {
     0x0102: 'bytes',
 };
 /** Each type's name in [MS-OXCDATA]. */
-const TYPE_TERMS: Record<number, string> = {
+export const TYPE_TERMS: Record<number, string> = {
     0x0002: 'PtypInteger16',
     0x0003: 'PtypInteger32',
     0x0004: 'PtypFloating32',
@@ -376,7 +429,7 @@ const TYPE_TERMS: Record<number, string> = {
     0x0102: 'PtypBinary',
 };
 /** How each type's value is kept, for the notes. */
-const TYPE_NOTES: Record<number, string> = {
+export const TYPE_NOTES: Record<number, string> = {
     0x0002: 'A 16-bit signed number, in the first 2 of these 8 bytes; the other 6 are padding.',
     0x0003: 'A 32-bit signed number, in the first 4 of these 8 bytes; the other 4 are padding.',
     0x0004: 'A 32-bit floating-point number, in the first 4 of these 8 bytes; the other 4 are padding.',
@@ -389,12 +442,12 @@ const TYPE_NOTES: Record<number, string> = {
     0x0040: 'A date and time, as a FILETIME: the number of 100-nanosecond intervals since January 1, 1601, in UTC.',
 };
 /** How many bytes each value of a multiple-valued type of fixed size takes. */
-const MULTI_SIZES: Record<number, number> = { 0x0002: 2, 0x0003: 4, 0x0004: 4, 0x0005: 8, 0x0006: 8, 0x0007: 8, 0x0014: 8, 0x0040: 8, 0x0048: 16 };
+export const MULTI_SIZES: Record<number, number> = { 0x0002: 2, 0x0003: 4, 0x0004: 4, 0x0005: 8, 0x0006: 8, 0x0007: 8, 0x0014: 8, 0x0040: 8, 0x0048: 16 };
 
 /** Types whose value is in the properties stream itself. */
 const FIXED = new Set([0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x000a, 0x000b, 0x0014, 0x0040]);
 
-const METHODS: Record<number, string> = {
+export const METHODS: Record<number, string> = {
     0: 'not attached yet',
     1: 'the file, in the message',
     2: 'a path to the file, not the file',
@@ -463,10 +516,45 @@ const n = (v: number) => v.toLocaleString('en-US');
 /** A property tag as its stream name has it: ID then type, in hex. */
 const tagOf = (id: number, type: number) => `${hex(id, 4)}${hex(type, 4)}`;
 /** A property's name in the specs, when it has one there. */
-const termOf = (id: number, type: number) => TAGS_BY_TYPE[tagOf(id, type)] ?? TAGS[id];
-const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
-const typeWords = (type: number) => (type & 0x1000 ? `several values, each ${TYPES[type & 0xfff] ?? `of type 0x${hex(type & 0xfff, 4)}`}` : (TYPES[type] ?? `unknown (0x${hex(type, 4)})`));
-const typeTerm = (type: number) => (type & 0x1000 ? (TYPE_TERMS[type & 0xfff]?.replace(/^Ptyp/, 'PtypMultiple') ?? '') : (TYPE_TERMS[type] ?? ''));
+export const termOf = (id: number, type: number) => TAGS_BY_TYPE[tagOf(id, type)] ?? TAGS[id];
+export const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
+export const typeWords = (type: number) => (type & 0x1000 ? `several values, each ${TYPES[type & 0xfff] ?? `of type 0x${hex(type & 0xfff, 4)}`}` : (TYPES[type] ?? `unknown (0x${hex(type, 4)})`));
+export const typeTerm = (type: number) => (type & 0x1000 ? (TYPE_TERMS[type & 0xfff]?.replace(/^Ptyp/, 'PtypMultiple') ?? '') : (TYPE_TERMS[type] ?? ''));
+
+/** Properties named by a string, by their set and name ([MS-OXPROPS]): what they are, and the spec's name for them. */
+const STRING_NAMES: Record<string, [string, string]> = {
+    '{00020329-0000-0000-C000-000000000046}:Keywords': ['Categories', 'PidNameKeywords'],
+};
+
+/**
+ * A named property in words, and its name in [MS-OXPROPS] when it has one there: the common set's that are read here
+ * by their own names, those named by a string that are listed above, and the rest by their name or number and their set.
+ */
+export function namedProperty(named: { set: string; lid: number | null; name: string | null }): { name: string; term: string | undefined } {
+    const common = named.set === COMMON && named.lid !== null;
+    const byString = named.name !== null ? STRING_NAMES[`${named.set}:${named.name}`] : undefined;
+    if (byString) return { name: byString[0], term: byString[1] };
+    return {
+        name: common && COMMON_NAMES[named.lid!] ? COMMON_NAMES[named.lid!] : `Named: ${named.name ?? `0x${hex(named.lid ?? 0, 4)}`} (${SETS[named.set] ?? named.set})`,
+        term: (common ? COMMON_TERMS[named.lid!] : undefined) ?? named.name ?? undefined,
+    };
+}
+
+/**
+ * A reminder's sound that's a file on another computer: when the reminder goes off, Outlook fetches it, and before its
+ * March 2023 update sent that computer the user's Windows sign-in to do so (CVE-2023-23397).
+ */
+export function reminderSoundProblem(properties: MsgProperty[], what: string): string | null {
+    const sound = properties.find((p) => p.name === COMMON_NAMES[0x851f] && p.text);
+    if (!sound?.text || !/^(\\\\|\/\/)|^[a-z][a-z0-9+.-]*:\/\//i.test(sound.text.trim())) return null;
+    return `${what} has a reminder whose sound is ${sound.text.trim()}, a file on another computer: when the reminder goes off, Outlook fetches it, and before its March 2023 update sent that computer the user’s Windows sign-in to do so (CVE-2023-23397).`;
+}
+
+/** An attachment that's a path to a file elsewhere, not the file: Outlook opens it from there. */
+export function pathAttachmentProblem(label: string, fileName: string, method: number, properties: MsgProperty[]): string | null {
+    const where = properties.find((p) => p.id === 0x370d)?.text || properties.find((p) => p.id === 0x3708)?.text;
+    return method >= 2 && method <= 4 && where ? `${label} (“${fileName}”) isn’t in the message: it’s a path to a file elsewhere, ${where}, which Outlook opens from there.` : null;
+}
 
 type Streams = (path: string) => Uint8Array | null;
 
@@ -716,9 +804,8 @@ function readMessage(r: Reading, path: string, what: string, headerSize: number,
             if (depth >= 8) problems.push(`${label} is a message inside messages more than 8 deep: what’s in it isn’t read.`);
             else inner = readMessage(r, embedded, label, 24, depth + 1);
         }
-        // A path to a file elsewhere: Outlook opens it from there.
-        const where = get(0x370d)?.text || get(0x3708)?.text;
-        if (method >= 2 && method <= 4 && where) problems.push(`${label} (“${fileName}”) isn’t in the message: it’s a path to a file elsewhere, ${where}, which Outlook opens from there.`);
+        const elsewhere = pathAttachmentProblem(label, fileName, method, props);
+        if (elsewhere) problems.push(elsewhere);
         return { label, fileName, method, data: data?.data ?? null, stream: data?.stream ?? null, properties: props, message: inner };
     });
 
@@ -731,12 +818,8 @@ function readMessage(r: Reading, path: string, what: string, headerSize: number,
         for (const w of result.problems) problems.push(`${what}’s RTF body: ${w}`);
     }
 
-    // The reminder's sound: a path on another computer is fetched from there when the reminder goes off (CVE-2023-23397).
-    const sound = properties.find((p) => p.name === COMMON_NAMES[0x851f] && p.text);
-    if (sound?.text && /^(\\\\|\/\/)|^[a-z][a-z0-9+.-]*:\/\//i.test(sound.text.trim()))
-        problems.push(
-            `${what} has a reminder whose sound is ${sound.text.trim()}, a file on another computer: when the reminder goes off, Outlook fetches it, and before its March 2023 update sent that computer the user’s Windows sign-in to do so (CVE-2023-23397).`
-        );
+    const sound = reminderSoundProblem(properties, what);
+    if (sound) problems.push(sound);
     return { path, properties, recipients, attachments, rtf };
 }
 
@@ -769,12 +852,7 @@ function readProperties(r: Reading, prefix: string, what: string, headerSize: nu
         const type = b.u16(at);
         const id = b.u16(at + 2);
         const named = id >= 0x8000 ? names.get(id) : undefined;
-        const name = named
-            ? named.set === COMMON && named.lid !== null && COMMON_NAMES[named.lid]
-                ? COMMON_NAMES[named.lid]
-                : `Named: ${named.name ?? `0x${hex(named.lid ?? 0, 4)}`} (${SETS[named.set] ?? named.set})`
-            : (NAMES[id] ?? `Property 0x${hex(id, 4)}`);
-        const term = named ? ((named.set === COMMON && named.lid !== null ? COMMON_TERMS[named.lid] : undefined) ?? named.name ?? undefined) : termOf(id, type);
+        const { name, term } = named ? namedProperty(named) : { name: NAMES[id] ?? `Property 0x${hex(id, 4)}`, term: termOf(id, type) };
         const property: MsgProperty = { id, type, name, value: '' };
         properties.push(property);
         const tag = tagOf(id, type);
@@ -1025,7 +1103,7 @@ function readMultiple(r: Reading, streamName: string, type: number, name: string
 }
 
 /** A value stream's layout: what's in it, by its property and type. */
-function valueLayout(p: MsgProperty, data: Uint8Array, tag: string, term: string | undefined, codePage: number): StreamLayout {
+export function valueLayout(p: MsgProperty, data: Uint8Array, tag: string, term: string | undefined, codePage: number): StreamLayout {
     const named = term ?? p.name;
     const base = { name: p.name, term: `__substg1.0_${tag}`, value: shown(p.text ?? p.value) };
     if (p.type === 0x001f || p.type === 0x001e) {
@@ -1132,7 +1210,7 @@ function valueLayout(p: MsgProperty, data: Uint8Array, tag: string, term: string
 }
 
 /** A value kept in the property list itself, 8 bytes at `at`. */
-function fixedValue(b: Bytes, at: number, type: number, id: number): string {
+export function fixedValue(b: Bytes, at: number, type: number, id: number): string {
     const lo = b.u32(at);
     const hi = b.u32(at + 4);
     switch (type) {
@@ -1245,4 +1323,157 @@ export function decompressRtf(data: Uint8Array): { data: Uint8Array; problems: s
     if (n < out.length) problems.push(`It decompresses to ${bytesLabel(n)}, but its header says ${bytesLabel(raw)}.`);
     else if (!ended && p < end) problems.push('It decompresses to more than its header says: what’s past that isn’t read.');
     return { data: out.subarray(0, n), problems };
+}
+
+/** A message's attachments, and those of the messages attached to it. */
+export function attachmentsIn(m: MsgMessage): MsgAttachment[] {
+    return m.attachments.flatMap((a) => [a, ...(a.message ? attachmentsIn(a.message) : [])]);
+}
+
+/** What kind of Outlook item a message class (IPM.Note, IPM.Appointment) is. */
+export function messageTitle(kind: string): string {
+    const known: [string, string][] = [
+        ['IPM.Note', 'Outlook email'],
+        ['IPM.Schedule.Meeting.Resp', 'Outlook meeting response'],
+        ['IPM.Schedule.Meeting.Canceled', 'Outlook meeting cancellation'],
+        ['IPM.Schedule.Meeting', 'Outlook meeting request'],
+        ['IPM.Appointment', 'Outlook appointment'],
+        ['IPM.Contact', 'Outlook contact'],
+        ['IPM.Task', 'Outlook task'],
+        ['IPM.StickyNote', 'Outlook note'],
+        ['IPM.Activity', 'Outlook journal entry'],
+        ['IPM.Post', 'Outlook post'],
+        ['IPM.DistList', 'Outlook contact group'],
+        ['Report', 'Outlook report (a delivery or read receipt)'],
+    ];
+    const found = known.find(([k]) => kind.toLowerCase() === k.toLowerCase() || kind.toLowerCase().startsWith(`${k.toLowerCase()}.`));
+    return found ? found[1] : kind ? `Outlook message (${kind})` : 'Outlook message';
+}
+
+/** A message as it reads (who it's from and to, when, the subject, the body), its mail headers, and all its properties. */
+export function messagePreviews(m: MsgMessage): { title: string; preview: Preview }[] {
+    const text = (id: number) => textOf(m.properties, id);
+    const people = whoAndWhen(m);
+    const said: [string, string][] = [
+        ['From', people.from],
+        ['To', people.to],
+        ['Cc', people.cc],
+        ['Bcc', people.bcc],
+        ['Sent', people.sent],
+        ['Subject', text(0x0037)],
+        ['Attachments', m.attachments.map((a) => a.fileName).join(', ')],
+    ];
+    const lines = said.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
+    const body = text(0x1000);
+    const html = text(0x1013);
+    const items: { title: string; preview: Preview }[] = [
+        {
+            title: 'Message',
+            preview: {
+                kind: 'text',
+                text: `${lines.join('\n')}\n\n${body || (html ? '(Only an HTML body: it’s under Properties.)' : m.rtf ? '(Only an RTF body: it’s under Contents, as body.rtf.)' : '(No body.)')}`,
+            },
+        },
+    ];
+    const headers = text(0x007d);
+    if (headers) items.push({ title: 'Mail headers', preview: { kind: 'text', text: headers } });
+    if (html && !body) items.push({ title: 'Body (HTML)', preview: { kind: 'text', text: html } });
+    const rows: { group: string; cells: Record<string, string> }[] = [];
+    const add = (group: string, props: MsgProperty[]) => {
+        for (const p of props)
+            rows.push({ group, cells: { property: p.name, id: `0x${p.id.toString(16).padStart(4, '0').toUpperCase()}`, type: TYPE_NAMES[p.type] ?? `0x${p.type.toString(16)}`, value: p.value } });
+    };
+    const groups: string[] = [];
+    const walk = (msg: MsgMessage, prefix: string) => {
+        groups.push(prefix || 'Message');
+        add(prefix || 'Message', msg.properties);
+        msg.recipients.forEach((r, i) => {
+            const g = `${prefix ? `${prefix} › ` : ''}Recipient ${i + 1}`;
+            groups.push(g);
+            add(g, r);
+        });
+        for (const a of msg.attachments) {
+            groups.push(a.label);
+            add(a.label, a.properties);
+            if (a.message) walk(a.message, `${a.label} › Message`);
+        }
+    };
+    walk(m, '');
+    items.push({
+        title: 'Properties',
+        preview: {
+            kind: 'table',
+            columns: [
+                { key: 'property', label: 'Property' },
+                { key: 'id', label: 'ID' },
+                { key: 'type', label: 'Type' },
+                { key: 'value', label: 'Value' },
+            ],
+            groups,
+            rows,
+        },
+    });
+    return items;
+}
+
+const TYPE_NAMES: Record<number, string> = {
+    0x0002: 'number',
+    0x0003: 'number',
+    0x0014: 'number',
+    0x0004: 'number',
+    0x0005: 'number',
+    0x0006: 'currency',
+    0x0007: 'date',
+    0x0040: 'date',
+    0x000a: 'error',
+    0x000b: 'yes or no',
+    0x000d: 'object',
+    0x001e: 'text',
+    0x001f: 'text',
+    0x0048: 'GUID',
+    0x0102: 'bytes',
+};
+
+/** A property's text, trimmed; '' when it has none. */
+const textOf = (properties: MsgProperty[], id: number) => properties.find((p) => p.id === id && p.text !== undefined)?.text?.trim() || '';
+
+/**
+ * Who a message is from and to, and when it was sent and delivered. To, Cc and Bcc are as the message shows them
+ * (PidTagDisplayTo and the others); a message without those, as older TNEF has, has them worked out from its recipients.
+ */
+function whoAndWhen(m: MsgMessage): { from: string; to: string; cc: string; bcc: string; sent: string; delivered: string } {
+    const sender = [textOf(m.properties, 0x0c1a), textOf(m.properties, 0x5d01) || textOf(m.properties, 0x0c1f)].filter(Boolean);
+    const value = (id: number) => m.properties.find((p) => p.id === id)?.value ?? '';
+    // A recipient's kind (PidTagRecipientType): 1 To, 2 Cc, 3 Bcc.
+    const kindOf = (r: MsgProperty[]) => Number(r.find((p) => p.id === 0x0c15)?.value.match(/^\d+/)?.[0] ?? 0) & 3;
+    const listed = (kind: number) =>
+        m.recipients
+            .filter((r) => kindOf(r) === kind)
+            .map((r) => textOf(r, 0x3001) || textOf(r, 0x39fe) || textOf(r, 0x3003))
+            .filter(Boolean)
+            .join('; ');
+    return {
+        from: sender.length === 2 && sender[0] !== sender[1] ? `${sender[0]} <${sender[1]}>` : (sender[0] ?? ''),
+        to: textOf(m.properties, 0x0e04) || listed(1),
+        cc: textOf(m.properties, 0x0e03) || listed(2),
+        bcc: textOf(m.properties, 0x0e02) || listed(3),
+        sent: value(0x0039),
+        delivered: value(0x0e06),
+    };
+}
+
+/** A message's headline facts: its subject, who it's from and to, when, and what's attached (with their sizes). */
+export function messageSummary(m: MsgMessage): [string, string][] {
+    const people = whoAndWhen(m);
+    const all = attachmentsIn(m);
+    const said: [string, string][] = [
+        ['Subject', textOf(m.properties, 0x0037)],
+        ['From', people.from],
+        ['To', people.to],
+        ['Cc', people.cc],
+        ['Sent', people.sent],
+        ['Delivered', people.delivered],
+        ['Attachments', all.map((a) => `${a.fileName}${a.data ? ` (${bytesLabel(a.data.length)})` : ''}`).join(', ')],
+    ];
+    return said.filter(([, v]) => v);
 }

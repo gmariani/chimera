@@ -312,6 +312,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         against:
             '7-Zip (every stream), catdoc and LibreOffice (Word’s text), oledump and plugin_msg (macros, messages), compressed_rtf (RTF bodies), and RA2’s documents and TS’s and RA2’s saved games',
     },
+    tnef: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every attribute [MS-OXTNEF] has and the older ones real files carry, field by field; every property list, named properties by number and by string; attachments, OLE objects and messages attached, read in their place; the old message classes',
+        missing: 'attachments’ Windows metafile pictures (attAttachMetaFile) aren’t drawn',
+        against: 'tnefparse (attachments and HTML bodies, by SHA-256) on 31 real files, and the spec’s example meeting response',
+    },
     'ole-properties': {
         depth: 'solid',
         checked: 'real files',
