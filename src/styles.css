@@ -65,6 +65,14 @@ body {
 /*
  * A faint drafting grid, fine squares within larger ones, pinned to the window:
  * plain blue at the top, coming in over the lower part so it never crowds the content.
+ *
+ * It's squared to the frame: 120px squares (six 20px ones), with a line down
+ * each of the frame's edges (see .frame for why the frame is 1321px). Each layer
+ * starts at the frame's left edge, max(0, floor((window - 1321px) / 2)). A
+ * percentage here places the tile's middle, not its edge, so each layer takes off
+ * half its own tile less: 600.5px for the big squares, 650.5px for the fine.
+ * Below 1321px the frame fills the window and the grid starts at its left edge.
+ * Browsers without round() keep the grid pinned to the window's corner.
  */
 body::before {
     content: '';
@@ -72,17 +80,59 @@ body::before {
     inset: 0;
     z-index: -1;
     pointer-events: none;
-    -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 40%);
-    mask-image: linear-gradient(to top, #000 0%, transparent 40%);
+    -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 60%);
+    mask-image: linear-gradient(to top, #000 0%, transparent 60%);
     background-image:
-        linear-gradient(rgba(var(--bp-line-rgb), 0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--bp-line-rgb), 0.04) 1px, transparent 1px),
-        linear-gradient(rgba(var(--bp-line-rgb), 0.015) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--bp-line-rgb), 0.015) 1px, transparent 1px);
+        linear-gradient(rgba(var(--bp-line-rgb), 0.055) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--bp-line-rgb), 0.055) 1px, transparent 1px),
+        linear-gradient(rgba(var(--bp-line-rgb), 0.02) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--bp-line-rgb), 0.02) 1px, transparent 1px);
     background-size:
-        100px 100px,
-        100px 100px,
+        120px 120px,
+        120px 120px,
         20px 20px,
         20px 20px;
     background-position: -1px -1px;
+    background-position:
+        max(0px, round(down, 50% - 600.5px, 1px)) -1px,
+        max(0px, round(down, 50% - 600.5px, 1px)) -1px,
+        max(0px, round(down, 50% - 650.5px, 1px)) -1px,
+        max(0px, round(down, 50% - 650.5px, 1px)) -1px;
+}
+
+/*
+ * The mark as a watermark behind everything, faint like the drafting grid.
+ * Where the frame has a margin, it's centered on the frame's right rule (its
+ * left edge, as above, plus 1320px, plus half the rule); where the frame fills
+ * the window, it sits in the bottom corner instead.
+ */
+body::after {
+    content: '';
+    position: fixed;
+    right: 2.5rem;
+    bottom: 2.5rem;
+    z-index: -1;
+    width: 18rem;
+    height: 18rem;
+    pointer-events: none;
+    background-color: rgba(var(--bp-line-rgb), 0.05);
+    -webkit-mask: url('./images/chimera-white.svg') center / contain no-repeat;
+    mask: url('./images/chimera-white.svg') center / contain no-repeat;
+}
+
+@media (min-width: 1321px) {
+    body::after {
+        right: auto;
+        left: calc(max(0px, round(down, 50% - 660.5px, 1px)) + 1320.5px);
+        transform: translateX(-50%);
+    }
+}
+
+@media (max-width: 767.98px) {
+    body::after {
+        right: 1rem;
+        bottom: 1rem;
+        width: 10rem;
+        height: 10rem;
+    }
 }
 
 /* Rules run edge to edge; nothing should make the page scroll sideways. */
@@ -234,12 +284,20 @@ html {
     min-height: 100vh;
 }
 
+/*
+ * The frame is 1321px rather than 1320px so its rules are 1320px (11 of the
+ * grid's squares) apart, where at 1320px the right one fell 1px short of a line.
+ * Its left edge is rounded down to a whole pixel, so an odd window width doesn't
+ * put its rules on half pixels; browsers without round() keep plain centering.
+ * The bar's inner row (.bp-nav-inner) matches it.
+ */
 .frame {
     position: relative;
     flex: 1 0 auto;
     width: 100%;
-    max-width: 1320px;
+    max-width: 1321px;
     margin: 0 auto;
+    margin-left: max(0px, round(down, (100% - 1321px) / 2, 1px));
     border-left: 1px solid var(--bp-rule);
     border-right: 1px solid var(--bp-rule);
 }
@@ -514,8 +572,9 @@ html {
     display: flex;
     align-items: stretch;
     height: 100%;
-    max-width: 1320px;
+    max-width: 1321px;
     margin: 0 auto;
+    margin-left: max(0px, round(down, (100% - 1321px) / 2, 1px));
     border-left: 1px solid var(--bp-rule);
     border-right: 1px solid var(--bp-rule);
 }
