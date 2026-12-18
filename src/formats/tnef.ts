@@ -1114,6 +1114,7 @@ function readPropertyList(r: Reading, start: number, end: number, what: string, 
         const internet = Number(out.properties.find((q) => q.id === 0x3fde && (q.type & 0xfff) === 0x0003)?.value) || codePage;
         body.property.text = decoder(internet).decode(body.property.data);
         body.field.value = clip(body.property.text, 20_000);
+        body.field.language = 'html';
         body.field.note = `The body as HTML, in ${codePageName(internet)}${internet === codePage ? '' : ', as PidTagInternetCodepage says'}. It’s listed under Contents as body.html.`;
     }
     // Properties that say the same thing twice: Exchange writes some of its own twice (PidTagSendRichInfo), so it isn't called out.

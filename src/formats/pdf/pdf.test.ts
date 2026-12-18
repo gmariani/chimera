@@ -103,6 +103,9 @@ describe('PDF: reading', () => {
         const xmp = '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"/><?xpacket end="w"?>';
         const r = await read(document('/Metadata 20 0 R', [{ num: 20, value: '<< /Type /Metadata /Subtype /XML >>', stream: xmp }]));
         expect(preview(r.parsed, 'XMP metadata')).toEqual({ kind: 'text', text: xmp, language: 'xml', maxLines: 30 });
+        // In the Structure view, the unfiltered stream's data is the XML itself.
+        const all = (fs: Field[]): Field[] => fs.flatMap((f) => [f, ...all(f.children ?? [])]);
+        expect(all(r.parsed.fields).find((f) => f.language)).toMatchObject({ name: 'Data', value: xmp, language: 'xml' });
         const entry = r.parsed.entries!.find((e) => e.label === 'metadata.xml')!;
         expect((await inspect(entry.data, { name: 'metadata.xml', names: [] })).parsed.preview).toMatchObject({ kind: 'text', language: 'xml' });
     });

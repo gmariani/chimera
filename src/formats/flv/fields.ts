@@ -417,7 +417,7 @@ const PICTURE_SIZES: Record<number, string> = { 2: '352 × 288 (CIF)', 3: '176 �
 const PICTURE_TYPES = ['Intra: a picture on its own', 'Inter: changes from the picture before', 'Disposable inter: changes nothing later refers to', 'Reserved'];
 
 /** Sorenson Spark's picture header (H263VIDEOPACKET), then its macroblocks. */
-function h263Fields(data: Uint8Array, from: number, to: number): Field[] {
+export function h263Fields(data: Uint8Array, from: number, to: number): Field[] {
     const r = new BitFields(data, from, to);
     const out: Field[] = [
         r.field(
@@ -468,7 +468,7 @@ function h263Fields(data: Uint8Array, from: number, to: number): Field[] {
 }
 
 /** VP6's frame header, as FFmpeg's vp6.c reads it (On2 published no spec), then its range-coded data. */
-function vp6Fields(data: Uint8Array, from: number, to: number): { fields: Field[]; value: string } {
+export function vp6Fields(data: Uint8Array, from: number, to: number): { fields: Field[]; value: string } {
     const r = new BitFields(data, from, to);
     const out: Field[] = [];
     const type = r.field('Frame type', 1, (v) => (v ? 'Inter: changes from the frames before' : 'Key frame: a picture on its own'), '0 for a key frame.');
@@ -502,7 +502,7 @@ function vp6Fields(data: Uint8Array, from: number, to: number): { fields: Field[
 }
 
 /** A Screen Video or Screen Video 2 frame (SCREENVIDEOPACKET, SCREENV2VIDEOPACKET): its size, then its blocks. */
-function screenFields(data: Uint8Array, from: number, to: number, two: boolean, ctx: TagContext): Field[] {
+export function screenFields(data: Uint8Array, from: number, to: number, two: boolean, ctx: TagContext): Field[] {
     const r = new BitFields(data, from, to);
     const side = (name: string, term: string) => r.field(name, 4, (v) => `${(v + 1) * 16} pixels`, 'How big the blocks the picture is cut into are, in 16s less 1: 16 to 256.', term);
     const pixels = (name: string, term: string) => r.field(name, 12, (v) => `${n(v)} pixels`, `The picture’s ${name.toLowerCase().replace('picture ', '')}.`, term);
@@ -608,7 +608,7 @@ function screenFields(data: Uint8Array, from: number, to: number, two: boolean, 
 }
 
 /** SWF's ADPCM (ADPCMSOUNDDATA): the code size, then packets of 4,096 samples each, a channel's first sample whole. */
-function adpcmFields(data: Uint8Array, from: number, to: number, stereo: boolean): Field[] {
+export function adpcmFields(data: Uint8Array, from: number, to: number, stereo: boolean): Field[] {
     const r = new BitFields(data, from, to);
     const code = r.field('Code size', 2, (v) => `${v + 2} bits per sample`, 'How many bits each sample’s code takes, from 2 to 5.', 'AdpcmCodeSize');
     const out: Field[] = [code];
@@ -657,7 +657,7 @@ function adpcmFields(data: Uint8Array, from: number, to: number, stereo: boolean
 }
 
 /** MP3 frames, as many as start in the tag; one may run on into the next sound tag. */
-function mp3Fields(data: Uint8Array, from: number, to: number, ctx: TagContext): Field[] {
+export function mp3Fields(data: Uint8Array, from: number, to: number, ctx: TagContext): Field[] {
     const out: Field[] = [];
     let p = from;
     if (ctx.mp3Carry > 0) {

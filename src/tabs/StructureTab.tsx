@@ -4,7 +4,7 @@ import { bytesLabel, hex } from '../core/bytes';
 import type { Field, Parsed } from '../core/types';
 import { HexView } from '../components/HexView';
 import { StructureTree, type Naming } from '../components/StructureTree';
-import { Muted } from '../components/ui';
+import { Highlighted, Muted } from '../components/ui';
 import { download, safeName } from '../lib/download';
 import { fieldAt, leaves, pathAt, pathKey, pathOf, type FieldPath } from '../lib/fields';
 
@@ -142,7 +142,9 @@ function FieldDetails({ field, data, fileName }: { field: Field | null; data: Ui
                     {field.value !== undefined && field.value !== '' && (
                         <>
                             <dt>Value</dt>
-                            <dd className='field-value'>{field.value}</dd>
+                            <dd className='field-value'>
+                                <Highlighted text={field.value} language={field.language} />
+                            </dd>
                         </>
                     )}
                     {/* The value as stored, when the value in words doesn't already start with it. */}

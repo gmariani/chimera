@@ -28,6 +28,8 @@ export interface Field {
      * out from its parts, or said elsewhere in the file, that the value alone doesn't say.
      */
     facts?: [string, string][];
+    /** What `value` is written in, when it's markup to highlight in the details: an XML packet, a piece of HTML. */
+    language?: 'xml' | 'html';
     children?: Field[];
 }
 

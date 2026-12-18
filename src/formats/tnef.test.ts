@@ -204,6 +204,15 @@ describe('TNEF', () => {
     });
 });
 
+describe('the HTML body', () => {
+    it('is marked as HTML, for the Structure view to highlight', () => {
+        const html = Array.from(new TextEncoder().encode('<p>Hello</p>'));
+        const attributes = changed(0x00069003, (a) => ({ ...a, data: tnefProperties([{ type: 0x0102, id: 0x1013, values: [html] }]) }));
+        const body = all(parse(tnefStream(attributes)).fields).find((f) => f.language);
+        expect(body).toMatchObject({ value: '<p>Hello</p>', language: 'html' });
+    });
+});
+
 function u32(v: number): number[] {
     return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff];
 }

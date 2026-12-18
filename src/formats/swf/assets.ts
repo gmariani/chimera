@@ -3,6 +3,7 @@ import { encodePng } from '../../core/png';
 import type { Entry } from '../../core/types';
 import { decodeJpeg, segmentsOf } from '../jpeg/decode';
 import { IMA_STEPS, wav } from '../westwood/adpcm';
+import { looksLikeXml } from '../text';
 import { decodeNellymoser } from './nellymoser';
 import { soundFormat } from './tags';
 import { pixelBuffer } from '../../core/limits';
@@ -23,12 +24,12 @@ export interface TagRef {
     sprite: number | null;
 }
 
-export function extractAssets(data: Uint8Array, tags: TagRef[], frameRate: number): { entries: Entry[]; texts: { title: string; text: string }[]; warnings: string[] } {
+export function extractAssets(data: Uint8Array, tags: TagRef[], frameRate: number): { entries: Entry[]; texts: { title: string; text: string; language?: 'xml' }[]; warnings: string[] } {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const u16 = (at: number) => view.getUint16(at, true);
     const u32 = (at: number) => view.getUint32(at, true);
     const entries: Entry[] = [];
-    const texts: { title: string; text: string }[] = [];
+    const texts: { title: string; text: string; language?: 'xml' }[] = [];
     const warnings: string[] = [];
     const body = (t: TagRef, from = 0) => data.subarray(t.at + from, t.at + t.length);
     const cString = (at: number, end: number) => {
@@ -151,7 +152,11 @@ export function extractAssets(data: Uint8Array, tags: TagRef[], frameRate: numbe
                 break;
             }
             case 77:
-                texts.push({ title: 'Metadata', text: cString(t.at, t.at + t.length).text });
+                {
+                    // The spec says it's XML (RDF), but a file can hold anything there: highlighted only when it looks like XML.
+                    const text = cString(t.at, t.at + t.length).text;
+                    texts.push({ title: 'Metadata', text, ...(looksLikeXml(text) ? { language: 'xml' as const } : {}) });
+                }
                 break;
         }
     }

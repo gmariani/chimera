@@ -44,6 +44,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `winmail.dat` | TNEF stream: the sender, subject, date and a recipient as attributes, the properties with RTF compressed with LZFu and two named ones, a text file and a message attached | 1,289 bytes |
 | `document.rtf` | RTF document: fonts, colors, formatting, Unicode, a Symbol bullet, a table, a PNG picture, a link, a Paintbrush object | 3,962 bytes |
 | `video.flv` | Flash Video: onMetaData with an index of its key frames, three Screen Video frames (key, one block changed, key), 16-bit PCM sound | 25,234 bytes |
+| `movie.swf` | Flash movie in ActionScript 3: shapes (a gradient, a curve, a bitmap fill), a font with kerning and alignment zones, a text and a text field, a sound, a morph shape, a sprite, a button with a filter, a class in ABC, objects placed with filters | 1,251 bytes |
+| `movie-as2.swf` | Flash movie in ActionScript 2: a DefineFont font and its info, a text, a button with an action and a sound, a sprite and its init actions, streaming sound, clip actions, actions with a constant pool | 779 bytes |
 | `save-as2.sol` | Flash shared object from ActionScript 2, in AMF0: every type, a typed object, a sparse array, a dated time zone, an object referring to itself | 271 bytes |
 | `save-as3.sol` | Flash shared object from ActionScript 3, in AMF3: every type, a class described once and used again, strings and objects by reference, vectors, a dictionary, a byte array | 398 bytes |
 | `cabinet.cab` | Microsoft cabinet: a folder stored, a folder in MSZIP whose second block reaches back into the first, checksums | 482 bytes |

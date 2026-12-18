@@ -845,6 +845,8 @@ function readProperties(r: Reading, prefix: string, what: string, headerSize: nu
     };
     const codePage = codePageAt(0x3ffd) || codePageAt(0x3fde) || 1252;
     const text = decoder(codePage);
+    // The HTML body's character set is PidTagInternetCodepage's ([MS-OXCMAIL] 2.1.3.1.4), as TNEF reads it too.
+    const htmlCodePage = codePageAt(0x3fde) || codePage;
     const properties: MsgProperty[] = [];
     const listed = new Set<string>();
     const entryFields: Field[] = [];
@@ -888,9 +890,12 @@ function readProperties(r: Reading, prefix: string, what: string, headerSize: nu
                         property.text = (type === 0x001f ? new TextDecoder('utf-16le') : text).decode(data).replace(/\0+$/, '');
                         property.value = property.text.length > 300 ? `${property.text.slice(0, 300)}…` : property.text;
                     } else if (type === 0x0048 && data.length === 16) property.value = guid(data, 0);
-                    else
+                    else {
                         property.value = `${bytesLabel(data.length)}${data.length ? `: ${Array.from(data.subarray(0, 16), (v) => v.toString(16).padStart(2, '0').toUpperCase()).join(' ')}${data.length > 16 ? ' …' : ''}` : ''}`;
-                    layouts.set(streamName, valueLayout(property, data, tag, term, codePage));
+                        // PidTagHtml: the HTML body as bytes, which the preview shows as text.
+                        if (id === 0x1013 && type === 0x0102) property.text = decoder(htmlCodePage).decode(data);
+                    }
+                    layouts.set(streamName, valueLayout(property, data, tag, term, id === 0x1013 ? htmlCodePage : codePage));
                 }
             }
         }
@@ -1112,17 +1117,34 @@ export function valueLayout(p: MsgProperty, data: Uint8Array, tag: string, term:
             ...base,
             note: `The value of ${named}.`,
             fields: [
-                field(
-                    'Text',
-                    0,
-                    data.length - zero,
-                    shown(p.text ?? ''),
-                    p.type === 0x001f
-                        ? 'The text in UTF-16, little-endian, as the type in the stream’s name, 001F (PtypString), says. It has no zero at the end.'
-                        : `The text in the message’s code page, ${codePage} (PidTagMessageCodepage or PidTagInternetCodepage says which), as the type in the stream’s name, 001E (PtypString8), says.`,
-                    term ?? 'Value'
-                ),
+                {
+                    ...field(
+                        'Text',
+                        0,
+                        data.length - zero,
+                        shown(p.text ?? ''),
+                        p.type === 0x001f
+                            ? 'The text in UTF-16, little-endian, as the type in the stream’s name, 001F (PtypString), says. It has no zero at the end.'
+                            : `The text in the message’s code page, ${codePage} (PidTagMessageCodepage or PidTagInternetCodepage says which), as the type in the stream’s name, 001E (PtypString8), says.`,
+                        term ?? 'Value'
+                    ),
+                    ...(p.id === 0x1013 ? { language: 'html' as const } : {}),
+                },
                 ...(zero ? [field('Ending zero', data.length - zero, zero, '0', 'A zero after the text, which the spec leaves out but some programs write.')] : []),
+            ],
+        };
+    }
+    // PidTagHtml: the HTML body as bytes, in the message's code page.
+    if (p.id === 0x1013 && p.type === 0x0102 && data.length) {
+        const html = p.text ?? decoder(codePage).decode(data);
+        return {
+            ...base,
+            note: `The value of ${named}.`,
+            fields: [
+                {
+                    ...field('HTML', 0, data.length, shown(html), `The body as HTML, in code page ${codePage} (PidTagInternetCodepage says which, or else PidTagMessageCodepage).`, term ?? 'Value'),
+                    language: 'html',
+                },
             ],
         };
     }

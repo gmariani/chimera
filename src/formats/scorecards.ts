@@ -263,11 +263,11 @@ export const SCORECARDS: Record<string, Scorecard> = {
         against: 'FFmpeg’s decoded frames on ten real FLVs and files of every codec it writes',
     },
     swf: {
-        depth: 'solid',
+        depth: 'thorough',
         checked: 'reference',
-        reads: 'every tag to the SWF 19 fields; its pictures, sounds and video taken out',
-        missing: 'the movie isn’t played',
-        against: 'FFmpeg (for its sounds)',
+        reads: 'plain, zlib and LZMA movies; every tag to the SWF 19 fields and records, bit by bit (shapes and their records, morphs, gradients, filters, fonts and their glyphs, text, buttons, sounds, video frames); ActionScript 3 to the AVM2 Overview’s structures; its pictures, sounds and video taken out',
+        missing: 'ActionScript bytecode is marked and counted, not listed',
+        against: 'JPEXS Free Flash Decompiler (1.53 million values in 119 movies) and FFmpeg (for its sounds)',
     },
     sfnt: {
         depth: 'solid',

@@ -2,6 +2,7 @@ import { bytesLabel, field } from '../../core/bytes';
 import type { Field } from '../../core/types';
 import { kindOf } from './document';
 import type { IndirectObject, PdfFile, Piece, XrefEntry, XrefSection } from './file';
+import { looksLikeXml } from '../text';
 import { DICTS, dictKind, FILTERS, itemKinds, keyInfo, type KeyInfo } from './keys';
 import { ARRAY_SPANS, Dict, Name, Ref, Str, Stream, dateString, show, stringText, textString, type Value } from './syntax';
 
@@ -274,6 +275,9 @@ function headerFields(data: Uint8Array, o: IndirectObject): Field[] {
     ];
 }
 
+/** How much of an XMP packet a stream's Data field shows, as the details panel keeps long values. */
+const XML_SHOWN = 20_000;
+
 function objectField(o: IndirectObject, detailed: boolean, ctx: FieldContext): Field {
     const data = ctx.file.data;
     const role = ctx.roles.get(o.num);
@@ -310,17 +314,26 @@ function objectField(o: IndirectObject, detailed: boolean, ctx: FieldContext): F
             dict,
             field('Start of the data', s.keywordAt, s.dataAt - s.keywordAt, undefined, 'The keyword stream, then an end of line (CR LF, or LF): the data starts right after.', 'stream')
         );
-        if (s.dataEnd > s.dataAt)
-            children.push(
-                field(
-                    'Data',
-                    s.dataAt,
-                    s.dataEnd - s.dataAt,
-                    `${bytesLabel(s.dataEnd - s.dataAt)}${filters.length ? `, ${filters.join(', then ')}` : ''}`,
-                    [(kind && DICTS[kind]?.data) || 'The stream’s data, encoded as its /Filter says.', s.problem ? `Where it ends: ${s.problem}.` : ''].filter(Boolean).join(' '),
-                    'Stream Data'
-                )
+        if (s.dataEnd > s.dataAt) {
+            const dataField = field(
+                'Data',
+                s.dataAt,
+                s.dataEnd - s.dataAt,
+                `${bytesLabel(s.dataEnd - s.dataAt)}${filters.length ? `, ${filters.join(', then ')}` : ''}`,
+                [(kind && DICTS[kind]?.data) || 'The stream’s data, encoded as its /Filter says.', s.problem ? `Where it ends: ${s.problem}.` : ''].filter(Boolean).join(' '),
+                'Stream Data'
             );
+            // XMP left unfiltered (as most is, to be found by tools that don't read PDF) is the XML itself: shown as
+            // it's stored. Encrypted or compressed, its bytes aren't text, and don't look like XML.
+            if (kind === 'Metadata' && !filters.length) {
+                const xml = new TextDecoder().decode(data.subarray(s.dataAt, Math.min(s.dataEnd, s.dataAt + XML_SHOWN)));
+                if (looksLikeXml(xml)) {
+                    dataField.value = s.dataEnd - s.dataAt > XML_SHOWN ? `${xml}…` : xml;
+                    dataField.language = 'xml';
+                }
+            }
+            children.push(dataField);
+        }
         if (s.endstreamEnd > s.dataEnd)
             children.push(
                 field(

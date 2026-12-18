@@ -4639,6 +4639,392 @@ export function flashVideo(): Uint8Array {
     return Uint8Array.from(layout(layout([0, 0]).keys).out);
 }
 
+// ---- Flash movies -----------------------------------------------------------------------------------------------------
+
+/** Bits, high first, as SWF packs its records; each new run (after `done`) starts on a byte. */
+export class SwfBitWriter {
+    readonly bytes: number[] = [];
+    private bit = 0;
+    ub(v: number, n: number): this {
+        for (let i = n - 1; i >= 0; i--, this.bit++) {
+            if (this.bit % 8 === 0) this.bytes.push(0);
+            if (Math.floor(v / 2 ** i) % 2) this.bytes[this.bytes.length - 1] |= 0x80 >> (this.bit % 8);
+        }
+        return this;
+    }
+    sb(v: number, n: number): this {
+        return this.ub(v < 0 ? 2 ** n + v : v, n);
+    }
+    /** Pads to a byte: what's written next starts on one. */
+    done(): number[] {
+        this.bit = Math.ceil(this.bit / 8) * 8;
+        return this.bytes;
+    }
+}
+
+/** How many bits a signed value takes (at least 2). */
+export const swfBits = (...values: number[]) => values.reduce((most, v) => Math.max(most, (v < 0 ? (~v).toString(2).length : v.toString(2).length) + 1), 2);
+
+/** RECT: 5 bits saying how many each value takes, then Xmin, Xmax, Ymin and Ymax, in twips. */
+export const swfRect = (xMin: number, xMax: number, yMin: number, yMax: number) => {
+    const n = swfBits(xMin, xMax, yMin, yMax);
+    return new SwfBitWriter().ub(n, 5).sb(xMin, n).sb(xMax, n).sb(yMin, n).sb(yMax, n).done();
+};
+
+/** MATRIX: a scale and a rotation if given (16.16 fixed point), then the move, in twips. */
+export const swfMatrix = (x: number, y: number, scale?: [number, number], rotate?: [number, number]) => {
+    const w = new SwfBitWriter();
+    for (const pair of [scale, rotate]) {
+        w.ub(pair ? 1 : 0, 1);
+        if (pair) {
+            const [a, b] = pair.map((v) => Math.round(v * 65536));
+            const n = swfBits(a, b);
+            w.ub(n, 5).sb(a, n).sb(b, n);
+        }
+    }
+    const n = x || y ? swfBits(x, y) : 0;
+    w.ub(n, 5);
+    if (n) w.sb(x, n).sb(y, n);
+    return w.done();
+};
+
+/** CXFORMWITHALPHA (or CXFORM, without alpha): multiply terms in 256ths, then add terms, each if given. */
+export const swfCxform = (multiply: number[] | null, add: number[] | null) => {
+    const all = [...(multiply ?? []), ...(add ?? [])];
+    const n = all.length ? swfBits(...all) : 1;
+    const w = new SwfBitWriter()
+        .ub(add ? 1 : 0, 1)
+        .ub(multiply ? 1 : 0, 1)
+        .ub(n, 4);
+    for (const v of multiply ?? []) w.sb(v, n);
+    for (const v of add ?? []) w.sb(v, n);
+    return w.done();
+};
+
+/** A shape record: a style change (move, fills, line), a line (a move across and down) or a curve (control, then anchor). */
+type ShapeRecord = { move?: [number, number]; fill0?: number; fill1?: number; line?: number } | { to: [number, number] } | { curve: [number, number, number, number] };
+
+/** SHAPERECORDs, then the end record, bit-packed, padded to a byte. */
+export function swfShapeRecords(records: ShapeRecord[], fillBits: number, lineBits: number): number[] {
+    const w = new SwfBitWriter();
+    for (const r of records) {
+        if ('to' in r) {
+            const [dx, dy] = r.to;
+            const n = swfBits(dx, dy);
+            w.ub(1, 1)
+                .ub(1, 1)
+                .ub(n - 2, 4);
+            if (dx && dy) w.ub(1, 1).sb(dx, n).sb(dy, n);
+            else
+                w.ub(0, 1)
+                    .ub(dx ? 0 : 1, 1)
+                    .sb(dx || dy, n);
+        } else if ('curve' in r) {
+            const n = swfBits(...r.curve);
+            w.ub(1, 1)
+                .ub(0, 1)
+                .ub(n - 2, 4);
+            for (const v of r.curve) w.sb(v, n);
+        } else {
+            w.ub(0, 1)
+                .ub(0, 1)
+                .ub(r.line === undefined ? 0 : 1, 1)
+                .ub(r.fill1 === undefined ? 0 : 1, 1)
+                .ub(r.fill0 === undefined ? 0 : 1, 1)
+                .ub(r.move ? 1 : 0, 1);
+            if (r.move) {
+                const n = swfBits(...r.move);
+                w.ub(n, 5).sb(r.move[0], n).sb(r.move[1], n);
+            }
+            if (r.fill0 !== undefined) w.ub(r.fill0, fillBits);
+            if (r.fill1 !== undefined) w.ub(r.fill1, fillBits);
+            if (r.line !== undefined) w.ub(r.line, lineBits);
+        }
+    }
+    return w.ub(0, 6).done();
+}
+
+/** A SWF tag: its code and length in 16 bits (a long header, with a 32-bit length, from 63 bytes or when asked), then its body. */
+export const swfTag = (code: number, body: number[], long = false) =>
+    body.length >= 63 || long ? [...u16((code << 6) | 0x3f), ...u32(body.length), ...body] : [...u16((code << 6) | body.length), ...body];
+
+/** STRING: UTF-8 and a 0. */
+const swfString = (s: string) => [...text(s), 0];
+/** FIXED (16.16) and FIXED8 (8.8), little-endian. */
+const fixed = (v: number) => u32(Math.round(v * 65536) >>> 0);
+const fixed8 = (v: number) => u16(Math.round(v * 256) & 0xffff);
+const s16 = (v: number) => u16(v & 0xffff);
+const rgba = (r: number, g: number, b: number, a = 255) => [r, g, b, a];
+
+/** A SWF: "FWS", the version, the file's length, the stage (a RECT, in twips), the frame rate (8.8) and count, then the tags. */
+export function swfMovie(
+    tags: number[][],
+    { version = 10, frames = 1, width = 400, height = 300, rate = 24 }: { version?: number; frames?: number; width?: number; height?: number; rate?: number } = {}
+): Uint8Array {
+    const body = [...swfRect(0, width * 20, 0, height * 20), ...fixed8(rate), ...u16(frames), ...tags.flat(), ...swfTag(0, [])];
+    return Uint8Array.from([...text('FWS'), version, ...u32(8 + body.length), ...body]);
+}
+
+/** A u30 (and u32) of ABC: 7 bits per byte, low first. */
+const u30 = (v: number) => {
+    const out: number[] = [];
+    do {
+        out.push((v & 0x7f) | (v > 0x7f ? 0x80 : 0));
+        v = Math.floor(v / 128);
+    } while (v);
+    return out;
+};
+
+/**
+ * An abcFile (AVM2 Overview): one class, Main, extending flash.display.Sprite, with a variable greeting = "hello", its
+ * script defining it, and three methods (the script's initializer, the class's and the constructor), each with a body.
+ */
+export function abcSample(): number[] {
+    const strings = ['', 'Main', 'flash.display', 'Sprite', 'hello', 'greeting'];
+    const body = (method: number, code: number[]) => [...u30(method), 1, 1, 0, 1, ...u30(code.length), ...code, 0, 0];
+    return [
+        ...u16(16),
+        ...u16(46),
+        0, // integers
+        0, // unsigned integers
+        0, // numbers
+        ...u30(strings.length + 1),
+        ...strings.flatMap((s) => [...u30(text(s).length), ...text(s)]),
+        3, // namespaces: the package "" and flash.display
+        0x16,
+        1,
+        0x16,
+        3,
+        0, // namespace sets
+        4, // multinames: Main, flash.display::Sprite, greeting
+        0x07,
+        1,
+        2,
+        0x07,
+        2,
+        4,
+        0x07,
+        1,
+        6,
+        3, // methods: the script's, the class's, the constructor
+        ...[0, 1, 2].flatMap(() => [0, 0, 0, 0]),
+        0, // metadata
+        1, // classes: Main extends Sprite, sealed, constructor 2, a variable greeting:* = "hello"
+        1,
+        2,
+        0x01,
+        0,
+        2,
+        1,
+        3,
+        0x00,
+        0,
+        0,
+        5,
+        0x01,
+        1, // class_info: initializer 1, no traits
+        0,
+        1, // scripts: initializer 0, a class trait for Main
+        0,
+        1,
+        1,
+        0x04,
+        1,
+        0,
+        3, // method bodies
+        ...body(0, [0xd0, 0x30, 0x47]),
+        ...body(1, [0xd0, 0x30, 0x47]),
+        ...body(2, [0xd0, 0x30, 0xd0, 0x49, 0x00, 0x47]),
+    ];
+}
+
+/** A font's glyph: a square or triangle filled with fill 1, in the font's units. */
+const glyphShape = (records: ShapeRecord[]) => [0x10, ...swfShapeRecords(records, 1, 0)];
+
+/**
+ * An ActionScript 3 movie (SWF 10): a shape with a solid fill, a gradient and a line, drawn with lines and a curve;
+ * a lossless bitmap and a shape filled with it; a font (DefineFont3) of two glyphs with its layout, kerning, alignment
+ * zones and name; a text in it, with its rendering settings; a text field; a sound (16-bit PCM) and its start; a morph
+ * shape; a sprite with a scaling grid; a button with a filter, a blend mode and an action; the class of the movie and
+ * its ABC; a frame label and scene; and objects placed with filters, a blend mode, a color transform.
+ */
+export function flashMovie(): Uint8Array {
+    const shape = [
+        ...u16(1),
+        ...swfRect(0, 2000, 0, 1000),
+        2,
+        ...[0x00, ...rgba(255, 0, 0)],
+        ...[0x10, ...swfMatrix(1000, 500, [0.0610352, 0.0610352]), 0x02, 0, ...rgba(255, 255, 0), 255, ...rgba(0, 0, 255, 128)],
+        1,
+        ...[...u16(40), ...rgba(0, 0, 0)],
+        0x21,
+        ...swfShapeRecords([{ move: [0, 0], fill0: 1, line: 1 }, { to: [2000, 0] }, { to: [0, 1000] }, { to: [-1000, 0] }, { curve: [-500, 0, -500, -500] }, { to: [0, -500] }, { fill0: 2 }], 2, 1),
+    ];
+    // 2 × 2 pixels, each a padding byte then RGB.
+    const pixels = Uint8Array.from([0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 255, 255, 255]);
+    const bitmap = [...u16(2), 5, ...u16(2), ...u16(2), ...zlibStored(pixels)];
+    const bitmapShape = [
+        ...u16(3),
+        ...swfRect(0, 40, 0, 40),
+        1,
+        ...[0x41, ...u16(2), ...swfMatrix(0, 0, [20, 20])],
+        0,
+        0x10,
+        ...swfShapeRecords([{ move: [0, 0], fill0: 1 }, { to: [40, 0] }, { to: [0, 40] }, { to: [-40, 0] }, { to: [0, -40] }], 1, 0),
+    ];
+    const glyphs = [
+        glyphShape([{ move: [0, 0], fill0: 1 }, { to: [10240, -20480] }, { to: [10240, 20480] }, { to: [-20480, 0] }]),
+        glyphShape([{ move: [0, -20480], fill0: 1 }, { to: [16384, 0] }, { to: [0, 20480] }, { to: [-16384, 0] }, { to: [0, -20480] }]),
+    ];
+    const offsets = [6, 6 + glyphs[0].length, 6 + glyphs[0].length + glyphs[1].length];
+    const name = text('Chimera');
+    const font = [
+        ...u16(4),
+        0x84,
+        1,
+        name.length,
+        ...name,
+        ...u16(2),
+        ...offsets.flatMap(u16),
+        ...glyphs.flat(),
+        ...u16(65),
+        ...u16(66),
+        ...s16(18000),
+        ...s16(4000),
+        ...s16(1000),
+        ...s16(20480),
+        ...s16(17000),
+        ...swfRect(0, 20480, -20480, 0),
+        ...swfRect(0, 16384, -20480, 0),
+        ...u16(1),
+        ...[...u16(65), ...u16(66), ...s16(-1000)],
+    ];
+    // Two zone records, each an across and a down zone (FLOAT16: 0, 0.5 and 1 are 0x0000, 0x3800 and 0x3C00).
+    const zones = [...u16(4), 0x40, ...[0, 1].flatMap(() => [2, ...u16(0), ...u16(0x3c00), ...u16(0x3800), ...u16(0x3800), 0x03])];
+    const fontName = [...u16(4), ...swfString('Chimera Sans'), ...swfString('Public domain')];
+    const glyphEntries = new SwfBitWriter().ub(0, 1).sb(256, 11).ub(1, 1).sb(200, 11).done();
+    const text2 = [...u16(5), ...swfRect(0, 456, -240, 0), ...swfMatrix(0, 0), 1, 11, 0x8f, ...u16(4), ...rgba(0, 0, 0), ...s16(0), ...s16(240), ...u16(240), 2, ...glyphEntries, 0];
+    const csm = [...u16(5), 0x50, ...f32(0), ...f32(0), 0];
+    const editText = [...u16(6), ...swfRect(0, 2000, 0, 400), 0x85, 0x21, ...u16(4), ...u16(240), ...rgba(0, 0, 128), 0, ...u16(0), ...u16(0), ...u16(0), ...s16(40), 0, ...swfString('Hi')];
+    const samples = Array.from({ length: 100 }, (_, i) => Math.round(Math.sin((i / 100) * 2 * Math.PI * 5) * 8000));
+    const sound = [...u16(7), 0x32, ...u32(samples.length), ...samples.flatMap(s16)];
+    const fills = [1, 0x00, ...rgba(0, 128, 0), ...rgba(0, 0, 255)];
+    const lines = [1, ...u16(20), ...u16(60), ...rgba(0, 0, 0), ...rgba(255, 255, 255)];
+    const startEdges = [0x11, ...swfShapeRecords([{ move: [0, 0], fill0: 1, line: 1 }, { to: [1000, 0] }, { to: [0, 1000] }, { to: [-1000, -1000] }], 1, 1)];
+    const endEdges = [0x00, ...swfShapeRecords([{ move: [500, 500] }, { to: [500, 0] }, { to: [0, 500] }, { to: [-500, -500] }], 0, 0)];
+    const morph = [...u16(8), ...swfRect(0, 1000, 0, 1000), ...swfRect(500, 1000, 500, 1000), ...u32(fills.length + lines.length + startEdges.length), ...fills, ...lines, ...startEdges, ...endEdges];
+    const sprite = [...u16(9), ...u16(1), ...swfTag(26, [0x06, ...u16(1), ...u16(1), ...swfMatrix(100, 100)]), ...swfTag(1, []), ...swfTag(0, [])];
+    const record = [0x3f, ...u16(1), ...u16(1), ...swfMatrix(0, 0), ...swfCxform(null, null), 1, 1, ...fixed(4), ...fixed(4), 0x08, 3];
+    const button = [...u16(10), 0, ...u16(2 + record.length + 1), ...record, 0, ...u16(0), 0x08, 0x00, 0x07, 0x00];
+    const filters = [
+        2,
+        ...[0, ...rgba(0, 0, 0, 128), ...fixed(4), ...fixed(4), ...fixed(Math.PI / 4), ...fixed(4), ...fixed8(1), 0x21],
+        ...[2, ...rgba(255, 255, 0), ...fixed(6), ...fixed(6), ...fixed8(2), 0x21],
+    ];
+    return swfMovie([
+        swfTag(69, [0x18, 0, 0, 0]),
+        swfTag(
+            77,
+            swfString(
+                '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Chimera</dc:title></rdf:Description></rdf:RDF>'
+            )
+        ),
+        swfTag(9, [0x33, 0x66, 0x99]),
+        swfTag(86, [1, 0, ...swfString('Scene 1'), 1, 0, ...swfString('start')]),
+        swfTag(32, shape),
+        swfTag(20, bitmap),
+        swfTag(2, bitmapShape),
+        swfTag(75, font),
+        swfTag(73, zones),
+        swfTag(88, fontName),
+        swfTag(33, text2),
+        swfTag(74, csm),
+        swfTag(37, editText),
+        swfTag(14, sound),
+        swfTag(46, morph),
+        swfTag(39, sprite),
+        swfTag(78, [...u16(9), ...swfRect(20, 180, 20, 180)]),
+        swfTag(34, button),
+        swfTag(82, [...u32(1), 0, ...abcSample()]),
+        swfTag(76, [...u16(1), ...u16(0), ...swfString('Main')]),
+        swfTag(43, swfString('start')),
+        swfTag(70, [0x26, 0x07, ...u16(2), ...u16(9), ...swfMatrix(2000, 2000), ...swfString('clip'), ...filters, 3, 1]),
+        swfTag(26, [0x06, ...u16(3), ...u16(5), ...swfMatrix(200, 2400)]),
+        swfTag(26, [0x0e, ...u16(4), ...u16(6), ...swfMatrix(200, 3000), ...swfCxform([256, 256, 256, 192], null)]),
+        swfTag(15, [...u16(7), 0x04, ...u16(2)]),
+        swfTag(1, []),
+    ]);
+}
+
+/** ActionScript 1 and 2's actions: a constant pool of two strings, a push of the first and a trace, then the end. */
+const as2Actions = () => {
+    const pool = [...u16(2), ...swfString('hello'), ...swfString('world')];
+    return [0x88, ...u16(pool.length), ...pool, 0x96, ...u16(2), 0x08, 0x00, 0x26, 0x00];
+};
+
+/**
+ * An ActionScript 2 movie (SWF 8) of two frames: a debugger's password and script limits; a font (DefineFont) and its
+ * info (DefineFontInfo2), and a text in it; a shape; a button (DefineButton) with an action and a sound; an exported
+ * shape; a sprite of two frames with its init actions; a streaming sound (16-bit PCM) in two blocks; a sprite placed
+ * with a name and clip actions, a shape placed by PlaceObject and removed; actions with a constant pool; a labeled frame.
+ */
+export function flashMovieAs2(): Uint8Array {
+    const square = (size: number) => [{ move: [0, 0], fill0: 1 }, { to: [size, 0] }, { to: [0, size] }, { to: [-size, 0] }, { to: [0, -size] }] as ShapeRecord[];
+    const glyph = glyphShape(square(1024));
+    const fontInfo = [...u16(1), 5, ...text('Arial'), 0x01, 1, ...u16(65)];
+    const textBody = [
+        ...u16(2),
+        ...swfRect(0, 240, -240, 0),
+        ...swfMatrix(0, 0),
+        1,
+        10,
+        0x8f,
+        ...u16(1),
+        0,
+        0,
+        0,
+        ...s16(0),
+        ...s16(240),
+        ...u16(240),
+        1,
+        ...new SwfBitWriter().ub(0, 1).sb(240, 10).done(),
+        0,
+    ];
+    const shape = [...u16(3), ...swfRect(0, 200, 0, 200), 1, 0x00, 0, 128, 255, 0, 0x10, ...swfShapeRecords(square(200), 1, 0)];
+    const samples = Array.from({ length: 100 }, (_, i) => Math.round(Math.sin((i / 50) * 2 * Math.PI * 3) * 6000));
+    const sound = [...u16(5), 0x36, ...u32(samples.length), ...samples.flatMap(s16)];
+    const clipActions = [...u16(0), 0x03, 0, 0, 0, ...[0x01, 0, 0, 0, ...u32(2), 0x07, 0x00], ...[0x02, 0, 0, 0, ...u32(2), 0x06, 0x00], ...u32(0)];
+    return swfMovie(
+        [
+            swfTag(69, [0x00, 0, 0, 0]),
+            swfTag(9, [0xff, 0xff, 0xff]),
+            swfTag(64, [...u16(0), ...swfString('$1$ch$imeraChimeraChimera0')]),
+            swfTag(65, [...u16(256), ...u16(15)]),
+            swfTag(10, [...u16(1), ...u16(2), ...glyph]),
+            swfTag(62, fontInfo),
+            swfTag(11, textBody),
+            swfTag(2, shape),
+            swfTag(14, sound),
+            swfTag(7, [...u16(4), 0x09, ...u16(3), ...u16(1), ...swfMatrix(0, 0), 0, 0x07, 0x00]),
+            swfTag(17, [...u16(4), ...u16(0), ...u16(5), 0x00, ...u16(0), ...u16(0)]),
+            swfTag(56, [...u16(1), ...u16(3), ...swfString('square')]),
+            swfTag(39, [...u16(6), ...u16(2), ...swfTag(26, [0x06, ...u16(1), ...u16(3), ...swfMatrix(0, 0)]), ...swfTag(1, []), ...swfTag(1, []), ...swfTag(0, [])]),
+            swfTag(59, [...u16(6), ...as2Actions()]),
+            swfTag(45, [0x06, 0x36, ...u16(50)]),
+            swfTag(19, samples.slice(0, 50).flatMap(s16)),
+            swfTag(26, [0xa6, ...u16(1), ...u16(6), ...swfMatrix(400, 400), ...swfString('mc'), ...clipActions]),
+            swfTag(4, [...u16(3), ...u16(2), ...swfMatrix(1000, 1000)]),
+            swfTag(12, as2Actions()),
+            swfTag(43, [...swfString('intro'), 1]),
+            swfTag(1, []),
+            swfTag(19, samples.slice(50).flatMap(s16)),
+            swfTag(5, [...u16(3), ...u16(2)]),
+            swfTag(1, []),
+        ],
+        { version: 8, frames: 2 }
+    );
+}
+
 // ---- RTF ---------------------------------------------------------------------------------------------------------------
 
 /** Bytes as RTF's hex: 64 digits a line. */
@@ -4836,6 +5222,18 @@ export function samples(): Sample[] {
             format: 'flv',
             about: 'Flash Video: onMetaData with an index of its key frames, three Screen Video frames (key, one block changed, key), 16-bit PCM sound',
             data: flashVideo(),
+        },
+        {
+            name: 'movie.swf',
+            format: 'swf',
+            about: 'Flash movie in ActionScript 3: shapes (a gradient, a curve, a bitmap fill), a font with kerning and alignment zones, a text and a text field, a sound, a morph shape, a sprite, a button with a filter, a class in ABC, objects placed with filters',
+            data: flashMovie(),
+        },
+        {
+            name: 'movie-as2.swf',
+            format: 'swf',
+            about: 'Flash movie in ActionScript 2: a DefineFont font and its info, a text, a button with an action and a sound, a sprite and its init actions, streaming sound, clip actions, actions with a constant pool',
+            data: flashMovieAs2(),
         },
         {
             name: 'save-as2.sol',

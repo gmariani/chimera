@@ -56,10 +56,25 @@ export function SectionTitle({ children, className = '' }: { children: ReactNode
     return <h2 className={`display-6 bd-group-title ${className}`}>{children}</h2>;
 }
 
+/** XML or HTML, colored piece by piece (up to MOST_PIECES; the rest plain); other text as it is. */
+export function Highlighted({ text, language }: { text: string; language?: 'xml' | 'html' }) {
+    const pieces = language ? xmlPieces(text, { html: language === 'html' }) : null;
+    if (!pieces) return <>{text}</>;
+    const plainFrom = pieces.length > MOST_PIECES ? pieces.slice(0, MOST_PIECES).reduce((n, [, s]) => n + s.length, 0) : text.length;
+    return (
+        <>
+            {pieces.slice(0, MOST_PIECES).map(([kind, piece], i) => (
+                <span key={i} className={`syntax-${kind}`}>
+                    {piece}
+                </span>
+            ))}
+            {text.slice(plainFrom)}
+        </>
+    );
+}
+
 /** Preformatted text; with `maxLines`, that many lines show and the rest scroll inside. */
 export function CodeBlock({ children, copy, maxLines, language }: { children: string; copy?: boolean; maxLines?: number; language?: 'xml' | 'html' }) {
-    const pieces = language ? xmlPieces(children, { html: language === 'html' }) : null;
-    const plainFrom = pieces && pieces.length > MOST_PIECES ? pieces.slice(0, MOST_PIECES).reduce((n, [, s]) => n + s.length, 0) : children.length;
     return (
         <div className='bd-code-snippet'>
             <div className='highlight'>
@@ -69,16 +84,7 @@ export function CodeBlock({ children, copy, maxLines, language }: { children: st
                     </div>
                 )}
                 <pre className={maxLines ? 'code-short' : undefined} style={maxLines ? { maxHeight: `${maxLines}lh` } : undefined}>
-                    {pieces
-                        ? [
-                              ...pieces.slice(0, MOST_PIECES).map(([kind, text], i) => (
-                                  <span key={i} className={`syntax-${kind}`}>
-                                      {text}
-                                  </span>
-                              )),
-                              children.slice(plainFrom),
-                          ]
-                        : children}
+                    <Highlighted text={children} language={language} />
                 </pre>
             </div>
         </div>

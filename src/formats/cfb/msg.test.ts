@@ -261,3 +261,30 @@ describe('an Outlook message’s structure', () => {
         expect(flat(multi.fields).find((f) => f.term === '__substg1.0_70021003')!.value).toBe('7; -1');
     });
 });
+
+describe('the HTML body', () => {
+    it('is marked as HTML, stored as bytes (PidTagHtml) or as text (PidTagBodyHtml)', () => {
+        const flat = (fields: Field[]): Field[] => fields.flatMap((f) => [f, ...flat(f.children ?? [])]);
+        const bytes = changed((parts) => parts.properties.push({ id: 0x1013, type: 0x0102, value: new TextEncoder().encode('<p>As bytes</p>') }));
+        expect(flat(bytes.fields).find((f) => f.language)).toMatchObject({ name: 'HTML', value: '<p>As bytes</p>', language: 'html' });
+        const text = changed((parts) => parts.properties.push(msgText(0x1013, '<p>As text</p>')));
+        expect(flat(text.fields).find((f) => f.language)).toMatchObject({ name: 'Text', value: '<p>As text</p>', language: 'html' });
+        // Other text isn't.
+        expect(flat(parse(outlookMessage()).fields).some((f) => f.language)).toBe(false);
+    });
+
+    it('shows an HTML body stored as bytes, in PidTagInternetCodepage’s character set', () => {
+        // Only an HTML body, in Windows-1252, in a message whose own code page is UTF-8.
+        const r = changed((parts) => {
+            parts.properties = parts.properties.filter((p) => p.id !== 0x1000 && p.id !== 0x1009);
+            parts.properties.push(
+                { id: 0x3ffd, type: 0x0003, value: 65001 },
+                { id: 0x3fde, type: 0x0003, value: 1252 },
+                { id: 0x1013, type: 0x0102, value: Uint8Array.from([...ascii('<p>caf'), 0xe9, ...ascii('</p>')]) }
+            );
+        });
+        expect(r.warnings).toEqual([]);
+        expect(items(r).find((i) => i.title === 'Body (HTML)')?.preview).toEqual({ kind: 'text', text: '<p>café</p>', language: 'html', maxLines: 40 });
+        expect(items(r)[0].preview).toMatchObject({ text: expect.stringContaining('(Only an HTML body: it’s below.)') });
+    });
+});
