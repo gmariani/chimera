@@ -7,7 +7,7 @@ import { FilesPanel } from './components/FilesPanel';
 import { FolderPanel } from './components/FolderPanel';
 import { Footer } from './components/Footer';
 import { Inspector } from './components/Inspector';
-import { LaunchHandler } from './components/LaunchHandler';
+import { LaunchHandler, type Incoming } from './components/LaunchHandler';
 import { OpenPanel } from './components/OpenPanel';
 import { SupportNotice } from './components/SupportNotice';
 import { TopBar } from './components/TopBar';
@@ -60,6 +60,8 @@ export function App() {
     const [showFiles, setShowFiles] = useState(false);
     /** The folder opened, if one was: its files are listed when no file is open, and the trail starts from it. */
     const [folder, setFolder] = useState<OpenFolder | null>(null);
+    /** A file coming from another page of the site, while it's on its way or when it didn't come. */
+    const [incoming, setIncoming] = useState<Incoming | null>(null);
     const [reading, setReading] = useState<string | null>(null);
     const [folderError, setFolderError] = useState<string | null>(null);
     const [folderMemory, setFolderMemory] = useState<ViewMemory>(() => new Map());
@@ -134,7 +136,7 @@ export function App() {
         <LibraryProvider names={names}>
             <PaletteProvider>
                 <div className='page'>
-                    <LaunchHandler onOpen={(file) => setTrail([file])} />
+                    <LaunchHandler onOpen={(file) => setTrail([file])} onIncoming={setIncoming} />
                     <FolderFilesInUse root={trail[0]} />
                     <TopBar
                         onNew={
@@ -142,6 +144,7 @@ export function App() {
                                 ? () => {
                                       setTrail([]);
                                       setFolder(null);
+                                      setIncoming(null);
                                   }
                                 : undefined
                         }
@@ -230,7 +233,7 @@ export function App() {
                     ) : folder ? (
                         <FolderPanel folder={folder} memory={folderMemory} reading={reading} error={folderError} onOpen={(f) => void openFromFolder(f)} />
                     ) : (
-                        <OpenPanel onOpen={(file) => setTrail([file])} onOpenFolder={openFolder} />
+                        <OpenPanel incoming={incoming} onOpen={(file) => setTrail([file])} onOpenFolder={openFolder} />
                     )}
                     <Footer />
                     <SupportNotice opened={trail[0]} />

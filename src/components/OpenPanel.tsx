@@ -2,6 +2,7 @@ import { engine } from '../engine';
 import { useRef, useState, type DragEvent } from 'react';
 import { Alert, Button, Modal } from 'react-bootstrap';
 import { FormatsCarousel } from './Formats';
+import type { Incoming } from './LaunchHandler';
 import { SectionBar } from './ui';
 import { droppedEntries, folderFromDrop, folderFromInput, type OpenFolder } from '../lib/folder';
 import type { OpenFile } from '../lib/inspect';
@@ -26,8 +27,8 @@ function markFolderNoticeSeen() {
     }
 }
 
-/** Where a file or a folder comes in: dropped or picked from disk. Everything is read in the browser. */
-export function OpenPanel({ onOpen, onOpenFolder }: { onOpen: (file: OpenFile) => void; onOpenFolder: (folder: OpenFolder) => void }) {
+/** Where a file or a folder comes in: dropped or picked from disk, or on its way from another page. Everything is read in the browser. */
+export function OpenPanel({ incoming, onOpen, onOpenFolder }: { incoming: Incoming | null; onOpen: (file: OpenFile) => void; onOpenFolder: (folder: OpenFolder) => void }) {
     const [dragging, setDragging] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [reading, setReading] = useState<string | null>(null);
@@ -97,11 +98,11 @@ export function OpenPanel({ onOpen, onOpenFolder }: { onOpen: (file: OpenFile) =
                         it out.
                     </p>
 
-                    {error && <Alert variant='warning'>{error}</Alert>}
+                    {(error ?? incoming?.problem) && <Alert variant='warning'>{error ?? incoming?.problem}</Alert>}
 
                     <button type='button' className='drop-target' onClick={() => input.current?.click()}>
                         <i className='bi bi-file-earmark-arrow-down display-4 d-block mb-2' />
-                        {reading ? <>Reading {reading}…</> : <>Drop a file or a folder, or click to choose a file</>}
+                        {reading ? <>Reading {reading}…</> : incoming?.waiting ? <>Opening the file from the other page…</> : <>Drop a file or a folder, or click to choose a file</>}
                     </button>
 
                     <div className='d-flex flex-wrap gap-2 mt-3 align-items-center'>

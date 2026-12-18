@@ -243,6 +243,8 @@ test keeps the header and the `<meta>` policy the same. Upload `build/` with its
 The built site is also an app. Its manifest (`src/lib/app-manifest.ts`, written by the build into
 `manifest.webmanifest`) lets a browser install it, and offers it in the system's "Open with" for every extension the
 readers know (Chrome and Edge); a file opened that way goes to the open window (`src/components/LaunchHandler.tsx`).
+Another page of the same origin can also hand it a file, as .janus does with an email's attachments: it opens
+`#receive=<id>` and passes the file from tab to tab over a `BroadcastChannel` (`src/lib/receive.ts`).
 Its service worker (`src/pwa/service-worker.js`, built into `sw.js` with the list of every file the build wrote) keeps
 the whole site, so it opens and reads files with no network. A new build takes over as soon as it's kept, from the next
 page load; the version before stays kept, so a window still open on it loads its readers as before. The icons in
