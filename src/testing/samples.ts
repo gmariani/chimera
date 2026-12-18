@@ -3272,9 +3272,10 @@ function pdfSample(): PdfObject[] {
 /**
  * A CFF font on its own, as a PDF embeds one (Type1C): the name ChimeraSample, its full name in the String INDEX,
  * .notdef and a square named A (standard string 34) in a charset of format 0, and an empty Private DICT but for its
- * default width. Offsets in the Top DICT are 5-byte integers, so its size is known before they are.
+ * default width. Offsets in the Top DICT are 5-byte integers, so its size is known before they are. Tests may give it
+ * global subroutines, and a charstring of their own for A.
  */
-export function cffFont(): Uint8Array {
+export function cffFont({ globalSubrs = [] as number[][], glyph }: { globalSubrs?: number[][]; glyph?: number[] } = {}): Uint8Array {
     const index = (items: number[][]) => {
         if (!items.length) return [0, 0];
         const offsets = [1];
@@ -3284,14 +3285,14 @@ export function cffFont(): Uint8Array {
     const int = (v: number) => [0x1d, ...be32(v >>> 0)];
     const small = (v: number) => [v + 139];
     const short = (v: number) => [28, (v >> 8) & 0xff, v & 0xff];
-    const square = [...short(100), ...short(0), 21, ...short(400), ...short(0), 5, ...short(0), ...short(600), 5, ...short(-400), ...short(0), 5, 14];
+    const square = glyph ?? [...short(100), ...short(0), 21, ...short(400), ...short(0), 5, ...short(0), ...short(600), 5, ...short(-400), ...short(0), 5, 14];
     const glyphs = index([[14], square]);
     const charset = [0, 0, 34];
     const privateDict = [...small(0), 20];
     const header = [1, 0, 4, 1];
     const names = index([text('ChimeraSample')]);
     const strings = index([text('Chimera Sample Square')]);
-    const globals = index([]);
+    const globals = index(globalSubrs);
     const topSize = (offsets: number[]) => [
         ...int(391),
         2,
@@ -3314,6 +3315,271 @@ export function cffFont(): Uint8Array {
     const privateAt = glyphsAt + glyphs.length;
     const top = index([topSize([charsetAt, glyphsAt, privateAt])]);
     return bytes(header, names, top, strings, globals, charset, glyphs, privateDict);
+}
+
+/** The 32-bit sum of `data` as big-endian numbers, padded with zeros to a multiple of 4: an sfnt table's checksum. */
+export function sfntChecksum(data: ArrayLike<number>): number {
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum = (sum + (((data[i] << 24) | ((data[i + 1] ?? 0) << 16) | ((data[i + 2] ?? 0) << 8) | (data[i + 3] ?? 0)) >>> 0)) >>> 0;
+    return sum;
+}
+
+/**
+ * An sfnt font from its tables, as OpenType lays one out: the table directory with its binary search figures, a record
+ * for each table (sorted by tag), each table on a 4-byte boundary, the checksums, and head's checksum adjustment.
+ * Tests break one rule at a time with `align` (a boundary other than 4) and `gap` (bytes before the first table).
+ */
+export function sfnt(tables: [string, number[]][], version = 0x00010000, { align = 4, gap = [] as number[] } = {}): Uint8Array {
+    const sorted = [...tables].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    const power = 2 ** Math.floor(Math.log2(sorted.length));
+    const out: number[] = [...be32(version), ...u16be(sorted.length), ...u16be(power * 16), ...u16be(Math.log2(power)), ...u16be(sorted.length * 16 - power * 16)];
+    const body: number[] = [...gap];
+    let at = 12 + sorted.length * 16 + body.length;
+    for (const [tag, data] of sorted) {
+        // head's checksum is taken with its checksum adjustment as 0.
+        const summed = tag === 'head' ? [...data.slice(0, 8), 0, 0, 0, 0, ...data.slice(12)] : data;
+        out.push(...text(tag), ...be32(sfntChecksum(summed)), ...be32(at), ...be32(data.length));
+        body.push(...data);
+        while (body.length % align) body.push(0);
+        at = 12 + sorted.length * 16 + body.length;
+    }
+    const font = Uint8Array.from([...out, ...body]);
+    const headAt = sorted.findIndex(([tag]) => tag === 'head');
+    if (headAt >= 0) {
+        const offset = (font[12 + headAt * 16 + 8] << 24) | (font[12 + headAt * 16 + 9] << 16) | (font[12 + headAt * 16 + 10] << 8) | font[12 + headAt * 16 + 11];
+        font.fill(0, offset + 8, offset + 12);
+        font.set(be32((0xb1b0afba - sfntChecksum(font)) >>> 0), offset + 8);
+    }
+    return font;
+}
+
+const fword = (v: number) => u16be(v & 0xffff);
+const utf16be = (s: string) => [...s].flatMap((c) => u16be(c.charCodeAt(0)));
+
+/** The tables every sfnt font of these samples has: head, hhea, maxp, OS/2, name and post, around `glyphs` glyphs. */
+function fontTables(o: { glyphs: number; longMetrics: number; cff: boolean; names: Record<number, string>; post: number[]; locaLong?: boolean }): [string, number[]][] {
+    // 2024-01-01 00:00:00 UTC, in seconds since 1904.
+    const when = [0, 0, 0, 0, ...be32(3786912000)];
+    const head = [
+        ...u16be(1),
+        ...u16be(0),
+        ...be32(0x00010000),
+        ...be32(0),
+        ...be32(0x5f0f3cf5),
+        ...u16be(0x000b),
+        ...u16be(1000),
+        ...when,
+        ...when,
+        ...fword(0),
+        ...fword(-200),
+        ...fword(900),
+        ...fword(800),
+        ...u16be(0),
+        ...u16be(8),
+        ...fword(2),
+        ...fword(o.locaLong ? 1 : 0),
+        ...fword(0),
+    ];
+    const hhea = [
+        ...u16be(1),
+        ...u16be(0),
+        ...fword(800),
+        ...fword(-200),
+        ...fword(0),
+        ...u16be(1000),
+        ...fword(0),
+        ...fword(0),
+        ...fword(900),
+        ...fword(1),
+        ...fword(0),
+        ...fword(0),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        ...fword(0),
+        ...u16be(o.longMetrics),
+    ];
+    const maxp = o.cff
+        ? [...be32(0x5000), ...u16be(o.glyphs)]
+        : [
+              ...be32(0x10000),
+              ...u16be(o.glyphs),
+              ...u16be(4),
+              ...u16be(1),
+              ...u16be(8),
+              ...u16be(2),
+              ...u16be(1),
+              ...u16be(0),
+              ...u16be(0),
+              ...u16be(0),
+              ...u16be(0),
+              ...u16be(0),
+              ...u16be(0),
+              ...u16be(2),
+              ...u16be(1),
+          ];
+    const os2 = [
+        ...u16be(4), ...fword(600), ...u16be(400), ...u16be(5), ...u16be(0),
+        ...fword(650), ...fword(600), ...fword(0), ...fword(75), ...fword(650), ...fword(600), ...fword(0), ...fword(350), ...fword(50), ...fword(250),
+        ...u16be(0x0805), 2, 11, 6, 3, 0, 0, 0, 0, 0, 0,
+        ...be32(1), ...be32(0), ...be32(0), ...be32(0), ...text('CHIM'), ...u16be(0x00c0), ...u16be(0x20), ...u16be(0x42),
+        ...fword(800), ...fword(-200), ...fword(0), ...u16be(900), ...u16be(200), ...be32(1), ...be32(0),
+        ...fword(500), ...fword(700), ...u16be(0), ...u16be(0x20), ...u16be(2),
+    ]; // prettier-ignore
+    // Windows English (US) names, and the family again for the Macintosh: sorted by platform, encoding, language and ID.
+    const records: [number, number, number, number, number[]][] = [
+        [1, 0, 0, 1, text(o.names[1])],
+        ...Object.entries(o.names).map(([id, v]) => [3, 1, 0x409, Number(id), utf16be(v)] as [number, number, number, number, number[]]),
+    ];
+    const storage: number[] = [];
+    const name = [...u16be(0), ...u16be(records.length), ...u16be(6 + records.length * 12)];
+    for (const [platform, encoding, language, id, data] of records) {
+        name.push(...u16be(platform), ...u16be(encoding), ...u16be(language), ...u16be(id), ...u16be(data.length), ...u16be(storage.length));
+        storage.push(...data);
+    }
+    name.push(...storage);
+    return [
+        ['head', head],
+        ['hhea', hhea],
+        ['maxp', maxp],
+        ['OS/2', os2],
+        ['name', name],
+        ['post', o.post],
+    ];
+}
+
+/** A cmap with a format 4 subtable for Unicode and Windows (shared), and a format 12 one: each run of characters from its first glyph on. */
+function sampleCmap(runs: [number, number, number][]): number[] {
+    const segments: [number, number, number][] = [...runs.map(([start, end, glyph]): [number, number, number] => [start, end, glyph - start]), [0xffff, 0xffff, 1]];
+    const count = segments.length;
+    const power = 2 ** Math.floor(Math.log2(count));
+    const format4 = [
+        ...u16be(4), ...u16be(16 + count * 8), ...u16be(0), ...u16be(count * 2), ...u16be(power * 2), ...u16be(Math.log2(power)), ...u16be(count * 2 - power * 2),
+        ...segments.flatMap(([, end]) => u16be(end)), 0, 0, ...segments.flatMap(([start]) => u16be(start)), ...segments.flatMap(([, , delta]) => u16be(delta & 0xffff)), ...segments.flatMap(() => u16be(0)),
+    ]; // prettier-ignore
+    const format12 = [...u16be(12), 0, 0, ...be32(16 + runs.length * 12), ...be32(0), ...be32(runs.length), ...runs.flatMap(([start, end, glyph]) => [...be32(start), ...be32(end), ...be32(glyph)])];
+    const at4 = 4 + 3 * 8;
+    const at12 = at4 + format4.length;
+    return [...u16be(0), ...u16be(3), ...u16be(0), ...u16be(3), ...be32(at4), ...u16be(3), ...u16be(1), ...be32(at4), ...u16be(3), ...u16be(10), ...be32(at12), ...format4, ...format12];
+}
+
+/**
+ * A TrueType font, Chimera Sans: .notdef and space (empty), a square named A, a diamond with curved sides named B, and
+ * A_B, a composite of the two (B moved and shrunk). Its cmap maps space, A and B (format 4 and 12), post names each
+ * glyph (A_B its own name), kern moves B closer after A, and GSUB's liga feature makes A B the ligature A_B.
+ */
+export function trueTypeFont(): Uint8Array {
+    // Coordinates as 16-bit deltas throughout, which every flag combination can say plainly.
+    const simple = (box: number[], ends: number[], points: [number, number, boolean][]) => {
+        const out = [...fword(ends.length), ...box.flatMap(fword), ...ends.flatMap((e) => u16be(e)), ...u16be(0)];
+        out.push(...points.map(([, , on]) => (on ? 1 : 0)));
+        points.forEach(([x], k) => out.push(...fword(x - (k ? points[k - 1][0] : 0))));
+        points.forEach(([, y], k) => out.push(...fword(y - (k ? points[k - 1][1] : 0))));
+        return out;
+    };
+    const glyphA = simple([100, 0, 500, 700], [3], [[100, 0, true], [500, 0, true], [500, 700, true], [100, 700, true]]); // prettier-ignore
+    const glyphB = simple([0, 0, 600, 700], [7], [[300, 0, true], [600, 0, false], [600, 350, true], [600, 700, false], [300, 700, true], [0, 700, false], [0, 350, true], [0, 0, false]]); // prettier-ignore
+    // A_B: A as it is, then B moved 500 across and scaled to half (WE_HAVE_A_SCALE; ARGS_ARE_XY_VALUES; words).
+    const glyphAB = [
+        ...fword(-1),
+        ...fword(100),
+        ...fword(0),
+        ...fword(800),
+        ...fword(700),
+        ...u16be(0x0001 | 0x0002 | 0x0020 | 0x0200),
+        ...u16be(2),
+        ...fword(0),
+        ...fword(0),
+        ...u16be(0x0001 | 0x0002 | 0x0008),
+        ...u16be(3),
+        ...fword(500),
+        ...fword(0),
+        ...u16be(0x2000),
+    ];
+    const glyphs = [[], [], glyphA, glyphB, glyphAB].map((g) => (g.length % 2 ? [...g, 0] : g));
+    const loca: number[] = [];
+    let at = 0;
+    for (const g of glyphs) {
+        loca.push(...u16be(at / 2));
+        at += g.length;
+    }
+    loca.push(...u16be(at / 2));
+    const hmtx = [...u16be(500), ...fword(0), ...u16be(250), ...fword(0), ...u16be(600), ...fword(100), ...fword(0), ...fword(100)];
+    // post 2.0: .notdef, space, A and B by their standard names; A_B its own, the first after the 258.
+    const post = [
+        ...be32(0x20000),
+        ...be32(0),
+        ...fword(-100),
+        ...fword(50),
+        ...be32(0),
+        ...be32(0),
+        ...be32(0),
+        ...be32(0),
+        ...be32(0),
+        ...u16be(5),
+        ...u16be(0),
+        ...u16be(3),
+        ...u16be(36),
+        ...u16be(37),
+        ...u16be(258),
+        3,
+        ...text('A_B'),
+    ];
+    const kern = [...u16be(0), ...u16be(1), ...u16be(0), ...u16be(6 + 8 + 6), ...u16be(0x0001), ...u16be(1), ...u16be(6), ...u16be(0), ...u16be(0), ...u16be(2), ...u16be(3), ...fword(-50)];
+    // GSUB: latn's default language uses feature 0, liga, which runs lookup 0: a ligature of A then B into A_B.
+    const scriptList = [...u16be(1), ...text('latn'), ...u16be(8), /* Script */ ...u16be(4), ...u16be(0), /* LangSys */ ...u16be(0), ...u16be(0xffff), ...u16be(1), ...u16be(0)];
+    const featureList = [...u16be(1), ...text('liga'), ...u16be(8), /* Feature */ ...u16be(0), ...u16be(1), ...u16be(0)];
+    const coverage = [...u16be(1), ...u16be(1), ...u16be(2)];
+    // LigatureSubst: format, coverage offset, 1 set at 16; coverage at 8; the set at 16, its ligature at 20.
+    const ligature = [...u16be(1), ...u16be(8), ...u16be(1), ...u16be(16), ...coverage, 0, 0, ...u16be(1), ...u16be(4), ...u16be(4), ...u16be(2), ...u16be(3)];
+    const lookupList = [...u16be(1), ...u16be(4), /* Lookup */ ...u16be(4), ...u16be(0), ...u16be(1), ...u16be(8), ...ligature];
+    const gsubAt = 10;
+    const gsub = [
+        ...u16be(1),
+        ...u16be(0),
+        ...u16be(gsubAt),
+        ...u16be(gsubAt + scriptList.length),
+        ...u16be(gsubAt + scriptList.length + featureList.length),
+        ...scriptList,
+        ...featureList,
+        ...lookupList,
+    ];
+    const gasp = [...u16be(1), ...u16be(1), ...u16be(0xffff), ...u16be(0x000f)];
+    return sfnt([
+        ...fontTables({ glyphs: 5, longMetrics: 3, cff: false, names: { 1: 'Chimera Sans', 2: 'Regular', 4: 'Chimera Sans Regular', 5: 'Version 1.000', 6: 'ChimeraSans-Regular' }, post }),
+        [
+            'cmap',
+            sampleCmap([
+                [0x20, 0x20, 1],
+                [0x41, 0x42, 2],
+            ]),
+        ],
+        ['loca', loca],
+        ['glyf', glyphs.flat()],
+        ['hmtx', hmtx],
+        ['kern', kern],
+        ['GSUB', gsub],
+        ['gasp', gasp],
+    ]);
+}
+
+/** An OpenType font with CFF outlines: the CFF sample (.notdef and a square named A) with the tables around it. */
+export function openTypeCffFont(): Uint8Array {
+    const post = [...be32(0x30000), ...be32(0), ...fword(-100), ...fword(50), ...be32(0), ...be32(0), ...be32(0), ...be32(0), ...be32(0)];
+    return sfnt(
+        [
+            ...fontTables({ glyphs: 2, longMetrics: 2, cff: true, names: { 1: 'Chimera Sample', 2: 'Regular', 4: 'Chimera Sample Square', 6: 'ChimeraSample' }, post }),
+            ['CFF ', Array.from(cffFont())],
+            ['cmap', sampleCmap([[0x41, 0x41, 1]])],
+            ['hmtx', [...u16be(500), ...fword(0), ...u16be(500), ...fword(100)]],
+        ],
+        0x4f54544f
+    );
 }
 
 /** The test card in RGBA (its 16 EGA colors), with alpha from `alpha` (opaque without it). */
@@ -4697,6 +4963,13 @@ export function samples(): Sample[] {
         { name: 'layout-dune2000.uil', format: 'uil', about: 'Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB', data: d2kLayout() },
         { name: 'palette-jasc.pal', format: 'jasc-pal', about: 'JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp', data: jascPalette() },
         { name: 'font.cff', format: 'cff', about: 'CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A', data: cffFont() },
+        {
+            name: 'font.ttf',
+            format: 'sfnt',
+            about: 'TrueType font: a square, a curved diamond and a composite of the two; format 4 and 12 cmaps, post names, a kerning pair, a liga ligature',
+            data: trueTypeFont(),
+        },
+        { name: 'font.otf', format: 'sfnt', about: 'OpenType font with CFF outlines: the CFF sample with head, hhea, maxp, OS/2, name, post, cmap and hmtx around it', data: openTypeCffFont() },
         {
             name: 'document.pdf',
             format: 'pdf',

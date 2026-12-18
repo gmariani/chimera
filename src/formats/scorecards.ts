@@ -271,10 +271,11 @@ export const SCORECARDS: Record<string, Scorecard> = {
     },
     sfnt: {
         depth: 'solid',
-        checked: 'samples',
-        reads: 'TrueType and CFF outlines, collections; the main tables',
-        missing: 'layout tables (GSUB, GPOS, kern) and hinting aren’t read',
-        against: '.chimera’s samples only',
+        checked: 'reference',
+        reads: 'the table directory and every record, checked against its checksum; head, hhea and vhea, maxp, OS/2, post, name, cmap (all nine formats), hmtx and vmtx, loca, every glyph in glyf, kern, gasp, cvt, DSIG (its signatures to open), fvar, CPAL, VORG, LTSH, hdmx, meta, GDEF’s classes, and GSUB’s and GPOS’s scripts, features, lookups and coverage (single substitutions and ligatures whole); CFF outlines; every font of a collection',
+        missing:
+            'the rest of GSUB’s and GPOS’s lookups (pair adjustment, context, marks) are marked, not broken down; the variation tables (gvar, HVAR, avar, STAT), bitmap and color glyphs (EBDT, CBDT, sbix, SVG, COLR) and CFF2 are bytes; hinting instructions are marked, not listed',
+        against: 'fontTools on 511 fonts (glyph order, cmap, head, hhea, OS/2, post, hmtx, names, layout features and lookup types, kerning pairs, glyph outlines), and fc-scan',
     },
     pbj: { depth: 'solid', checked: 'samples', reads: 'every record and instruction', against: '.chimera’s samples only' },
     mp3: { depth: 'solid', checked: 'samples', reads: 'ID3 tags and every frame’s header', missing: 'frames aren’t decoded here (the browser plays them)', against: '.chimera’s samples only' },
@@ -375,10 +376,10 @@ export const SCORECARDS: Record<string, Scorecard> = {
         against: 'ImageMagick, pixel for pixel, the 29,990 TGAs of the Remastered Collection, and Dune 2000’s 157',
     },
     cff: {
-        depth: 'solid',
+        depth: 'thorough',
         checked: 'reference',
-        reads: 'bare CFF fonts, name-keyed and CID-keyed: every INDEX and DICT, the charset, encoding and FDSelect, each glyph drawn from its Type 2 charstring',
-        against: 'FreeType (fc-scan), and the fonts the C&C manuals embed',
+        reads: 'bare CFF fonts, name-keyed and CID-keyed: every INDEX with its offsets and objects, every DICT operand and operator, the charset, encoding and FDSelect entry by entry, the standard strings; each glyph drawn from its Type 2 charstring (charstrings are drawn, not listed)',
+        against: 'fontTools (the glyph names and charstring counts of 81 OpenType fonts’ CFF tables), FreeType (fc-scan), and the fonts the C&C manuals embed',
     },
     pdf: {
         depth: 'solid',

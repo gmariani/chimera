@@ -113,7 +113,7 @@ describe.skipIf(!existsSync(samples))('sample movies', () => {
         expect(parsed.summary).toEqual(
             expect.arrayContaining([
                 ['Family', 'Adobe Arabic'],
-                ['Glyphs', '1214'],
+                ['Glyphs', '1,214'],
                 ['Outlines', 'CFF'],
             ])
         );

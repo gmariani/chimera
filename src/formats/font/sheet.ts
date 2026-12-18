@@ -7,6 +7,8 @@ import { Raster, type PathCommand } from './raster';
 const MAX_GLYPHS = 512;
 const CELL = 48;
 const COLUMNS = 16;
+/** Lines and curves drawn on one sheet, at most. */
+const MOST_DRAWN = 2_000_000;
 
 /** A sheet of a font's glyphs, each in its cell, `ascender` to `descender` filling it; failures are said in `warnings`. */
 export function glyphSheet(outline: (g: number) => PathCommand[], glyphCount: number, ascender: number, descender: number, warnings: string[]): { title: string; preview: Preview } {
@@ -17,6 +19,8 @@ export function glyphSheet(outline: (g: number) => PathCommand[], glyphCount: nu
     const rgba = pixelBuffer(width, height, 4).fill(255);
     const scale = (CELL - 10) / Math.max(1, ascender - descender);
     let failed = 0;
+    let drawn = 0;
+    let skipped = 0;
     for (let g = 0; g < shown; g++) {
         const cx = (g % COLUMNS) * CELL;
         const cy = Math.floor(g / COLUMNS) * CELL;
@@ -30,6 +34,12 @@ export function glyphSheet(outline: (g: number) => PathCommand[], glyphCount: nu
             path = outline(g);
         } catch {
             failed++;
+            continue;
+        }
+        // Past a few million lines and curves, the sheet would take seconds to draw: what's left isn't drawn.
+        drawn += path.length;
+        if (drawn > MOST_DRAWN) {
+            skipped++;
             continue;
         }
         // Centered across by the outline's extent; the baseline where the ascender puts it.
@@ -47,5 +57,9 @@ export function glyphSheet(outline: (g: number) => PathCommand[], glyphCount: nu
         }
     }
     if (failed) warnings.push(`${failed} glyph${failed === 1 ? '' : 's'} couldn't be drawn.`);
+    if (skipped)
+        warnings.push(
+            `${skipped} glyph${skipped === 1 ? ' wasn’t' : 's weren’t'} drawn: the glyphs before ${skipped === 1 ? 'it' : 'them'} already have more than ${MOST_DRAWN.toLocaleString('en-US')} lines and curves.`
+        );
     return { title: `Glyphs${glyphCount > shown ? ` (the first ${shown} of ${glyphCount})` : ''}`, preview: { kind: 'picture', width, height, rgba } };
 }

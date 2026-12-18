@@ -18,6 +18,7 @@ format-counts.local.json
 /wasm/bink/build
 /wasm/flash-video/build
 /SWF Samples
+/docs/office file types
 
 # Fuzzer output
 /fuzz/build

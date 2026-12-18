@@ -1,4 +1,5 @@
 import { bytesLabel, fillGaps } from '../../core/bytes';
+import { maxOf } from '../../core/math';
 import type { FormatParser } from '../../core/types';
 import { readCff } from './cff';
 import { glyphSheet } from './sheet';
@@ -19,14 +20,13 @@ const parser: FormatParser = {
         const cff = readCff(data, 0);
         const warnings = [...cff.problems];
         const get = (op: string) => cff.top.find((e) => e.op === op)?.operands;
-        if (!get('CharStrings')) warnings.push('Its Top DICT doesn’t say where its glyphs are (no CharStrings): it has nothing to draw.');
         const [, bottom = -200, , top = 800] = get('FontBBox') ?? [];
         const [ascender, descender] = top > bottom ? [top, bottom] : [800, -200];
         const matrix = get('FontMatrix');
         const unitsPerEm = matrix && matrix[0] > 0 ? Math.round(1 / matrix[0]) : 1000;
         const ros = get('ROS');
         const items = cff.glyphCount ? [glyphSheet((g) => cff.glyph(g), cff.glyphCount, ascender, descender, warnings)] : [];
-        let end = Math.max(0, ...cff.fields.map((f) => f.offset + f.length));
+        let end = Math.max(0, maxOf(cff.fields.map((f) => f.offset + f.length)));
         const fields = fillGaps(data, cff.fields, 0, end, 'Not pointed to');
         // Distiller counts the end of the line into a PDF's font stream (the Generals World Builder manual's fonts end
         // in a CR): taken out of the PDF, the font has one or two bytes of it after its end.

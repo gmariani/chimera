@@ -97,6 +97,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `layout-dune2000.uil` | Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB | 198 bytes |
 | `palette-jasc.pal` | JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp | 2,997 bytes |
 | `font.cff` | CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A | 134 bytes |
+| `font.ttf` | TrueType font: a square, a curved diamond and a composite of the two; format 4 and 12 cmaps, post names, a kerning pair, a liga ligature | 1,088 bytes |
+| `font.otf` | OpenType font with CFF outlines: the CFF sample with head, hhea, maxp, OS/2, name, post, cmap and hmtx around it | 808 bytes |
 | `document.pdf` | PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table | 2,492 bytes |
 | `document-objstm.pdf` | PDF 1.5: the same two pages, most objects packed in an object stream, found through a cross-reference stream with a PNG predictor | 1,344 bytes |
 | `encrypted-rc4.pdf` | PDF encrypted with RC4, 128-bit (revision 3), its user password empty and the owner’s “owner”: it opens without asking | 1,515 bytes |

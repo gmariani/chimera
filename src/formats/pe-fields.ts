@@ -72,7 +72,7 @@ export const SUBSYSTEMS: Record<number, [string, string]> = {
 export const subsystemName = (s: number) => SUBSYSTEMS[s]?.[0] ?? `subsystem ${s}`;
 
 /** A flag: its bit, its name in words, the spec's name for it, and what it means when it's set. */
-type Flag = [number, string, string, string];
+export type Flag = [number, string, string, string];
 
 export const FILE_FLAGS: Flag[] = [
     [0x0001, 'No relocations', 'IMAGE_FILE_RELOCS_STRIPPED', 'Its base relocations were left out: it can only be loaded where it asks to be.'],
