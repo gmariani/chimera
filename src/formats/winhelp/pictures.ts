@@ -1,7 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
 import type { Field } from '../../core/types';
-import { decodeDib } from '../dib';
+import { decodeDib, dibColors } from '../dib';
 import { unpackHelp, unpackRuns } from './lz77';
+import { type Budget, h, HelpReader, n, notBrokenDown, plural, type References, textOf } from './values';
 
 /**
  * Pictures as Windows Help keeps them, in its |bm files and inside topics, and as the SHG (hotspot editor) and MRB
@@ -41,6 +42,8 @@ export interface HelpPicture {
 
 const KINDS: Record<number, string> = { 5: 'device-dependent bitmap', 6: 'bitmap (DIB)', 8: 'metafile' };
 const PACKING = ['as it is', 'in runs', 'LZ77', 'LZ77 and runs'];
+const MAPPING = ['', 'MM_TEXT', 'MM_LOMETRIC', 'MM_HIMETRIC', 'MM_LOENGLISH', 'MM_HIENGLISH', 'MM_TWIPS', 'MM_ISOTROPIC', 'MM_ANISOTROPIC'];
+const MAPPING_NOTES = ['', 'pixels', '0.1 mm', '0.01 mm', '0.01 inch', '0.001 inch', 'twips', 'any unit, the same across and down', 'any unit, stretched to fit'];
 const HOTSPOTS: Record<number, string> = {
     0xc8: 'macro',
     0xcc: 'macro, invisible',
@@ -57,8 +60,15 @@ const HOTSPOTS: Record<number, string> = {
 /** The most a picture is unpacked to: no help picture comes near it. */
 const MOST = 1 << 26;
 
+/** What a file of help pictures holds. */
+export interface PictureFile {
+    pictures: HelpPicture[];
+    fields: Field[];
+    problems: string[];
+}
+
 /** Reads the SHG/MRB container at `at` (its "lP"), at most to `end`; offsets in it count from `at`. */
-export function readPictures(data: Uint8Array, at: number, end: number, what: string): { pictures: HelpPicture[]; fields: Field[]; problems: string[] } {
+export function readPictures(data: Uint8Array, at: number, end: number, what: string, budget: Budget, refs: References): PictureFile {
     const b = new Bytes(data);
     const problems: string[] = [];
     const pictures: HelpPicture[] = [];
@@ -66,19 +76,18 @@ export function readPictures(data: Uint8Array, at: number, end: number, what: st
     const count = b.u16(at + 2);
     if (at + 4 > end || (magic !== 0x506c && magic !== 0x706c)) return { pictures, fields: [], problems: [`${what} isn’t a picture: it doesn’t start with "lP" or "lp".`] };
     if (at + 4 + count * 4 > end) return { pictures, fields: [], problems: [`${what} says it has ${count} pictures, more than fit in it.`] };
-    const fields: Field[] = [
-        {
-            name: 'Header',
-            offset: at,
-            length: 4 + count * 4,
-            value: `${count} picture${count === 1 ? '' : 's'}`,
-            children: [
-                field('Signature', at, 2, magic === 0x506c ? 'lP (SHG)' : 'lp (MRB)'),
-                field('Pictures', at + 2, 2, count),
-                ...Array.from({ length: count }, (_, i) => field(`Picture ${i + 1} at`, at + 4 + i * 4, 4, b.u32(at + 4 + i * 4))),
-            ],
-        },
-    ];
+    const head = new HelpReader(data, at);
+    head.group('Header', undefined, () => {
+        head.u16('Signature', 'Magic', {
+            show: (v) => (v === 0x506c ? 'lP (SHG)' : 'lp (MRB)'),
+            note: 'The letters lP for one picture (SHG), lp for one at several resolutions (MRB). Some MRB files say lP.',
+        });
+        head.fields.at(-1)!.raw = h(magic, 4);
+        head.u16('Pictures', 'NumberOfPictures', { note: 'More than 1 for the same picture made for several kinds of screen: WinHelp shows the one that fits best.' });
+        for (let i = 0; i < count; i++) head.u32(`Picture ${i + 1} at`, `PictureOffset[${i}]`, { note: 'Counted from the signature.' });
+        return plural(count, 'picture');
+    });
+    const fields = head.fields;
     for (let i = 0; i < count; i++) {
         const p = at + b.u32(at + 4 + i * 4);
         const name = count > 1 ? `${what}, picture ${i + 1}` : what;
@@ -93,52 +102,41 @@ export function readPictures(data: Uint8Array, at: number, end: number, what: st
             fields.push(field(`Picture ${i + 1}`, p, 2, `kind ${type}, packing ${packing}`));
             continue;
         }
-        // The compressed numbers: a byte or a word, or a word or a long, the low bit saying which, the value above it.
-        let q = p + 2;
-        const word = () => {
-            const v = data[q] & 1 ? b.u16(q) >> 1 : data[q] >> 1;
-            q += data[q] & 1 ? 2 : 1;
-            return v;
+        const r = new HelpReader(data, p);
+        const children = r.fields;
+        r.u8('Kind', 'PictureType', { show: (v) => `${v}: ${KINDS[v]}`, note: '5 for a bitmap in a screen’s own form, 6 for a DIB, 8 for a metafile (a list of drawing commands).' });
+        r.u8('Packing', 'PackingMethod', {
+            show: (v) => `${v}: ${PACKING[v]}`,
+            note: 'How its data is packed. In runs, a byte says how many times to repeat the next one, or with its top bit set how many bytes come as they are.',
+        });
+        const packedNote = 'How big its data is in the file.';
+        const spots = 'How big its hotspots are in the file: 0 when it has none.';
+        /** Where its data and its hotspots are, counted from its kind. */
+        const places = () => {
+            const [d, s] = [
+                r.u32('Data at', 'CompressedOffset', { note: 'Counted from the picture’s kind.' }),
+                r.u32('Hotspots at', 'HotspotOffset', { note: 'Counted from the picture’s kind: 0 when it has none.' }),
+            ];
+            return [p + d, p + s];
         };
-        const long = () => {
-            const v = data[q] & 1 ? b.u32(q) >>> 1 : b.u16(q) >> 1;
-            q += data[q] & 1 ? 4 : 2;
-            return v;
-        };
-        const children: Field[] = [field('Kind', p, 1, KINDS[type]), field('Packing', p + 1, 1, PACKING[packing])];
-        const numbers = (labels: [string, () => number][]) =>
-            Object.fromEntries(
-                labels.map(([label, read]) => {
-                    const from = q;
-                    const v = read();
-                    children.push(field(label, from, q - from, v));
-                    return [label, v];
-                })
-            );
         let picture: HelpPicture;
         let dataAt: number;
         let packedSize: number;
         let hotspotSize: number;
         let hotspotAt: number;
         if (type === 8) {
-            const n = numbers([['Mapping mode', word]]);
-            const width = b.u16(q);
-            const height = b.u16(q + 2);
-            children.push(field('Width', q, 2, width), field('Height', q + 2, 2, height));
-            q += 4;
-            const m = numbers([
-                ['Size unpacked', long],
-                ['Size packed', long],
-                ['Hotspots size', long],
-            ]);
-            dataAt = p + b.u32(q);
-            hotspotAt = p + b.u32(q + 4);
-            children.push(field('Data at', q, 4, b.u32(q)), field('Hotspots at', q + 4, 4, b.u32(q + 4)));
-            q += 8;
-            packedSize = m['Size packed'];
-            hotspotSize = m['Hotspots size'];
-            picture = { kind: 'metafile', width, height, about: `metafile, mapping mode ${n['Mapping mode']}`, hotspots: [] };
-            const raw = unpack(data.subarray(dataAt, Math.min(end, dataAt + packedSize)), packing, Math.min(m['Size unpacked'] || MOST, MOST));
+            const mode = r.packed('word', 'Mapping mode', 'MappingMode', {
+                show: (v) => (MAPPING[v] ? `${v}: ${MAPPING[v]}, ${MAPPING_NOTES[v]}` : v),
+                note: 'What its measures are in, by Windows’ number for it.',
+            });
+            const width = r.u16('Width', 'Width');
+            const height = r.u16('Height', 'Height');
+            const size = r.packed('unsigned long', 'Size unpacked', 'DecompressedSize', { show: bytesLabel, note: 'How big its data is once unpacked.' });
+            packedSize = r.packed('unsigned long', 'Size packed', 'CompressedSize', { show: bytesLabel, note: packedNote });
+            hotspotSize = r.packed('unsigned long', 'Hotspots’ size', 'HotspotSize', { show: bytesLabel, note: spots });
+            [dataAt, hotspotAt] = places();
+            picture = { kind: 'metafile', width, height, about: `metafile, mapping mode ${mode}`, hotspots: [] };
+            const raw = unpack(data.subarray(dataAt, Math.min(end, dataAt + packedSize)), packing, Math.min(size || MOST, MOST));
             if (dataAt + packedSize > end) problems.push(`${name}’s data runs past the end of what holds it.`);
             // A placeable header (Aldus's): its key, the box (0, 0, width, height), 2,540 units an inch, its checksum.
             const head = new Uint8Array(22);
@@ -152,34 +150,32 @@ export function readPictures(data: Uint8Array, at: number, end: number, what: st
             v.setUint16(20, sum, true);
             picture.file = Uint8Array.from([...head, ...raw]);
         } else {
-            const n = numbers([
-                ['Dots an inch across', long],
-                ['Dots an inch down', long],
-                ['Planes', word],
-                ['Bits a pixel', word],
-                ['Width', long],
-                ['Height', long],
-                ['Colors used', long],
-                ['Colors important', long],
-                ['Size packed', long],
-                ['Hotspots size', long],
-            ]);
-            dataAt = p + b.u32(q);
-            hotspotAt = p + b.u32(q + 4);
-            children.push(field('Data at', q, 4, b.u32(q)), field('Hotspots at', q + 4, 4, b.u32(q + 4)));
-            q += 8;
-            const bits = n['Bits a pixel'];
-            const [width, height] = [n.Width, n.Height];
-            packedSize = n['Size packed'];
-            hotspotSize = n['Hotspots size'];
-            const colors = bits <= 8 ? n['Colors used'] || 1 << bits : n['Colors used'];
-            const transparent = n['Colors important'] === 1;
+            const dots = { show: (v: number) => `${n(v)} dots per inch` };
+            r.packed('unsigned long', 'Resolution across', 'Xdpi', { ...dots, note: 'The screen it was made for, so that it can be scaled to another.' });
+            r.packed('unsigned long', 'Resolution down', 'Ydpi', dots);
+            r.packed('word', 'Planes', 'Planes', { note: '1, but for bitmaps made for screens that kept each bit of a pixel apart.' });
+            const bits = r.packed('word', 'Bits per pixel', 'BitCount', { show: (v) => (v <= 8 ? `${v} (${n(2 ** v)} colors)` : v) });
+            const width = r.packed('unsigned long', 'Width', 'Width', { show: (v) => plural(v, 'pixel') });
+            const height = r.packed('unsigned long', 'Height', 'Height', { show: (v) => plural(v, 'pixel') });
+            const used = r.packed('unsigned long', 'Colors used', 'ColorsUsed', { show: (v) => v || 'all there can be', note: 'How many colors follow: 0 for as many as its bits per pixel allow.' });
+            const important = r.packed('unsigned long', 'Colors important', 'ColorsImportant', {
+                show: (v) => (v === 1 ? '1: white is see-through' : n(v)),
+                note: '1 marks a picture whose white lets the window’s background show.',
+            });
+            packedSize = r.packed('unsigned long', 'Size packed', 'CompressedSize', { show: bytesLabel, note: packedNote });
+            hotspotSize = r.packed('unsigned long', 'Hotspots’ size', 'HotspotSize', { show: bytesLabel, note: spots });
+            [dataAt, hotspotAt] = places();
+            const colors = bits <= 8 ? used || 1 << bits : used;
+            const transparent = important === 1;
             picture = { kind: 'bitmap', width, height, about: `${bits <= 8 ? `${colors} colors` : `${bits}-bit`}${transparent ? ', white see-through' : ''}`, hotspots: [] };
             // A DIB's colors follow its header; a DDB has none, and is black and white.
-            const palette = type === 6 ? data.subarray(q, Math.min(end, q + colors * 4)) : Uint8Array.of(0, 0, 0, 0, 255, 255, 255, 0);
+            const palette = type === 6 ? data.subarray(r.at, Math.min(end, r.at + colors * 4)) : Uint8Array.of(0, 0, 0, 0, 255, 255, 255, 0);
             if (type === 6) {
-                children.push(field('Colors', q, palette.length, `${palette.length / 4}`, 'Blue, green, red and a spare byte each.'));
-                q += palette.length;
+                if (palette.length) {
+                    const table = dibColors(data, r.at, Math.floor(palette.length / 4), false);
+                    children.push({ ...table, length: palette.length, term: 'palette', ...(!budget.open && { children: undefined }) });
+                }
+                r.at += palette.length;
             }
             const stride = Math.floor((width * bits + 31) / 32) * 4;
             const need = stride * height;
@@ -223,37 +219,107 @@ export function readPictures(data: Uint8Array, at: number, end: number, what: st
             }
         }
         // The header's fields go under the picture; its data and hotspots are where they are, after it.
-        const own = { name: `Picture ${i + 1}`, offset: p, length: q - p, value: `${picture.width} × ${picture.height}, ${picture.about}`, children: [...children] };
+        const own: Field = { ...field(`Picture ${i + 1}`, p, r.at - p, `${picture.width} × ${picture.height}, ${picture.about}`), children };
         const after: Field[] = [];
-        if (dataAt >= at && dataAt < end) after.push(field(`Picture ${i + 1}’s data`, dataAt, Math.min(end, dataAt + packedSize) - dataAt, `${bytesLabel(packedSize)}, ${PACKING[packing]}`));
+        if (dataAt >= at && dataAt < end)
+            after.push(
+                field(
+                    `Picture ${i + 1}’s data`,
+                    dataAt,
+                    Math.min(end, dataAt + packedSize) - dataAt,
+                    `${bytesLabel(packedSize)}, ${PACKING[packing]}`,
+                    type === 8
+                        ? 'Its drawing commands, as a .wmf file has them after its header.'
+                        : `Its pixels, the bottom row first, each row filled out to a multiple of ${type === 5 ? 2 : 4} bytes.`
+                )
+            );
         // The hotspots: a header, each one's kind and rectangle, data for macros, then each one's name and target.
         if (hotspotSize && hotspotAt > p && hotspotAt + 7 <= end) {
-            const n = b.u16(hotspotAt + 1);
-            const macros = b.u32(hotspotAt + 3);
-            let s = hotspotAt + 7 + n * 15 + macros;
-            for (let k = 0; k < n && hotspotAt + 7 + k * 15 + 15 <= end; k++) {
-                const h = hotspotAt + 7 + k * 15;
+            const stop = Math.min(end, hotspotAt + hotspotSize);
+            const list = new HelpReader(data, hotspotAt);
+            const strings: Field[] = [];
+            list.u8('Always 1', 'Always1');
+            const count = list.u16('Hotspots', 'NumberOfHotspots');
+            const macros = list.u32('Macros’ size', 'SizeOfMacroData', { show: bytesLabel, note: 'How big the macros’ data, after the places, is.' });
+            let s = hotspotAt + 7 + count * 15 + macros;
+            for (let k = 0; k < count && hotspotAt + 7 + k * 15 + 15 <= end; k++) {
+                const o = hotspotAt + 7 + k * 15;
                 const nameEnd = data.indexOf(0, s);
                 const targetEnd = nameEnd < 0 ? -1 : data.indexOf(0, nameEnd + 1);
                 if (targetEnd < 0 || targetEnd >= Math.min(end, hotspotAt + hotspotSize)) {
                     problems.push(`${name}’s hotspots run past the end of where they are.`);
                     break;
                 }
-                const text = (from: number, to: number) => new TextDecoder('windows-1252').decode(data.subarray(from, to));
-                picture.hotspots.push({
-                    kind: HOTSPOTS[data[h]] ?? `kind 0x${data[h].toString(16)}`,
-                    code: data[h],
-                    hash: b.u32(h + 11),
-                    x: b.u16(h + 3),
-                    y: b.u16(h + 5),
-                    width: b.u16(h + 7),
-                    height: b.u16(h + 9),
-                    name: text(s, nameEnd),
-                    target: text(nameEnd + 1, targetEnd),
-                });
+                const spot: Hotspot = {
+                    kind: HOTSPOTS[data[o]] ?? `kind 0x${data[o].toString(16)}`,
+                    code: data[o],
+                    hash: b.u32(o + 11),
+                    x: b.u16(o + 3),
+                    y: b.u16(o + 5),
+                    width: b.u16(o + 7),
+                    height: b.u16(o + 9),
+                    name: textOf(data.subarray(s, nameEnd)),
+                    target: textOf(data.subarray(nameEnd + 1, targetEnd)),
+                };
+                picture.hotspots.push(spot);
+                if (budget.open && list.at === o) {
+                    list.group(`Hotspot ${k + 1}`, `Hotspot[${k}]`, () => {
+                        list.u8('Kind', 'id0', { hex: true, show: undefined, note: 'What a click on it does.' });
+                        const kind = list.fields.at(-1)!;
+                        kind.value = `${kind.raw}: ${spot.kind}`;
+                        list.u8('Drawn', 'id1', {
+                            show: (v) => (v === 4 ? '4: not drawn' : v === 0 ? '0: with a line around it' : v),
+                            note: '4 for one that can’t be seen until the pointer is over it.',
+                        });
+                        list.u8('Zero', 'id2');
+                        const px = { show: (v: number) => plural(v, 'pixel') };
+                        list.u16('Left', 'x', px);
+                        list.u16('Top', 'y', px);
+                        list.u16('Width', 'w', px);
+                        list.u16('Height', 'h', px);
+                        list.u32(spot.code >= 0xe2 && spot.code <= 0xe7 ? 'Leads to' : 'Number', 'hash_or_macrodataindex', {
+                            hex: true,
+                            note: 'For a jump or a popup, the topic’s context name, as a hash. Otherwise 1, or where its data is.',
+                        });
+                        if (spot.code >= 0xe2 && spot.code <= 0xe7) refs.add(list.fields.at(-1)!, 'hash', spot.hash);
+                        return `${spot.kind}: ${spot.target}`;
+                    });
+                    const t = new HelpReader(data, s);
+                    t.string(`Hotspot ${k + 1}’s name`, `StringData[${k}].HotspotName`, targetEnd + 1, 'What the Hotspot Editor calls it.');
+                    t.string(
+                        `Hotspot ${k + 1}’s target`,
+                        `StringData[${k}].ContextNameOrMacro`,
+                        targetEnd + 1,
+                        spot.code === 0xc8 || spot.code === 0xcc ? 'The macro it runs.' : 'The context name of the topic it leads to, then > and a window, and @ and a file, when it’s elsewhere.'
+                    );
+                    strings.push(...t.fields);
+                }
                 s = targetEnd + 1;
             }
-            after.push(field(`Picture ${i + 1}’s hotspots`, hotspotAt, Math.min(hotspotSize, end - hotspotAt), `${picture.hotspots.length}`, 'Each a kind, a rectangle, a name and a target.'));
+            const inside = [...list.fields];
+            const stringsAt = hotspotAt + 7 + count * 15 + macros;
+            if (macros && list.at === hotspotAt + 7 + count * 15 && stringsAt <= stop)
+                inside.push(field('Macros’ data', list.at, macros, bytesLabel(macros), 'Each macro again, for the hotspots that run one.', 'MacroData'));
+            inside.push(...strings);
+            // What isn't listed one by one, or isn't pointed to.
+            const last = inside.at(-1)!;
+            const done = last.offset + last.length;
+            if (done < stop)
+                inside.push(
+                    picture.hotspots.length < count || strings.length < picture.hotspots.length * 2
+                        ? notBrokenDown(done, stop - done, bytesLabel(stop - done))
+                        : field('Unused', done, stop - done, bytesLabel(stop - done))
+                );
+            after.push({
+                ...field(
+                    `Picture ${i + 1}’s hotspots`,
+                    hotspotAt,
+                    stop - hotspotAt,
+                    n(picture.hotspots.length),
+                    'The places on it that lead somewhere: each one’s kind and place, then each one’s name and target.'
+                ),
+                children: inside,
+            });
         }
         pictures.push(picture);
         fields.push(own, ...after);

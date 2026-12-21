@@ -5,23 +5,30 @@
  * (Manfred Winterhoff, 1997: https://github.com/joncampbell123/helpdeco/blob/master/helpfile.txt).
  */
 
+import { finishOrigins, type Origins } from './values';
+
 export interface Unpacked {
     data: Uint8Array;
     /** How many bytes of the input it took. */
     used: number;
     /** A copy reached back before the start: what it would copy isn't there (it's 0 here). */
     beforeStart: boolean;
+    /** Where each byte came from, when asked for: a flag byte goes with the first code it's for. */
+    origins?: Origins;
 }
 
 /** Unpacks `input`, to at most `limit` bytes: what's past that is left (a topic block holds 16 KB, no more). */
-export function unpackHelp(input: Uint8Array, limit: number): Unpacked {
+export function unpackHelp(input: Uint8Array, limit: number, trace = false): Unpacked {
     const out = new Uint8Array(Math.min(limit, input.length * 18 + 18));
+    const origins = trace ? new Int32Array(out.length + 1).fill(-1) : null;
     let size = 0;
     let p = 0;
     let beforeStart = false;
     while (p < input.length && size < out.length) {
+        let code = p;
         const flags = input[p++];
-        for (let bit = 0; bit < 8 && p < input.length && size < out.length; bit++) {
+        for (let bit = 0; bit < 8 && p < input.length && size < out.length; bit++, code = p) {
+            if (origins) origins[size] = code;
             if (!(flags & (1 << bit))) {
                 out[size++] = input[p++];
                 continue;
@@ -39,7 +46,7 @@ export function unpackHelp(input: Uint8Array, limit: number): Unpacked {
             }
         }
     }
-    return { data: out.subarray(0, size), used: p, beforeStart };
+    return { data: out.subarray(0, size), used: p, beforeStart, ...(origins && { origins: finishOrigins(origins, size, p) }) };
 }
 
 /** The run-length packing of SHG and MRB pictures: a byte n, then n & 0x7F bytes as they are if its top bit is set, else the next byte n times. */

@@ -2583,7 +2583,7 @@ function helpLz77(data: number[]): number[] {
 }
 
 /** A Windows Help B+ tree of one leaf page: its header, then the page, its entries, the rest unused. */
-function helpBtree(structure: string, entries: number[][], directory = false): number[] {
+export function helpBtree(structure: string, entries: number[][], directory = false): number[] {
     const PAGE = 1024;
     const used = entries.reduce((n, e) => n + e.length, 0);
     const name = [...text(structure), ...new Array(16 - structure.length).fill(0)];
@@ -2598,6 +2598,65 @@ const helpLong = (v: number) => (v < 32768 ? u16(v * 2) : u32(v * 2 + 1));
 /** A signed one, as a record's sizes are: 0x4000 added in the short form (0x40000000 in the long). */
 const helpSignedLong = (v: number) => (v + 0x4000 < 32768 ? u16((v + 0x4000) * 2) : u32((v + 0x40000000) * 2 + 1));
 
+/** Text in Windows' character set, where ’ is 0x92; the same ending in 0; and the same with 0s after it up to `n` bytes. */
+const helpText = (s: string) => [...s].map((c) => (c === '’' ? 0x92 : c.charCodeAt(0)));
+export const helpString = (s: string) => [...helpText(s), 0];
+const helpFixed = (s: string, n: number) => [...helpText(s), ...new Array(n - s.length).fill(0)];
+
+/** |FONT: two faces of 20 bytes, then two fonts: MS Sans Serif, 10 points, in the window's color (1, 1, 0); Arial, 12 points, bold and green. */
+const HELP_FONTS = [
+    ...u16(2),
+    ...u16(2),
+    ...u16(8),
+    ...u16(48),
+    ...helpFixed('MS Sans Serif', 20),
+    ...helpFixed('Arial', 20),
+    ...[0, 20, 3, ...u16(0), 1, 1, 0, 1, 1, 0],
+    ...[1, 24, 3, ...u16(1), 0, 0x80, 0, 1, 1, 0],
+];
+
+/** A picture of a help file: 1-bit, 8 × 2, its rows packed in runs, with these hotspots. */
+function helpPicture(signature: number, hotspots: number[]): number[] {
+    // Rows of 4 bytes (8 pixels, padded), the bottom one first: F0 00 00 00 and 0F 00 00 00, each a byte as it is, then 3 zeros.
+    const pixels = [0x81, 0xf0, 0x03, 0x00, 0x81, 0x0f, 0x03, 0x00];
+    const head = [
+        6,
+        1,
+        ...helpLong(96),
+        ...helpLong(96),
+        ...helpWord(1),
+        ...helpWord(1),
+        ...helpLong(8),
+        ...helpLong(2),
+        ...helpLong(2),
+        ...helpLong(0),
+        ...helpLong(pixels.length),
+        ...helpLong(hotspots.length),
+    ];
+    const pictureAt = 8;
+    const dataAt = head.length + 8 + 8;
+    return [...u16(signature), ...u16(1), ...u32(pictureAt), ...head, ...u32(dataAt), ...u32(hotspots.length ? dataAt + pixels.length : 0), ...[0, 0, 0, 0, 255, 255, 255, 0], ...pixels, ...hotspots];
+}
+
+/** A help file of these internal files. */
+export function helpFile(files: [string, number[]][]): Uint8Array {
+    // Laid out from byte 16: each file's 9-byte header and its bytes, then the directory.
+    const out: number[] = [];
+    const where: [string, number][] = [];
+    for (const [name, bytes] of files) {
+        where.push([name, 16 + out.length]);
+        out.push(...u32(9 + bytes.length), ...u32(bytes.length), 4, ...bytes);
+    }
+    const directoryAt = 16 + out.length;
+    const directory = helpBtree(
+        'z4',
+        where.sort(([x], [y]) => (x < y ? -1 : 1)).map(([name, at]) => [...helpString(name), ...u32(at)]),
+        true
+    );
+    out.push(...u32(9 + directory.length), ...u32(directory.length), 4, ...directory);
+    return bytes([...u32(0x00035f3f), ...u32(directoryAt), ...u32(0xffffffff), ...u32(16 + out.length)], out);
+}
+
 /**
  * A Windows Help file, made small: two topics, the first with a font change (to bold green Arial, from |FONT), a tab, a
  * line break, a jump (to the second) and a picture, the second with a table of two cells, all of it non-scrolling. Its phrase table shortens the text, as Windows 3.1's
@@ -2607,9 +2666,7 @@ const helpSignedLong = (v: number) => (v + 0x4000 < 32768 ? u16((v + 0x4000) * 2
  * The topics are LZ77-packed (every byte as it is), in one 4 KB block. Made by hand after helpdeco's helpfile.txt.
  */
 export function winHelp({ hall = false }: { hall?: boolean } = {}): Uint8Array {
-    // Windows' character set: ’ is 0x92.
-    const ansi = (s: string) => [...s].map((c) => (c === '’' ? 0x92 : c.charCodeAt(0)));
-    const zstr = (s: string) => [...ansi(s), 0];
+    const [ansi, zstr] = [helpText, helpString];
     const phrases = ['Chimera', 'sample', 'the '];
 
     // A topic record (TOPICLINK): its size, its text's size unpacked, the records before and after, its first part's size, its kind.
@@ -2736,12 +2793,11 @@ export function winHelp({ hall = false }: { hall?: boolean } = {}): Uint8Array {
 
     // |SYSTEM: its header (1997-01-01), then its records.
     const record = (type: number, data: number[]) => [...u16(type), ...u16(data.length), ...data];
-    const fixed = (s: string, n: number) => [...ansi(s), ...new Array(n - s.length).fill(0)];
     const window = [
         ...u16(0x7f),
-        ...fixed('main', 10),
-        ...fixed('main', 9),
-        ...fixed('Chimera Help', 51),
+        ...helpFixed('main', 10),
+        ...helpFixed('main', 9),
+        ...helpFixed('Chimera Help', 51),
         ...u16(100),
         ...u16(100),
         ...u16(600),
@@ -2762,27 +2818,8 @@ export function winHelp({ hall = false }: { hall?: boolean } = {}): Uint8Array {
         ...record(4, zstr('BrowseButtons()')),
         ...record(6, window),
     ];
-    // |bm0: a 1-bit 8 × 2 picture, its rows packed in runs, and a hotspot (a jump to "second") over all of it.
-    // Rows of 4 bytes (8 pixels, padded), the bottom one first: F0 00 00 00 and 0F 00 00 00, each a byte as it is, then 3 zeros.
-    const pixels = [0x81, 0xf0, 0x03, 0x00, 0x81, 0x0f, 0x03, 0x00];
-    const hotspots = [1, ...u16(1), ...u32(0), 0xe3, 0, 0, ...u16(0), ...u16(0), ...u16(8), ...u16(2), ...u32(SECOND), ...zstr('arrow'), ...zstr('second')];
-    const head = [
-        6,
-        1,
-        ...helpLong(96),
-        ...helpLong(96),
-        ...helpWord(1),
-        ...helpWord(1),
-        ...helpLong(8),
-        ...helpLong(2),
-        ...helpLong(2),
-        ...helpLong(0),
-        ...helpLong(pixels.length),
-        ...helpLong(hotspots.length),
-    ];
-    const pictureAt = 8;
-    const dataAt = head.length + 8 + 8;
-    const bm0 = [...u16(0x506c), ...u16(1), ...u32(pictureAt), ...head, ...u32(dataAt), ...u32(dataAt + pixels.length), ...[0, 0, 0, 0, 255, 255, 255, 0], ...pixels, ...hotspots];
+    // |bm0, with a hotspot (a jump to "second") over all of it.
+    const bm0 = helpPicture(0x506c, [1, ...u16(1), ...u32(0), 0xe3, 0, 0, ...u16(0), ...u16(0), ...u16(8), ...u16(2), ...u32(SECOND), ...zstr('arrow'), ...zstr('second')]);
     const files: [string, number[]][] = [
         ['|SYSTEM', system],
         ...phraseFiles,
@@ -2812,37 +2849,84 @@ export function winHelp({ hall = false }: { hall?: boolean } = {}): Uint8Array {
         ['|KWDATA', [...u32(0), ...u32(topicOffsets[1]), ...u32(topicOffsets[1])]],
         ['|CTXOMAP', [...u16(1), ...u32(100), ...u32(0)]],
         ['|bm0', bm0],
-        // Two faces of 20 bytes, then two fonts: MS Sans Serif, 10 points, in the window's color (1, 1, 0); Arial, 12
-        // points, bold and green.
-        [
-            '|FONT',
-            [
-                ...u16(2),
-                ...u16(2),
-                ...u16(8),
-                ...u16(48),
-                ...fixed('MS Sans Serif', 20),
-                ...fixed('Arial', 20),
-                ...[0, 20, 3, ...u16(0), 1, 1, 0, 1, 1, 0],
-                ...[1, 24, 3, ...u16(1), 0, 0x80, 0, 1, 1, 0],
-            ],
-        ],
+        ['|FONT', HELP_FONTS],
     ];
-    // Laid out from byte 16: each file's 9-byte header and its bytes, then the directory.
-    const out: number[] = [];
-    const where: [string, number][] = [];
-    for (const [name, bytes] of files) {
-        where.push([name, 16 + out.length]);
-        out.push(...u32(9 + bytes.length), ...u32(bytes.length), 4, ...bytes);
+    return helpFile(files);
+}
+
+/**
+ * A Windows 3.0 Help file, made small: two topics, the first with a font change, a popup and a jump to the second, by its
+ * number, and a picture. Nothing's packed, but one phrase is taken out of the text. Its topics are in blocks of 2 KB,
+ * each record saying how far it is to the next; |TOMAP says where each topic is, and the indexes lead to those places.
+ * Laid out by hand as helpdeco's helpfile.txt and the real files it was checked against have it.
+ */
+export function winHelp30(): Uint8Array {
+    const [ansi, zstr] = [helpText, helpString];
+    const phrase = 'Chimera';
+    // Phrase 0 as its two-byte code, 1 and 0; 1 and 1 when there's a space after it.
+    const shorten = (s: string) => {
+        const at = s.indexOf(phrase);
+        if (at < 0) return ansi(s);
+        const space = s[at + phrase.length] === ' ';
+        return [...ansi(s.slice(0, at)), 1, space ? 1 : 0, ...ansi(s.slice(at + phrase.length + (space ? 1 : 0)))];
+    };
+    const paragraph = [0, 0x80, ...u16(0), ...u16(0x0002), ...helpWord(0x40 + 5)];
+    /** A paragraph's record: its layout, a code after each string. */
+    const words = (strings: string[], codes: number[]) => ({
+        type: 1,
+        first: [...helpSignedLong(paragraph.length + codes.length), ...paragraph, ...codes],
+        raw: strings.flatMap(zstr),
+        packed: strings.flatMap((s) => [...shorten(s), 0]),
+    });
+    /** A topic's header: its size (nothing reads it), and the topics before and after it in the browse sequence. */
+    const topic = (title: string, before: number, after: number) => ({
+        type: 2,
+        first: [...u32(0), ...u32(before), ...u32(after)],
+        raw: zstr(title),
+        packed: zstr(title),
+    });
+    const popup = [0xe0, ...u32(17)];
+    const jump = [0xe1, ...u32(17)];
+    const picture = [0x86, 3, ...helpSignedLong(4), ...u16(0), ...u16(0)];
+    const records = [
+        topic('Welcome', 0xffff, 17),
+        words(['Chimera sample help, ', 'in bold.', 'See ', 'this', ' or ', 'the second topic', '.', '', ''], [0x80, ...u16(1), 0x82, ...popup, 0x89, ...jump, 0x89, 0x82, ...picture, 0xff]),
+        topic('Second topic', 16, 0xffff),
+        words(['The second.'], [0xff]),
+        { type: 2, first: [...u32(0), ...u32(0xffff), ...u32(0xffff)], raw: [], packed: [] },
+    ];
+    // Block 1's header, then the records, each with its size, how far back the one before is, and how far on the next.
+    const block = [...u32(0xffffffff), ...u32(12), ...u32(12)];
+    const positions: number[] = [];
+    let before = 0;
+    for (const { type, first, raw, packed } of records) {
+        const size = 21 + first.length + packed.length;
+        positions.push(block.length);
+        block.push(...u32(size), ...u32(raw.length), ...u32(before), ...u32(size), ...u32(21 + first.length), type, ...first, ...packed);
+        before = size;
     }
-    const directoryAt = 16 + out.length;
-    const directory = helpBtree(
-        'z4',
-        where.sort(([x], [y]) => (x < y ? -1 : 1)).map(([name, at]) => [...zstr(name), ...u32(at)]),
-        true
-    );
-    out.push(...u32(9 + directory.length), ...u32(directory.length), 4, ...directory);
-    return bytes([...u32(0x00035f3f), ...u32(directoryAt), ...u32(0xffffffff), ...u32(16 + out.length)], out);
+    const [welcome, , second] = positions;
+    // Its version, 15, and when it was made (1992-01-01), then the title.
+    const system = [...u16(0x036c), ...u16(15), ...u16(1), ...u32(694224000), ...u16(0), ...zstr('Chimera 3.0 Help')];
+    return helpFile([
+        ['|SYSTEM', system],
+        ['|Phrases', [...u16(1), ...u16(0x0100), ...u16(4), ...u16(4 + phrase.length), ...ansi(phrase)]],
+        ['|TOPIC', block],
+        ['|TOMAP', [...u32(welcome), ...new Array(15 * 4).fill(0), ...u32(welcome), ...u32(second)]],
+        [
+            '|TTLBTREE',
+            helpBtree('Lz', [
+                [...u32(welcome), ...zstr('Welcome')],
+                [...u32(second), ...zstr('Second topic')],
+            ]),
+        ],
+        ['|KWBTREE', helpBtree('F24', [[...zstr('chimera'), ...u16(2), ...u32(0)]])],
+        ['|KWDATA', [...u32(welcome), ...u32(second)]],
+        ['|KWMAP', [...u16(1), ...u32(0), ...u16(0)]],
+        ['|CTXOMAP', [...u16(1), ...u32(100), ...u32(second)]],
+        ['bm0', helpPicture(0x706c, [])],
+        ['|FONT', HELP_FONTS],
+    ]);
 }
 
 /** RTPatch's checksum: each byte XORed in, then the whole rotated left by 8, within `bits` bits. As rtptool's SPEC.md has it. */
@@ -5415,6 +5499,12 @@ export function samples(): Sample[] {
             format: 'rtpatch',
             about: 'RTPatch patch, laid out as Counterstrike’s: a file added, one deleted, and one changed by a program using every operation',
             data: rtPatch(),
+        },
+        {
+            name: 'help-30.hlp',
+            format: 'winhelp',
+            about: 'Windows Help file (Windows 3.0): two topics, a popup and a jump by a topic’s number, a phrase table, a picture, nothing packed',
+            data: winHelp30(),
         },
         { name: 'help-hall.hlp', format: 'winhelp', about: 'Windows Help file (Windows 95): the same, its phrases Hall-compressed', data: winHelp({ hall: true }) },
         { name: 'icons.icl', format: 'ne', about: 'Windows 3 icon library: a 16-bit module with no code, holding one 16 × 16 icon', data: iconLibrary() },

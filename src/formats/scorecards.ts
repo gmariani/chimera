@@ -344,9 +344,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     winhelp: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'Windows 3.1 and 95 help: every internal file, the topics laid out, pictures, indexes',
-        missing: 'Windows 3.0’s topics; macros aren’t run',
-        against: 'helpdeco, and 22 real help files',
+        reads: 'Windows 3.0, 3.1 and 95 help: every internal file, each topic record and code, the topics laid out, pictures, indexes',
+        missing: 'macros aren’t run; no real .gid or annotation file to check against',
+        against: 'helpdeco: every topic record of 22 real help files',
     },
     shg: { depth: 'solid', checked: 'reference', reads: 'bitmaps and DIBs in every packing, hotspots', missing: 'metafiles aren’t drawn', against: 'helpdeco' },
     zip: {

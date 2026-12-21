@@ -1,7 +1,7 @@
 import type { DocumentBlock, DocumentLink, DocumentPage, DocumentParagraph, DocumentPicture, DocumentPreview, DocumentRun, DocumentStyle } from '../../core/types';
-import { readPictures, type HelpPicture } from './pictures';
+import type { HelpPicture } from './pictures';
 import type { HelpWindow } from './system';
-import type { HelpBlock, HelpParagraph, HelpTarget, Topic } from './topics';
+import type { HeldPicture, HelpBlock, HelpParagraph, HelpTarget, Topic } from './topics';
 
 /**
  * A help file's topics as WinHelp drew them: each topic a page, its non-scrolling band above the rest, in the fonts
@@ -23,7 +23,9 @@ export interface DocumentSource {
     pictures: { name: string; picture: HelpPicture }[];
     /** The numbers of the |bm files it has, read or not. */
     bmFiles: Set<number>;
-    embedded: { topic: string; data: Uint8Array }[];
+    embedded: HeldPicture[];
+    /** Windows 3.0's |TOMAP: where each topic is, by its number. */
+    numbers: number[];
     window?: HelpWindow;
 }
 
@@ -58,7 +60,7 @@ export function buildDocument(src: DocumentSource): { preview: DocumentPreview; 
         if (t.macro !== undefined) link = { about: `Runs the macro ${t.macro}` };
         else if (t.file) link = { popup: t.popup, about: `${verb} a topic of ${t.file}${t.window ? `, in its window “${t.window}”` : ''}: not followed here` };
         else {
-            const offset = t.offset ?? (t.hash !== undefined ? byHash.get(t.hash) : undefined);
+            const offset = t.offset ?? (t.number !== undefined ? src.numbers[t.number] || undefined : t.hash !== undefined ? byHash.get(t.hash) : undefined);
             const topic = offset !== undefined ? src.topicAt(offset) : null;
             if (!topic) broken++;
             link = topic
@@ -86,11 +88,7 @@ export function buildDocument(src: DocumentSource): { preview: DocumentPreview; 
         const n = Number(name.replace(/^\D+/, ''));
         if (!bm.has(n)) bm.set(n, addPicture(picture));
     }
-    const held = src.embedded.map((e, i) => {
-        const r = readPictures(e.data, 0, e.data.length, `Picture ${i + 1} held in the topic “${e.topic}”`);
-        problems.push(...r.problems);
-        return r.pictures[0] ? addPicture(r.pictures[0]) : -1;
-    });
+    const held = src.embedded.map((e) => (e.read.pictures[0] ? addPicture(e.read.pictures[0]) : -1));
 
     let missing = 0;
     const runOf = (r: HelpParagraph['runs'][number]): DocumentRun => {

@@ -3,6 +3,7 @@ import { maxOf } from '../../core/math';
 import type { Entry, FormatParser, Preview } from '../../core/types';
 import { readPictures } from './pictures';
 import { sniffShg } from './sniff';
+import { Budget, References } from './values';
 
 /**
  * Windows Help's pictures on their own: SHG files (made by the Hotspot Editor, SHED: a picture with hotspots) and MRB
@@ -11,7 +12,7 @@ import { sniffShg } from './sniff';
 const parser: FormatParser = {
     parse(data, context) {
         if (!sniffShg(data)) throw new Error('This isn’t a Windows Help picture: it doesn’t start with "lP" or "lp" and a picture that fits.');
-        const r = readPictures(data, 0, data.length, 'The picture');
+        const r = readPictures(data, 0, data.length, 'The picture', new Budget(), new References());
         if (!r.pictures.length) throw new Error(`This isn’t a Windows Help picture: ${r.problems[0] ?? 'it holds none'}`);
         const stem = (context.name ?? context.label ?? 'picture').replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
         const several = r.pictures.length > 1;

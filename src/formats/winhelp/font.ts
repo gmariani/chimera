@@ -1,5 +1,7 @@
-import { Bytes, field } from '../../core/bytes';
+import { Bytes, bytesLabel, field } from '../../core/bytes';
 import type { DocumentStyle, Field } from '../../core/types';
+import { flagsField, type Flag } from '../pe-fields';
+import { type Budget, h, HelpReader, n, notBrokenDown, plural, textOf } from './values';
 
 /**
  * Windows Help's |FONT file: how many face names and font descriptors, where each list is, then the face names, each
@@ -33,7 +35,20 @@ const hex = (r: number, g: number, b: number) => `#${[r, g, b].map((v) => v.toSt
 /** A color, or undefined for 1, 1, 0: the window's own. */
 const colorAt = (data: Uint8Array, p: number) => (data[p] === 1 && data[p + 1] === 1 && data[p + 2] === 0 ? undefined : hex(data[p], data[p + 1], data[p + 2]));
 
-export function readFonts(data: Uint8Array, at: number, end: number): HelpFonts {
+/** An old descriptor's attributes. */
+const ATTRIBUTES: Flag[] = [
+    [0x01, 'Bold', 'Bold', 'Heavier letters.'],
+    [0x02, 'Italic', 'Italic', 'Slanted letters.'],
+    [0x04, 'Underlined', 'Underline', 'A line under the text.'],
+    [0x08, 'Struck out', 'StrikeOut', 'A line through the text.'],
+    [0x10, 'Double underlined', 'DoubleUnderline', 'Two lines under the text.'],
+    [0x20, 'Small capitals', 'SmallCaps', 'Small letters drawn as smaller capitals.'],
+];
+const LOGFONT_NAMES = ['any', 'roman (serif)', 'swiss (sans serif)', 'modern (fixed pitch)', 'script', 'decorative'];
+const PITCHES = ['any pitch', 'fixed pitch', 'variable pitch'];
+const OWN = 'Red, green and blue. 1, 1, 0 says none: the text is in the window’s own color.';
+
+export function readFonts(data: Uint8Array, at: number, end: number, budget: Budget): HelpFonts {
     const b = new Bytes(data);
     const problems: string[] = [];
     const styles: DocumentStyle[] = [];
@@ -45,44 +60,63 @@ export function readFonts(data: Uint8Array, at: number, end: number): HelpFonts 
     const kind = facesAt >= 16 ? 'mvb' : facesAt >= 12 ? 'new' : 'old';
     const size = kind === 'old' ? 11 : 42;
     const unit = kind === 'old' ? 0.5 : 0.05;
-    const fields: Field[] = [
-        {
-            name: 'Header',
-            offset: at,
-            length: Math.min(end - at, kind === 'mvb' ? 16 : kind === 'new' ? 12 : 8),
-            children: [
-                field('Face names', at, 2, faceCount),
-                field('Fonts', at + 2, 2, count),
-                field('Face names at', at + 4, 2, facesAt, 'From the start of the file. 12 or more: MediaView’s longer descriptors.'),
-                field('Fonts at', at + 6, 2, descriptorsAt),
-                ...(facesAt >= 12 && at + 12 <= end ? [field('Styles', at + 8, 2, b.u16(at + 8)), field('Styles at', at + 10, 2, b.u16(at + 10))] : []),
-                ...(facesAt >= 16 && at + 16 <= end ? [field('Character maps', at + 12, 2, b.u16(at + 12)), field('Character maps at', at + 14, 2, b.u16(at + 14))] : []),
-            ],
+    const r = new HelpReader(data, at);
+    const from = 'Counted from the start of this file.';
+    r.group(
+        'Header',
+        'FONTHEADER',
+        () => {
+            r.u16('Face names', 'NumFacenames', { note: 'How many typefaces are named.' });
+            r.u16('Fonts', 'NumDescriptors', { note: 'How many fonts there are: a typeface at a size, in a style and a color.' });
+            r.u16('Face names at', 'FacenamesOffset', { note: `${from} It also says which layout the fonts have: 12 or more is MediaView’s, longer, and measured in twips rather than half points.` });
+            r.u16('Fonts at', 'DescriptorsOffset', { note: from });
+            if (facesAt >= 12 && at + 12 <= end) {
+                r.u16('Styles', 'NumStyles', { note: 'How many named character styles there are.' });
+                r.u16('Styles at', 'StyleOffset', { note: from });
+            }
+            if (facesAt >= 16 && at + 16 <= end) {
+                r.u16('Character maps', 'NumCharMapTables', { note: 'How many tables there are that turn the text’s characters into a font’s.' });
+                r.u16('Character maps at', 'CharMapTableOffset', { note: from });
+            }
         },
-    ];
+        undefined
+    );
+    const fields = r.fields;
 
     // The face names: as many as it says, sharing the space before the descriptors evenly.
     const faces: string[] = [];
     const nameSize = faceCount ? Math.floor((descriptorsAt - facesAt) / faceCount) : 0;
     if (faceCount && (nameSize < 1 || at + facesAt + faceCount * nameSize > end)) problems.push(`Its |FONT file’s ${faceCount} face names don’t fit where it says they are.`);
     else if (faceCount) {
-        const children: Field[] = [];
+        const f = new HelpReader(data, at + facesAt);
         for (let i = 0; i < faceCount; i++) {
-            const p = at + facesAt + i * nameSize;
-            const name = new TextDecoder('windows-1252').decode(data.subarray(p, p + nameSize)).replace(/\0.*$/s, '');
+            const name = textOf(data.subarray(f.at, f.at + nameSize)).replace(/\0.*$/s, '');
             // A multimedia file's face name has its character map's number after a comma.
             faces.push(name.replace(/,.*$/, ''));
-            children.push(field(`Face ${i}`, p, nameSize, JSON.stringify(name)));
+            f.fixed(`Face ${i}`, `FaceName[${i}]`, nameSize);
         }
-        fields.push({ name: 'Face names', offset: at + facesAt, length: faceCount * nameSize, value: faces.join(', '), children });
+        fields.push({
+            ...field(
+                'Face names',
+                at + facesAt,
+                faceCount * nameSize,
+                faces.join(', '),
+                `The typefaces the fonts are in, by Windows’ names for them, ${bytesLabel(nameSize)} to each. A name that fills its bytes has no 0 after it.`,
+                'FaceName[]'
+            ),
+            children: f.fields,
+        });
     }
 
     // The fonts the topics pick by number.
     const descriptorsEnd = at + descriptorsAt + count * size;
     if (descriptorsEnd > end) problems.push(`Its |FONT file says it has ${count} fonts, more than fit in it: those past its end aren’t read.`);
     const children: Field[] = [];
-    for (let i = 0; i < count && at + descriptorsAt + (i + 1) * size <= end; i++) {
+    let i = 0;
+    const faceShown = (v: number) => faces[v] ?? `${v}, which it doesn’t have`;
+    for (; i < count && at + descriptorsAt + (i + 1) * size <= end; i++) {
         const p = at + descriptorsAt + i * size;
+        const d = new HelpReader(data, p, 0, !budget.open);
         let s: DocumentStyle;
         let face: number;
         if (kind === 'old') {
@@ -98,21 +132,13 @@ export function readFonts(data: Uint8Array, at: number, end: number): HelpFonts 
                 strike: !!(a & 8),
                 color: colorAt(data, p + 5),
             };
-            const attributes = ['bold', 'italic', 'underlined', 'struck out', 'double underlined', 'small capitals'].filter((_, k) => a & (1 << k));
-            children.push({
-                name: `Font ${i}`,
-                offset: p,
-                length: size,
-                value: describe(s),
-                children: [
-                    field('Attributes', p, 1, attributes.join(', ') || 'none'),
-                    field('Size', p + 1, 1, `${data[p + 1] / 2} points`, 'In half points.'),
-                    field('Family', p + 2, 1, FAMILY_NAMES[data[p + 2]] ?? data[p + 2]),
-                    field('Face', p + 3, 2, faces[face] ?? `${face}, which it doesn’t have`),
-                    field('Color', p + 5, 3, s.color ?? 'the window’s own'),
-                    field('Background', p + 8, 3, colorAt(data, p + 8) ?? 'the window’s own', 'Not used.'),
-                ],
-            });
+            d.push(flagsField('Attributes', p, 1, a, ATTRIBUTES, 'How the letters are drawn.', 'Attributes'));
+            d.at++;
+            d.u8('Size', 'HalfPoints', { show: (v) => `${v / 2} points`, note: 'In half points.' });
+            d.u8('Family', 'FontFamily', { show: (v) => FAMILY_NAMES[v] ?? v, note: 'What kind of typeface it is, to pick one like it where it isn’t installed.' });
+            d.u16('Face', 'FacenameIndex', { show: faceShown, note: 'Its typeface’s place in the face names, counting from 0.' });
+            ownColor(d, 'Color', 'FGRGB', OWN);
+            ownColor(d, 'Background', 'BGRGB', 'Not used.');
         } else {
             // MediaView's two kinds hold the same things in different places; its height is in points, negative.
             const o = MEDIAVIEW[kind];
@@ -128,13 +154,100 @@ export function readFonts(data: Uint8Array, at: number, end: number): HelpFonts 
                 strike: !!data[p + o.italic + 2],
                 color: colorAt(data, p + o.color),
             };
-            children.push(field(`Font ${i}`, p, size, describe(s)));
+            mediaViewFont(d, kind, faceShown);
+        }
+        if (!d.quiet) {
+            const f: Field = { ...field(`Font ${n(i)}`, p, size, describe(s), `Topics call it font ${n(i)}: its place in this list, counting from 0.`, `FontDescriptor[${i}]`), children: d.fields };
+            children.push(f);
+            budget.take(f);
         }
         if (s.face === undefined && faceCount) problems.push(`Font ${i} of its |FONT file names face ${face}, which it doesn’t have.`);
         styles.push(s);
     }
-    if (children.length) fields.push({ name: 'Fonts', offset: at + descriptorsAt, length: children.length * size, value: `${children.length}`, children });
+    if (i) {
+        if (children.length < i) children.push(notBrokenDown(at + descriptorsAt + children.length * size, (i - children.length) * size, plural(i - children.length, 'more font')));
+        fields.push({ ...field('Fonts', at + descriptorsAt, i * size, n(i), 'Each font the topics’ text is in.', 'FontDescriptor[]'), children });
+    }
+
+    // MediaView's named styles, each a font and 100 bytes more, and the names of its character maps.
+    if (kind !== 'old') {
+        const STYLE = 4 + 42 + 35 + 65;
+        const [styleCount, stylesAt] = [b.u16(at + 8), b.u16(at + 10)];
+        for (let k = 0; k < styleCount && stylesAt >= 12 && at + stylesAt + (k + 1) * STYLE <= end && budget.open; k++) {
+            const d = new HelpReader(data, at + stylesAt + k * STYLE);
+            const g = d.group(`Style ${n(k)}`, `Style[${k}]`, () => {
+                d.u16('Number', 'StyleNum', { note: 'What fonts call it: a font’s style number less 1 is its place in this list.' });
+                d.u16('Based on', 'BasedOnStyleNum', { show: (v) => v || 'none', note: 'The style this one starts from.' });
+                d.group('Font', 'Font', () => mediaViewFont(d, kind, faceShown));
+                d.bytes('Not known', 'unknown', 35);
+                return d.fixed('Name', 'StyleName', 65);
+            });
+            fields.push(g!);
+            budget.take(g!);
+        }
+        const [mapCount, mapsAt] = [b.u16(at + 12), b.u16(at + 14)];
+        for (let k = 0; kind === 'mvb' && k < mapCount && mapsAt >= 16 && at + mapsAt + (k + 1) * 32 <= end && budget.open; k++) {
+            const d = new HelpReader(data, at + mapsAt + k * 32);
+            d.fixed(`Character map ${n(k)}`, `CharMapTableName[${k}]`, 32, 'The internal file with the table, and after a comma its number, which face names use.');
+            fields.push(...d.fields);
+            budget.take(...d.fields);
+        }
+    }
     return { styles, unit, fields, problems };
+}
+
+/** A color, or for 1, 1, 0 the window's own. */
+function ownColor(d: HelpReader, name: string, term: string, note?: string): void {
+    const own = colorAt(d.data, d.at) === undefined;
+    d.color(name, term, note, 3);
+    if (own && !d.quiet) d.fields.at(-1)!.value = 'the window’s own';
+}
+
+/** One of MediaView's 42-byte font descriptors, its two kinds as helpfile.txt has them (newfont, mvbfont). */
+function mediaViewFont(d: HelpReader, kind: 'new' | 'mvb', face: (v: number) => string): void {
+    const mvb = kind === 'mvb';
+    const yes = { show: (v: number) => (v ? 'Yes' : 'No') };
+    if (!mvb) d.bytes('Not known', 'unknown1', 1);
+    d.u16('Face', 'FacenameIndex', { show: face, note: 'Its typeface’s place in the face names, counting from 0.' });
+    if (mvb) {
+        // helpfile.txt has the style's number here and 2 unknown bytes; helpdeco's source, later, the spacing and then the style.
+        d.i16('Letter spacing', 'expndtw', {
+            show: (v) => (v ? `${v} twips` : 'as usual'),
+            note: 'Space added between letters, in twips (twentieths of a point). Named as helpdeco’s source names it.',
+        });
+        d.u16('Style', 'style', { show: (v) => v || 'none', note: 'The named style it’s from: its place in the styles, counting from 1.' });
+    }
+    ownColor(d, 'Color', 'FGRGB', OWN);
+    ownColor(d, 'Background', 'BGRGB');
+    if (!mvb) d.bytes('Not known', 'unknown5 to unknown9', 5);
+    d.i32('Height', 'Height', { show: (v) => `${Math.abs(v)} points`, note: 'Negative, as Windows writes the height of letters rather than of lines.' });
+    d.bytes('Mostly zeros', 'mostlyzero', 12);
+    d.i16('Weight', 'Weight', { show: (v) => (v > 500 ? `${v}: bold` : v), note: 'How heavy the letters are: 400 for regular, 700 for bold.' });
+    d.bytes('Not known', 'unknown10, unknown11', 2);
+    d.u8('Italic', 'Italic', yes);
+    d.u8('Underlined', 'Underline', yes);
+    d.u8('Struck out', 'StrikeOut', yes);
+    d.u8('Double underlined', 'DoubleUnderline', yes);
+    d.u8('Small capitals', 'SmallCaps', yes);
+    d.bytes('Not known', 'unknown17, unknown18', 2);
+    d.u8('Pitch and family', 'PitchAndFamily', {
+        show: (v) => `${LOGFONT_NAMES[v >> 4] ?? h(v, 2)}, ${PITCHES[v & 3] ?? 'pitch 3'}`,
+        note: 'As in Windows’ LOGFONT: the family in the high four bits, the pitch in the low two.',
+    });
+    if (mvb) {
+        d.bytes('Not known', 'unknown20', 1);
+        d.push(
+            field(
+                'Raised',
+                d.at,
+                1,
+                d.data[d.at] ? `by ${(d.data[d.at] << 24) >> 24}` : 'No',
+                'How far above the line the text is, or below it when negative: superscript and subscript. Named as helpdeco’s source names it.',
+                'up'
+            )
+        );
+        d.at++;
+    }
 }
 
 /** A style in words: "Arial, 10 points, bold, #008000". */
