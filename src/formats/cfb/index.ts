@@ -1,11 +1,15 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
+import { Budget } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
+import { readWorkbook, type Workbook, workbookEntries, workbookPreviews, workbookSummary } from './excel';
 import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
+import { type Piece, place } from './place';
 import { readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
 import { readVbaProject, type VbaProject } from './vba';
 import { readWordText, type WordText } from './word';
+import { readWordStructure } from './word-layout';
 
 /**
  * Compound files (OLE structured storage, "compound documents"): a file system in a file, of storages (folders) and
@@ -352,6 +356,11 @@ const parser: FormatParser = {
             const properties = e.name === '\x05SummaryInformation' || e.name === '\x05DocumentSummaryInformation';
             list.push({ name: label, label, offset: s.offset, size: s.data.length, data: s.data, ...(properties ? { format: 'ole-properties' } : {}) });
         }
+        /** Where a place in a stream is in the file. */
+        const placeOf = (e: DirEntry, at: number) => {
+            const p = pieces.get(e)?.find((x) => at >= x.streamAt && at < x.streamAt + x.length);
+            return p ? p.fileAt + at - p.streamAt : (streams.get(e)?.offset ?? 0);
+        };
         /** What the streams hold, made readable (macros' source, a message's attachments and body): listed first. */
         const readable: Entry[] = [];
 
@@ -393,6 +402,42 @@ const parser: FormatParser = {
             }
         }
         if (ext === 'wri' && wordStream) summary.push(['Named', '.wri, as Windows Write’s documents are, but it’s a Word document']);
+
+        // Workbooks: the file's own, and any embedded in it. Their fields share one budget.
+        const layouts = new Map<string, StreamLayout>();
+        const budget = new Budget();
+        let workbook: Workbook | null = null;
+        for (const [e, s] of streams) {
+            if (!e.reached || (e.name !== 'Workbook' && e.name !== 'Book')) continue;
+            const w = readWorkbook(s.data, budget);
+            if (!w) continue;
+            layouts.set(e.path, w.layout);
+            const own = e.path === e.name;
+            warnings.push(...w.problems.map((p) => (own ? p : `In “${e.path}”: ${p}`)));
+            readable.push(...workbookEntries(w, (at) => placeOf(e, at), own ? '' : `${e.path}: `));
+            // A file saved for both Excel 95 and 97 has a stream for each: the newer one is shown.
+            if (own && (!workbook || e.name === 'Workbook')) workbook = w;
+        }
+        if (workbook) summary.unshift(...workbookSummary(workbook));
+
+        // Word documents: the file's own, and any embedded in it.
+        const entryOf = new Map([...streams.keys()].map((e) => [e.path, e]));
+        for (const [e, s] of streams) {
+            if (!e.reached || e.name !== 'WordDocument' || s.data.length < 32) continue;
+            const folder = e.path.slice(0, e.path.length - e.name.length);
+            // Which table stream is the document's: the FIB's fWhichTblStm says.
+            const tableName = `${folder}${(s.data[0x0b] & 2) === 2 ? '1Table' : '0Table'}`;
+            const table = byPath.get(tableName);
+            const own = folder === '';
+            const w = readWordStructure(s.data, table ? { name: tableName, data: table } : null, byPath.get(`${folder}Data`) ?? null, budget);
+            if (!w) continue;
+            for (const [name, layout] of w.layouts) layouts.set(name === 'WordDocument' ? e.path : name.startsWith(folder) ? name : `${folder}${name}`, layout);
+            warnings.push(...w.problems.map((p) => (own ? p : `In “${e.path}”: ${p}`)));
+            for (const p of w.pictures) {
+                const from = entryOf.get(p.stream === 'Data' || p.stream === 'WordDocument' ? `${folder}${p.stream}` : p.stream);
+                readable.push({ name: `${own ? '' : folder}${p.name}`, label: `${own ? '' : folder}${p.name}`, offset: from ? placeOf(from, p.at) : 0, size: p.data.length, data: p.data });
+            }
+        }
 
         // VBA projects: a VBA storage with a dir stream in it.
         const projects: VbaProject[] = [];
@@ -443,6 +488,7 @@ const parser: FormatParser = {
         if (byPath.has('__properties_version1.0') && [...byPath.keys()].some((p) => p.startsWith('__substg1.0_'))) {
             msg = readMsg((p) => byPath.get(p) ?? null, [...byPath.keys()]);
             warnings.push(...msg.problems);
+            for (const [path, layout] of msg.layouts) layouts.set(path, layout);
             const m = msg.message;
             summary.push(...messageSummary(m));
             const all = attachmentsIn(m);
@@ -525,7 +571,7 @@ const parser: FormatParser = {
                     const out: Field[] = [];
                     let i = 0;
                     for (; i < 109 && b.u32(76 + i * 4) !== FREE; i++)
-                        out.push(field(`FAT sector ${i + 1}`, 76 + i * 4, 4, sectorName(b.u32(76 + i * 4)), undefined, `DIFAT[${i}]`, b.u32(76 + i * 4)));
+                        out.push(field(`FAT sector ${i + 1}`, 76 + i * 4, 4, sectorName(b.u32(76 + i * 4)), 'Where one of the FAT’s sectors is.', `DIFAT[${i}]`, b.u32(76 + i * 4)));
                     if (i < 109) out.push(field('Unused', 76 + i * 4, (109 - i) * 4, `${109 - i} places`, 'Places for more FAT sectors, holding 0xFFFFFFFF (free).'));
                     return out;
                 })(),
@@ -553,8 +599,10 @@ const parser: FormatParser = {
             },
         ];
         const detailed = entries.length <= MOST_DETAILED;
-        const layouts = msg?.layouts ?? new Map<string, StreamLayout>();
+        const PAST_MINI = 'The rest of the mini stream’s last sector, past the size the root gives it: not in use.';
         const entryByLabel = new Map([...streams.keys()].map((e) => [`“${e.path}”`, e]));
+        const slack = (a: number, z: number) =>
+            field('Slack', a, z - a, bytesLabel(z - a), 'The rest of the stream’s last sector, after its end: not part of anything, and often zeros, though old data can be left here.');
         /** A stream's piece as a field: what the stream is, and the parts of it in this piece. */
         const streamPiece = (e: DirEntry, from: number, to: number, where: string): Field => {
             const layout = layouts.get(e.path);
@@ -565,19 +613,17 @@ const parser: FormatParser = {
             });
             const whole = mine.length === (pieces.get(e)?.length ?? 0) && mine.every((m, i) => m.length === pieces.get(e)![i].length);
             const children = layout ? place(layout.fields, mine) : [];
-            // The rest of the stream's last sector, past its end.
-            const used = mine.reduce((sum, m) => sum + m.length, 0);
-            const tail = mine.length ? mine[mine.length - 1].fileAt + mine[mine.length - 1].length : from;
-            if (layout && used < to - from && tail < to)
-                children.push(
-                    field(
-                        'Slack',
-                        tail,
-                        to - tail,
-                        bytesLabel(to - tail),
-                        'The rest of the stream’s last sector, after its end: not part of anything, and often zeros, though old data can be left here.'
-                    )
-                );
+            // The rest of the stream's last sector, past its end: what of the piece the stream doesn't cover. Its sectors
+            // needn't be in order, so that can be anywhere in the piece.
+            if (layout) {
+                let covered = from;
+                for (const m of [...mine].sort((a, b) => a.fileAt - b.fileAt)) {
+                    if (m.fileAt > covered) children.push(slack(covered, m.fileAt));
+                    covered = Math.max(covered, m.fileAt + m.length);
+                }
+                if (covered < to) children.push(slack(covered, to));
+                children.sort((a, b) => a.offset - b.offset);
+            }
             return {
                 name: `${layout?.name ?? `Stream “${e.path}”`}${whole ? '' : ' (part)'}`,
                 offset: from,
@@ -623,7 +669,11 @@ const parser: FormatParser = {
             if (stream) Object.assign(f, streamPiece(stream, from, to, sectors));
             if (r.label === 'The directory') {
                 f.note = 'The list of every storage and stream, 128 bytes each: its name, type, where its siblings and children are in the list, and where its data starts and how big it is.';
-                if (detailed) f.children = entries.filter((e) => e.at >= from && e.at < to).map((e) => dirField(data, e));
+                if (detailed)
+                    f.children = entries
+                        .filter((e) => e.at >= from && e.at < to)
+                        .sort((a, b) => a.at - b.at)
+                        .map((e) => dirField(data, e));
             }
             if (r.label === 'FAT')
                 f.note =
@@ -643,9 +693,18 @@ const parser: FormatParser = {
                         ? streamPiece(e, a, z, miniWords(m))
                         : field('Free', a, z - a, miniWords(m), 'Mini sectors not in use: the mini FAT marks them free, or nothing in the directory has them.');
                 });
-                const last = f.children.reduce((v, c) => Math.max(v, c.offset + c.length), from);
-                if (inside.length < MOST_FIELDS && last < to)
-                    f.children.push(field('Past the mini stream', last, to - last, bytesLabel(to - last), 'The rest of the mini stream’s last sector, past the size the root gives it: not in use.'));
+                // The mini stream's sectors needn't be in order either: what's past its end can be anywhere in the stretch.
+                f.children.sort((a, b) => a.offset - b.offset);
+                if (inside.length < MOST_FIELDS) {
+                    const past: Field[] = [];
+                    let covered = from;
+                    for (const c of f.children) {
+                        if (c.offset > covered) past.push(field('Past the mini stream', covered, c.offset - covered, bytesLabel(c.offset - covered), PAST_MINI));
+                        covered = Math.max(covered, c.offset + c.length);
+                    }
+                    if (covered < to) past.push(field('Past the mini stream', covered, to - covered, bytesLabel(to - covered), PAST_MINI));
+                    f.children = [...f.children, ...past].sort((a, b) => a.offset - b.offset);
+                }
             }
             fields.push(f);
         }
@@ -681,6 +740,7 @@ const parser: FormatParser = {
         };
         const items: { title: string; preview: Preview }[] = [];
         if (word && word.text !== null) items.push({ title: 'Text', preview: { kind: 'text', text: word.text } });
+        if (workbook) items.push(...workbookPreviews(workbook));
         if (msg) items.push(...messagePreviews(msg.message));
         for (const s of withCode) items.push({ title: `Macros: ${s.module.name}`, preview: { kind: 'text', text: s.text.replace(/\r\n?/g, '\n') } });
         items.push({ title: 'Streams', preview: table });
@@ -693,33 +753,6 @@ function sectorName(s: number): string {
     if (s === END) return 'None (end of chain)';
     if (s === FREE) return 'None';
     return s > LAST_SECTOR ? `0x${hex(s)}` : `Sector ${s.toLocaleString('en-US')}`;
-}
-
-/** Part of a stream: where it is in the stream, and where in the file. */
-interface Piece {
-    streamAt: number;
-    fileAt: number;
-    length: number;
-}
-
-/**
- * Fields at a stream's offsets, placed where those bytes are in the file: a field that's in two of the stream's pieces is
- * split in two, each named "(part)". Only what's in `list` is placed.
- */
-function place(fields: Field[], list: Piece[]): Field[] {
-    const out: Field[] = [];
-    for (const f of fields) {
-        for (const p of list) {
-            const a = Math.max(f.offset, p.streamAt);
-            const z = Math.min(f.offset + f.length, p.streamAt + p.length);
-            if (a >= z) continue;
-            const whole = a === f.offset && z === f.offset + f.length;
-            const fileAt = p.fileAt + a - p.streamAt;
-            const children = f.children ? place(f.children, [{ streamAt: a, fileAt, length: z - a }]) : [];
-            out.push({ ...f, name: whole ? f.name : `${f.name} (part)`, offset: fileAt, length: z - a, children: children.length ? children : undefined });
-        }
-    }
-    return out;
 }
 
 /** A directory entry's parts. */
@@ -736,7 +769,9 @@ function dirField(data: Uint8Array, e: DirEntry): Field {
         offset: o,
         length: 128,
         value: TYPES[e.type] ?? `type ${e.type}`,
-        note: e.type ? undefined : 'An unused entry: the directory’s sectors hold four entries each (32 in version 4), and the spare ones are left empty.',
+        note: e.type
+            ? `One ${e.type === 1 ? 'storage, a folder of streams' : e.type === 5 ? 'root, the storage everything is in' : 'stream'}: its name, its place in the directory’s tree, and ${e.type === 2 ? 'where its data starts and how big it is' : 'its class'}.`
+            : 'An unused entry: the directory’s sectors hold four entries each (32 in version 4), and the spare ones are left empty.',
         term: e.type ? `Directory Entry ${e.index}` : undefined,
         children: e.type
             ? [

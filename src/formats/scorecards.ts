@@ -308,10 +308,11 @@ export const SCORECARDS: Record<string, Scorecard> = {
     cfb: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text; VBA macros’ source; Outlook messages’ properties, attachments and RTF bodies',
-        missing: 'Word’s formatting, Excel’s and PowerPoint’s contents, VBA’s compiled code, and what TS’s and RA2’s saved games hold, are left as streams',
+        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text and every structure of their streams; Excel 5.0 to 2003 workbooks record by record, their sheets and pictures; VBA macros’ source; Outlook messages’ properties, attachments and RTF bodies',
+        missing:
+            'Word’s formatting isn’t shown with its text, Excel’s formulas are kept as their codes, and PowerPoint’s contents, VBA’s compiled code and what TS’s and RA2’s saved games hold are left as streams',
         against:
-            '7-Zip (every stream), catdoc and LibreOffice (Word’s text), oledump and plugin_msg (macros, messages), compressed_rtf (RTF bodies), and RA2’s documents and TS’s and RA2’s saved games',
+            '7-Zip (every stream), catdoc and LibreOffice (Word’s text), xlrd and LibreOffice (Excel’s cells), oledump and plugin_msg (macros, messages), compressed_rtf (RTF bodies), and RA2’s documents and TS’s and RA2’s saved games',
     },
     tnef: {
         depth: 'thorough',

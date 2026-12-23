@@ -1,9 +1,10 @@
 import { bytesLabel, fillGaps } from '../../core/bytes';
+import { Budget } from '../../core/field-reader';
 import { maxOf } from '../../core/math';
 import type { Entry, FormatParser, Preview } from '../../core/types';
 import { readPictures } from './pictures';
 import { sniffShg } from './sniff';
-import { Budget, References } from './values';
+import { References } from './values';
 
 /**
  * Windows Help's pictures on their own: SHG files (made by the Hotspot Editor, SHED: a picture with hotspots) and MRB

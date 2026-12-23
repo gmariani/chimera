@@ -56,7 +56,7 @@ describe('compound files', () => {
         ]);
         expect(r.end).toBe(data.length);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
-        expect(r.fields.map((f) => f.name)).toEqual(['Header', 'FAT', 'The directory', 'The mini FAT', 'The mini stream', 'Stream “WordDocument”']);
+        expect(r.fields.map((f) => f.name)).toEqual(['Header', 'FAT', 'The directory', 'The mini FAT', 'The mini stream', 'WordDocument']);
         expect(r.fields.find((f) => f.name === 'The directory')!.children!.map((f) => [f.name, f.value])).toEqual([
             ['Entry 0: Root Entry', 'root'],
             ['Entry 1: WordDocument', 'stream'],
@@ -107,7 +107,7 @@ describe('compound files', () => {
     it('reads a Word 97 document’s text from its piece table, in code page 1252 and in UTF-16', () => {
         const r = parse(word97Document());
         expect(r.warnings).toEqual([]);
-        expect(r.title).toBe('Word document (Word 97 or later)');
+        expect(r.title).toBe('Word document (Word 97)');
         expect(text(r)).toBe(SHOWN);
     });
 
@@ -195,7 +195,7 @@ describe('compound files', () => {
         expect(encrypted.preview?.kind).toBe('table');
         expect(summary(encrypted, 'Text')).toBe('not shown: it’s password protected: its text is encrypted');
         expect(summary(parse(changed((d) => (d[word(d) + 0x0a] = 4))), 'Text')).toBe('not shown: it was fast-saved, which leaves Word 6.0’s and 95’s text in pieces, not read here');
-        expect(parse(changed((d, v) => v.setUint32(word(d) + 0x1c, 9999, true))).warnings).toEqual(['Its Word header says its text is bytes 384 to 9,999, but the stream is 4,608 bytes.']);
+        expect(parse(changed((d, v) => v.setUint32(word(d) + 0x1c, 9999, true))).warnings).toEqual(['Its Word header says its text is bytes 768 to 9,999, but the stream is 4,608 bytes.']);
         expect(parse(changed((d, v) => v.setInt32(word(d) + 0x34, 900, true))).warnings).toEqual(['Its Word header counts 900 characters, more than the 83 bytes it says its text takes.']);
 
         // Word 97's: its tables said to be in 0Table, which it hasn't got, and a piece table that isn't whole pieces.
@@ -263,10 +263,10 @@ describe.skipIf(!CNC)('Counterstrike’s README.WRI', () => {
 
 const RA2 = gameDir('redAlert2');
 describe.skipIf(!RA2)('Red Alert 2’s documents', () => {
-    it('reads LICENSE.DOC (Word 95) and patch.doc (Word 97, in pieces), their summaries, and every byte', async () => {
+    it('reads LICENSE.DOC (Word 95) and patch.doc (Word 2000, in pieces), their summaries, and every byte', async () => {
         for (const [name, version, title, author] of [
             ['LICENSE.DOC', 'Word 95', 'YOU MUST READ THIS PRODUCT LICENSE (THIS "LICENSE") CAREFULLY', 'Maria_Legg'],
-            ['patch.doc', 'Word 97 or later', "Command & Conquer™: Red Alert 2™ - Yuri's Revenge™ - V1.001", 'Frank Hsu'],
+            ['patch.doc', 'Word 2000', "Command & Conquer™: Red Alert 2™ - Yuri's Revenge™ - V1.001", 'Frank Hsu'],
         ]) {
             const data = new Uint8Array(readFileSync(gameFile('redAlert2', name)!));
             const inspected = await inspect(data, { name, names: [] });

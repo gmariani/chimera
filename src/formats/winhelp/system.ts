@@ -1,8 +1,9 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { type Budget, h, textOf } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 import { flagsField, type Flag } from '../pe-fields';
 import { languageName } from '../win-resources';
-import { type Budget, h, HelpReader, type References, textOf } from './values';
+import { HelpReader, type References } from './values';
 
 /**
  * Windows Help's |SYSTEM file: 0x036C, the version of the compiler's format (15 for Windows 3.0's HC30, 21 for

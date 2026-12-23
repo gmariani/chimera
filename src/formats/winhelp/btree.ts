@@ -1,7 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { type Budget, h, n, notBrokenDown, plural, textOf } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 import { flagsField, type Flag } from '../pe-fields';
-import { type Budget, h, HelpReader, n, notBrokenDown, plural, textOf } from './values';
+import { HelpReader } from './values';
 
 /**
  * Windows Help's B+ trees: its directory of internal files, and its indexes (titles, context names, keywords). A

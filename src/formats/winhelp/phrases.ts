@@ -1,7 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { type Budget, h, n, notBrokenDown, plural, quoted, textOf } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 import { unpackHelp } from './lz77';
-import { type Budget, finishOrigins, h, HelpReader, n, notBrokenDown, type Origins, placeField, plural, quoted, textOf } from './values';
+import { finishOrigins, HelpReader, type Origins, placeField } from './values';
 
 /**
  * The phrases a help file's topic text is shortened with. Windows 3.x's |Phrases: how many, 0x0100, (after Windows

@@ -1,4 +1,5 @@
 import { Bytes, bytesLabel, field, fillGaps } from '../../core/bytes';
+import { Budget, plural, quoted, textOf } from '../../core/field-reader';
 import { append } from '../../core/math';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../../core/types';
 import { buildDocument } from './document';
@@ -29,7 +30,7 @@ import { type HelpPicture, readPictures } from './pictures';
 import { sniffWinHelp } from './sniff';
 import { compilerOf, readSystem, type HelpSystem } from './system';
 import { type HeldPicture, readTopics, type Topic, type Topics } from './topics';
-import { Budget, HelpReader, plural, quoted, References, textOf } from './values';
+import { HelpReader, References } from './values';
 
 /**
  * Windows Help files (.hlp, WinHelp, 1990–2006): the help of Windows 3.x and 95 programs, Westwood Chat's and Internet

@@ -1,7 +1,8 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { type Budget, glimpse, h, n, notBrokenDown, plural, textOf } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 import { BTREE_HEADER, type Btree, type Key, readBtree, stringAt } from './btree';
-import { type Budget, glimpse, h, HelpReader, n, notBrokenDown, plural, type References, textOf } from './values';
+import { HelpReader, type References } from './values';
 
 /**
  * The internal files of a help file that lead to its topics or say something of them: the directory, the indexes of

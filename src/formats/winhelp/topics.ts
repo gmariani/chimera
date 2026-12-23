@@ -1,4 +1,5 @@
 import { bytesLabel, field, fillGaps } from '../../core/bytes';
+import { type Budget, glimpse, h, n, notBrokenDown, plural, textOf } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
 import type { DocumentParagraph, DocumentStyle, Field } from '../../core/types';
 import { flagsField, type Flag } from '../pe-fields';
@@ -6,7 +7,7 @@ import { describe } from './font';
 import { unpackHelp } from './lz77';
 import { expandPhrases, type Phrases } from './phrases';
 import { readPictures, type PictureFile } from './pictures';
-import { type Budget, glimpse, h, HelpReader, n, notBrokenDown, type Origins, type Placing, placeField, plural, type References, textOf } from './values';
+import { HelpReader, type Origins, type Placing, placeField, type References } from './values';
 
 /**
  * Windows Help's |TOPIC file: blocks of 4 KB (2 KB when |SYSTEM's flags say 8), each a 12-byte header and then its

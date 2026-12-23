@@ -1,8 +1,9 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { type Budget, h, n, notBrokenDown, plural, textOf } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 import { decodeDib, dibColors } from '../dib';
 import { unpackHelp, unpackRuns } from './lz77';
-import { type Budget, h, HelpReader, n, notBrokenDown, plural, type References, textOf } from './values';
+import { HelpReader, type References } from './values';
 
 /**
  * Pictures as Windows Help keeps them, in its |bm files and inside topics, and as the SHG (hotspot editor) and MRB

@@ -1930,7 +1930,8 @@ export const WORD_TEXT = ['Chimera sample document.\r', 'A field: \x13 PAGE \x14
  */
 export function word6Document(): Uint8Array {
     const body = text(WORD_TEXT.join(''));
-    const fcMin = 0x180;
+    // Where Word 6.0 starts the text: after the FIB, which ends at 0x252.
+    const fcMin = 0x300;
     const stream = new Uint8Array(4608);
     const v = new DataView(stream.buffer);
     v.setUint16(0, 0xa5dc, true);
@@ -1956,7 +1957,8 @@ export function word6Document(): Uint8Array {
 /**
  * A Word 97 document: the WordDocument stream's FIB (signature 0xA5EC, version 193, its tables in 1Table) points to a
  * piece table there, and the text is in two pieces: the first in code page 1252 (the compressed bit set, its place
- * doubled), the rest in UTF-16.
+ * doubled), the rest in UTF-16. The first piece is bold, in Arial: a page of character formatting, the list of where
+ * such pages are, and a font table say so ([MS-DOC] 2.9.33 ChpxFkp, 2.8.5 PlcBteChpx, 2.9.286 SttbfFfn).
  */
 export function word97Document(extra: CompoundItem[] = []): Uint8Array {
     const [one, ...rest] = WORD_TEXT;
@@ -1982,13 +1984,127 @@ export function word97Document(extra: CompoundItem[] = []): Uint8Array {
     // The piece table: its character positions (0, the end of the first piece, the end), then each piece's 8 bytes.
     const pieces = [...u32(0), ...u32(one.length), ...u32(chars), ...u16(0), ...u32(0x40000000 | (firstAt * 2)), ...u16(0), ...u16(0), ...u32(secondAt), ...u16(0)];
     const clx = [2, ...u32(pieces.length), ...pieces];
-    v.setUint32(fcLcb + 33 * 8, 0, true);
-    v.setUint32(fcLcb + 33 * 8 + 4, clx.length, true);
+    // The first piece's character formatting, on the 512-byte page 5: one run, bold (sprmCFBold 0x0835, 1) in font 0
+    // (sprmCRgFtc0 0x4A4F). The page ends with how many runs it has, and the run says where its properties are on it, halved.
+    const page = 5 * 512;
+    const chpx = [7, ...u16(0x0835), 1, ...u16(0x4a4f), ...u16(0)];
+    const chpxAt = 0x1f0;
+    stream.set([...u32(firstAt), ...u32(firstAt + first.length), chpxAt / 2], page);
+    stream.set(chpx, page + chpxAt);
+    stream[page + 511] = 1;
+    // Where that page's runs are: their places in the stream, then the page's number.
+    const bteChpx = [...u32(firstAt), ...u32(firstAt + first.length), ...u32(5)];
+    // The fonts: one, Arial (an FFN: its size less 1, TrueType and sans serif, weight 400, then PANOSE, FONTSIGNATURE and its name).
+    const ffn = [0x26, ...u16(400), 0, 0, ...Array(10).fill(0), ...Array(24).fill(0), ...Array.from('Arial\0', (c) => u16(c.charCodeAt(0))).flat()];
+    const fonts = [...u16(1), ...u16(0), ffn.length, ...ffn];
+    const table = [...clx, ...bteChpx, ...fonts];
+    // Pairs 33 (the piece table), 12 (PlcfBteChpx) and 15 (SttbfFfn).
+    for (const [i, at, size] of [
+        [33, 0, clx.length],
+        [12, clx.length, bteChpx.length],
+        [15, clx.length + bteChpx.length, fonts.length],
+    ]) {
+        v.setUint32(fcLcb + i * 8, at, true);
+        v.setUint32(fcLcb + i * 8 + 4, size, true);
+    }
     return compoundFile([
         { name: 'WordDocument', data: stream },
-        { name: '1Table', data: Uint8Array.from(clx) },
+        { name: '1Table', data: Uint8Array.from(table) },
         { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 8.0') },
         ...extra,
+    ]);
+}
+
+/** What the sample workbook's sheet holds, cell by cell, as the table shows it. */
+export const WORKBOOK_CELLS: Record<string, string> = {
+    A1: 'Name',
+    B1: 'Chimera',
+    C1: 'Größe',
+    D1: 'Ω sample',
+    A2: '1.5',
+    B2: '42',
+    C2: '2003-05-04',
+    A3: 'TRUE',
+    B3: '#DIV/0!',
+    C3: '3',
+};
+
+/** What the sample workbook can have besides: each makes a warning. */
+export interface WorkbookOptions {
+    /** A FilePass record: what follows it is encrypted. */
+    encrypted?: boolean;
+    /** A hidden Excel 4.0 macro sheet, run on opening by an Auto_Open name. */
+    macroSheet?: boolean;
+    /** A link to data from another program (DDE): `cmd`, about `/c calc`. */
+    dde?: boolean;
+    /** The last record says it's longer than what's left of the stream. */
+    cutShort?: boolean;
+    /** The sheet's EOF record is left out. */
+    noEnd?: boolean;
+}
+
+/**
+ * An Excel 97 workbook ([MS-XLS], BIFF8) in a compound file's Workbook stream: the workbook's settings (a font, a number
+ * format, cell formats, the sheets, the shared strings, two in UTF-16), then a sheet with text, numbers (one as RK),
+ * a date, TRUE, an error and a formula.
+ */
+export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
+    const record = (type: number, ...body: number[][]) => {
+        const data = body.flat();
+        return [...u16(type), ...u16(data.length), ...data];
+    };
+    const f64 = (v: number) => Array.from(new Uint8Array(new Float64Array([v]).buffer));
+    /** Characters as BIFF8 keeps them: a byte that says 1 or 2 bytes each, then them. */
+    const chars = (s: string) => (/[^\0-\xff]/.test(s) ? [1, ...Array.from(s, (c) => u16(c.charCodeAt(0))).flat()] : [0, ...Array.from(s, (c) => c.charCodeAt(0))]);
+    const short = (s: string) => [s.length, ...chars(s)];
+    const long = (s: string) => [...u16(s.length), ...chars(s)];
+    const bof = (kind: number) => record(0x0809, u16(0x0600), u16(kind), u16(0x0dbb), u16(0x07cc), u32(0x000100c1), u32(0x00000406));
+    const EOF = record(0x000a);
+    const xf = (font: number, format: number, flags: number) => record(0x00e0, u16(font), u16(format), u16(flags), [0x20, 0, 0, 0], u32(0), u32(0), u16(0x20c0));
+    const strings = ['Name', 'Chimera', 'Größe', 'Ω sample'];
+    const sheets = [{ name: 'Sheet1', hidden: 0, kind: 0 }, ...(options.macroSheet ? [{ name: 'Macro1', hidden: 1, kind: 1 }] : [])];
+    const head = [
+        ...bof(0x0005),
+        ...(options.encrypted ? record(0x002f, u16(0), u16(0x1234), u16(0xabcd)) : []),
+        ...record(0x0042, u16(1200)),
+        ...record(0x0022, u16(0)),
+        ...record(0x0031, u16(200), u16(0), u16(0x7fff), u16(400), u16(0), [0, 2, 0, 0], short('Arial')),
+        ...record(0x041e, u16(164), long('yyyy-mm-dd')),
+        ...xf(0, 0, 0xfff5),
+        ...xf(0, 0, 0x0001),
+        ...xf(0, 164, 0x0001),
+    ];
+    const tail = [
+        ...(options.dde ? [...record(0x01ae, u16(0), u16(11), chars('cmd\x03/c calc')), ...record(0x0023, u16(0x0002), u32(0), short('calc'))] : []),
+        // Auto_Open is built-in name 1, kept as that one character.
+        ...(options.macroSheet ? record(0x0018, u16(0x0020), [0, 1], u16(0), u16(0), u16(0), [0, 0, 0, 0], [0, 1]) : []),
+        ...record(0x00fc, u32(strings.length), u32(strings.length), ...strings.map(long)),
+        ...EOF,
+    ];
+    const listed = (at: number[]) => sheets.flatMap((s, i) => record(0x0085, u32(at[i]), [s.hidden, s.kind], short(s.name)));
+    const globals = head.length + listed(sheets.map(() => 0)).length + tail.length;
+    const cell = (row: number, col: number, format: number) => [...u16(row), ...u16(col), ...u16(format)];
+    const sheet = [
+        ...bof(0x0010),
+        ...record(0x0200, u32(0), u32(3), u16(0), u16(4), u16(0)),
+        ...[0, 1, 2].flatMap((r) => record(0x0208, u16(r), u16(0), u16(4), u16(0x00ff), u16(0), u16(0), u16(0x0100), u16(0x000f))),
+        ...strings.flatMap((_, i) => record(0x00fd, cell(0, i, 1), u32(i))),
+        ...record(0x0203, cell(1, 0, 1), f64(1.5)),
+        ...record(0x027e, cell(1, 1, 1), u32((42 << 2) | 2)),
+        ...record(0x0203, cell(1, 2, 2), f64(37745)),
+        ...record(0x0205, cell(2, 0, 1), [1, 0]),
+        ...record(0x0205, cell(2, 1, 1), [0x07, 1]),
+        // =1+2, worked out to 3: two whole numbers (PtgInt) and an addition (PtgAdd).
+        ...record(0x0006, cell(2, 2, 1), f64(3), u16(0), u32(0), u16(7), [0x1e, ...u16(1), 0x1e, ...u16(2), 0x03]),
+        ...(options.noEnd ? [] : EOF),
+    ];
+    const macro = options.macroSheet ? [...bof(0x0040), ...EOF] : [];
+    const stream = [...head, ...listed([globals, globals + sheet.length]), ...tail, ...sheet, ...macro];
+    // A record that says it's 16 bytes longer than it is.
+    if (options.cutShort) stream.push(...u16(0x0203), ...u16(30), ...cell(3, 0, 1));
+    return compoundFile([
+        { name: 'Workbook', data: Uint8Array.from(stream) },
+        { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Excel') },
     ]);
 }
 
@@ -5278,7 +5394,18 @@ export function samples(): Sample[] {
             about: 'Word 6.0 document in a compound file: its text in one stretch, a field, summary information, an embedded object’s storage',
             data: word6Document(),
         },
-        { name: 'word97.doc', format: 'cfb', about: 'Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16', data: word97Document() },
+        {
+            name: 'word97.doc',
+            format: 'cfb',
+            about: 'Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16, the first bold in Arial',
+            data: word97Document(),
+        },
+        {
+            name: 'workbook.xls',
+            format: 'cfb',
+            about: 'Excel 97 workbook in a compound file: a font, a date format, cell formats, shared strings (two in UTF-16), a sheet with text, numbers, a date, TRUE, an error and a formula',
+            data: excelWorkbook(),
+        },
         {
             name: 'macros.doc',
             format: 'cfb',

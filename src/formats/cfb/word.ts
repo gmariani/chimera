@@ -1,3 +1,4 @@
+import { fibVersion } from './word-fib';
 import { Bytes } from '../../core/bytes';
 
 /**
@@ -21,7 +22,7 @@ import { Bytes } from '../../core/bytes';
  */
 
 export interface WordText {
-    /** "Word 6.0", "Word 95", "Word 97 or later". */
+    /** "Word 6.0", "Word 95", "Word 97" to "Word 2007 or later". */
     version: string;
     template: boolean;
     /** The main text, or null when it can't be shown, and why. */
@@ -38,11 +39,6 @@ const ENCRYPTED = 0x0100;
 const TABLE_1 = 0x0200;
 const EXT_CHAR = 0x1000;
 
-function versionName(ident: number, nFib: number): string {
-    if (ident === 0xa5dc) return nFib === 101 ? 'Word 6.0' : nFib === 104 ? 'Word 95' : 'Word 6.0 or 95';
-    return 'Word 97 or later';
-}
-
 /** The document's text, as far as it can be read; `stream` gives the compound file's other streams by name. */
 export function readWordText(word: Uint8Array, stream: (name: string) => Uint8Array | null): WordText | null {
     const b = new Bytes(word);
@@ -51,7 +47,7 @@ export function readWordText(word: Uint8Array, stream: (name: string) => Uint8Ar
     if (word.length < 0x60 || (ident !== 0xa5dc && ident !== 0xa5ec)) return null;
     const flags = b.u16(0x0a);
     const problems: string[] = [];
-    const version = versionName(ident, nFib);
+    const version = fibVersion(word);
     const template = !!(flags & DOT);
     const old = ident === 0xa5dc;
     if (old && (nFib < 101 || nFib > 105)) problems.push(`Its Word header says it’s version ${nFib} of the format, but Word 6.0’s and 95’s are 101 to 105.`);
