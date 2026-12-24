@@ -324,9 +324,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'ole-properties': {
         depth: 'solid',
         checked: 'real files',
-        reads: 'both property sets, their dictionaries, the common types',
-        missing: 'vectors and variants are named, not read',
-        against: 'RA2’s documents and saved games',
+        reads: 'every field of both property sets in [MS-OLEPS]’s and [MS-OSHARED]’s names: every type of value, lists and variants (Office’s unpadded strings), the dictionary, headings and parts, hyperlinks, linked properties, thumbnails (taken out)',
+        missing: 'arrays (VT_ARRAY) and DECIMAL values are marked, not broken down',
+        against: 'the [MS-OSHARED] example stream, field by field; 46 real Office files from the Just Solve the File Format Problem collection; RA2’s documents and saved games',
     },
     'vba-dir': {
         depth: 'thorough',

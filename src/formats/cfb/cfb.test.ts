@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Parsed } from '../../core/types';
+import type { Field, Parsed } from '../../core/types';
 import { gameDir, gameFile, gameFiles } from '../../testing/game-data';
 import { compoundFile, summaryInformation, word6Document, word97Document } from '../../testing/samples';
 import { detect } from '../index';
 import { inspect } from '../inspect';
 import cfb from './index';
+import { DOCUMENT_SUMMARY_EXAMPLE } from './oshared-example.test-util';
 import { readPropertySets } from './properties';
 
 const parse = (data: Uint8Array, name = 'sample.doc') => cfb.parse(data, { name, names: [] }) as Parsed;
@@ -226,7 +227,91 @@ describe('property sets', () => {
         expect(() => readPropertySets(changed((d) => (d[0] = 0), sample()))).toThrow('This isn’t a property set: it doesn’t start with 0xFFFE.');
         expect(() => readPropertySets(changed((_, v) => v.setUint32(24, 7, true), sample()))).toThrow('it says it holds 7 sets, and a property set stream holds 1 or 2.');
     });
+
+    it('reads the worked example of [MS-OSHARED] 3.2 as the spec explains it', () => {
+        const sets = readPropertySets(DOCUMENT_SUMMARY_EXAMPLE);
+        expect(sets.problems).toEqual([]);
+        const value = (group: string, name: string) => sets.properties.find((p) => p.group === group && p.name === name)?.value;
+        const doc = 'document summary';
+        expect([value(doc, 'Category'), value(doc, 'Manager'), value(doc, 'Company'), value(doc, 'Status')]).toEqual(['Tutorials', 'Paula Doe', 'BigCorp', 'Draft']);
+        expect([value(doc, 'Lines'), value(doc, 'Paragraphs'), value(doc, 'Characters with spaces'), value(doc, 'Program version')]).toEqual(['31', '29', '902', '12.0']);
+        // Its headings and parts: a list of variants whose strings aren't padded, and a list of 9 unpadded strings.
+        expect(value(doc, 'Headings')).toBe('Title: 1; Headings: 8');
+        expect(value(doc, 'Parts')?.split(', ')).toHaveLength(9);
+        const own = 'own properties (user-defined)';
+        expect([value(own, 'Department'), value(own, 'Document number'), value(own, 'Approved'), value(own, 'CriticalSection')]).toEqual(['Accounting', '5', 'No', 'Sign the approval form']);
+        // Property 0x01000007 is property 7's link, to the bookmark its value comes from.
+        expect(value(own, 'CriticalSection: linked to')).toBe('SkipLevelVerificationStart');
+        expect(value(own, 'Hyperlinks')?.split(', ')).toEqual([
+            'SkipLevelVerificationStart',
+            'C:\\MicrosoftOfficeOrgChart.vsd',
+            'http://www.wingtiptoys.com/',
+            '_Verification_Steps',
+            'http://en.adatum.com/accounting/managerlist.html # emailAddresses',
+            '_Skip-level_Verification',
+        ]);
+        expect(gaps(sets.fields, 0, DOCUMENT_SUMMARY_EXAMPLE.length)).toEqual([]);
+    });
+
+    it('names the summary when Word for the Mac writes its format ID big-endian', () => {
+        const mac = changed((d) => d.set([0xf2, 0x9f, 0x85, 0xe0, 0x4f, 0xf9, 0x10, 0x68], 28), sample());
+        expect(readPropertySets(mac).properties.find((p) => p.name === 'Title')?.value).toBe('Chimera sample');
+    });
+
+    it('marks the zeros Office writes after the sets', () => {
+        const padded = new Uint8Array(4096);
+        padded.set(sample());
+        const fields = readPropertySets(padded).fields;
+        expect(fields.at(-1)).toMatchObject({ name: 'Padding', term: 'Padding', offset: sample().length, length: 4096 - sample().length });
+        expect(gaps(fields, 0, 4096)).toEqual([]);
+    });
+
+    it('takes out a thumbnail, past its METAFILEPICT', () => {
+        const picture = [1, 0, 9, 0, 0, 3, 0x22, 0, 0, 0];
+        // VT_CF: its size, -1 for a Windows format, CF_METAFILEPICT, the 8-byte METAFILEPICT, then the metafile.
+        const cf = [...u32(4 + 4 + 8 + picture.length), ...u32(0xffffffff), ...u32(3), 8, 0, 0x10, 0x27, 0x10, 0x27, 0, 0, ...picture];
+        const sets = readPropertySets(propertySet([[17, [0x47, 0, 0, 0, ...cf, 0, 0]]]));
+        expect(sets.problems).toEqual([]);
+        expect(sets.pictures).toHaveLength(1);
+        expect(sets.pictures[0]).toMatchObject({ name: 'Thumbnail.wmf', offset: 48 + 16 + 4 + 12 + 8 });
+        expect([...(sets.pictures[0].data as Uint8Array)]).toEqual(picture);
+    });
+
+    it('says when a list says it has more values than fit', () => {
+        const sets = readPropertySets(propertySet([[2, [0x02, 0x10, 0, 0, ...u32(1_000_000), 1, 0, 2, 0]]]));
+        expect(sets.problems).toEqual(['Title, in its summary information: it says it’s a list of 1,000,000 values, but only 2 fit in the set.']);
+    });
+
+    it('says when a thumbnail is too small for its own format', () => {
+        const sets = readPropertySets(propertySet([[17, [0x47, 0, 0, 0, ...u32(2), 0, 0, 0, 0]]]));
+        expect(sets.problems).toEqual(['Thumbnail, in its summary information: it says it’s 2 bytes, too small for its own format.']);
+    });
 });
+
+const u32 = (v: number) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+/** A property set stream holding one summary information set, of these properties: each its ID, then its type and value. */
+function propertySet(properties: [id: number, value: number[]][]): Uint8Array {
+    const index = properties.length * 8;
+    const values: number[] = [];
+    const places: number[] = [];
+    for (const [id, v] of properties) places.push(...u32(id), ...u32(8 + index + values.push(...v) - v.length));
+    const set = [...u32(8 + index + values.length), ...u32(properties.length), ...places, ...values];
+    const summary = [0xe0, 0x85, 0x9f, 0xf2, 0xf9, 0x4f, 0x68, 0x10, 0xab, 0x91, 0x08, 0x00, 0x2b, 0x27, 0xb3, 0xd9];
+    return Uint8Array.from([0xfe, 0xff, 0, 0, 5, 1, 2, 0, ...new Array(16).fill(0), ...u32(1), ...summary, ...u32(48), ...set]);
+}
+/** Where fields from `from` to `to` leave bytes unmarked or mark them twice; the parts of a number's bits share its bytes. */
+function gaps(fields: Field[], from: number, to: number, where = ''): string[] {
+    const out: string[] = [];
+    let at = from;
+    for (const f of fields) {
+        if (f.offset !== at) out.push(`${where}/${f.name}: at ${f.offset}, expected ${at}`);
+        const bits = f.children?.every((c) => c.offset === f.offset && c.length === f.length);
+        if (f.children?.length && !bits) out.push(...gaps(f.children, f.offset, f.offset + f.length, `${where}/${f.name}`));
+        at = f.offset + f.length;
+    }
+    if (at !== to) out.push(`${where}: ends at ${at}, expected ${to}`);
+    return out;
+}
 
 describe('the compound file sample writer', () => {
     it('lays out a big and a small stream as compound files do', () => {

@@ -366,15 +366,29 @@ const parser: FormatParser = {
 
         const summary: [string, string][] = [];
         const info: Record<string, string> = {};
+        // Streams explained, by path. Their fields share one budget.
+        const layouts = new Map<string, StreamLayout>();
+        const budget = new Budget();
         for (const name of ['[5]SummaryInformation', '[5]DocumentSummaryInformation']) {
-            const stream = byPath.get(name);
-            if (!stream) continue;
+            const e = [...streams.keys()].find((x) => x.path === name);
+            const stream = e && streams.get(e)?.data;
+            if (!e || !stream) continue;
             try {
-                const sets = readPropertySets(stream);
+                const sets = readPropertySets(stream, budget);
                 for (const p of sets.properties) if (p.value && !(p.name in info)) info[p.name] = p.value;
                 for (const w of sets.problems) warnings.push(`In ${name}: ${w}`);
-            } catch (e) {
-                warnings.push(`${name} can’t be read: ${e instanceof Error ? e.message : e}`);
+                const own = name === '[5]SummaryInformation';
+                layouts.set(name, {
+                    name: own ? 'Summary information' : 'Document summary information',
+                    term: own ? '\\005SummaryInformation' : '\\005DocumentSummaryInformation',
+                    note: own
+                        ? 'A property set stream: the title, author, dates and other facts any program can show about the file.'
+                        : 'A property set stream: Office’s own facts about the file (company, manager, counts, the parts it holds), and any properties the author added.',
+                    fields: sets.fields,
+                });
+                for (const p of sets.pictures) readable.push({ ...p, name: `${name}: ${p.name}`, label: `${name}: ${p.label}`, offset: placeOf(e, p.offset) });
+            } catch (x) {
+                warnings.push(`${name} can’t be read: ${x instanceof Error ? x.message : x}`);
             }
         }
         for (const key of ['Title', 'Subject', 'Author', 'Last saved by', 'Company', 'Created', 'Last saved', 'Program', 'Template', 'Security']) if (info[key]) summary.push([key, info[key]]);
@@ -403,9 +417,7 @@ const parser: FormatParser = {
         }
         if (ext === 'wri' && wordStream) summary.push(['Named', '.wri, as Windows Write’s documents are, but it’s a Word document']);
 
-        // Workbooks: the file's own, and any embedded in it. Their fields share one budget.
-        const layouts = new Map<string, StreamLayout>();
-        const budget = new Budget();
+        // Workbooks: the file's own, and any embedded in it.
         let workbook: Workbook | null = null;
         for (const [e, s] of streams) {
             if (!e.reached || (e.name !== 'Workbook' && e.name !== 'Book')) continue;
