@@ -7,7 +7,8 @@ import { describe } from './font';
 import { unpackHelp } from './lz77';
 import { expandPhrases, type Phrases } from './phrases';
 import { readPictures, type PictureFile } from './pictures';
-import { HelpReader, type Origins, type Placing, placeField, type References } from './values';
+import { type Origins, type Placing, placeField } from '../../core/placing';
+import { HelpReader, type References } from './values';
 
 /**
  * Windows Help's |TOPIC file: blocks of 4 KB (2 KB when |SYSTEM's flags say 8), each a 12-byte header and then its

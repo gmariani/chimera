@@ -1,12 +1,12 @@
-import { bytesLabel, field } from '../../core/bytes';
+import { field } from '../../core/bytes';
 import { FieldReader, h, n, type Shown } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 
 /**
  * What the readers of a help file's parts share: reading values in order, each noted as a field named as helpdeco's
  * helpfile.txt names it (little-endian integers, strings ending in 0, and the "compressed" numbers of topics and
- * pictures); what leads to a topic, named once the topics are read; and placing the parts of unpacked data on the packed
- * bytes they came from.
+ * pictures); and what leads to a topic, named once the topics are read. Placing unpacked data's parts on the packed
+ * bytes they came from is in src/core/placing.ts.
  */
 
 /** What names the topic something leads to, once the topics are read: by a TOPICOFFSET, a TOPICPOS, a context name's hash, or a topic's number. */
@@ -58,50 +58,4 @@ export class HelpReader extends FieldReader {
         this.at += size;
         return v;
     }
-}
-
-/**
- * For data that was unpacked, where each of its bytes came from: for the byte at i, the first packed byte of the first
- * code that starts at i or after it, so that the parts of the unpacked data share the packed bytes out between them,
- * none twice. A part that a copy begun before it writes whole has none of its own.
- */
-export type Origins = Int32Array;
-
-/** Fills in the bytes no code starts at (-1), each with where the next code starts. */
-export function finishOrigins(origins: Origins, size: number, used: number): Origins {
-    const out = origins.subarray(0, size + 1);
-    out[size] = used;
-    for (let i = size - 1; i >= 0; i--) if (out[i] < 0) out[i] = out[i + 1];
-    return out;
-}
-
-export interface Placing {
-    /** Where the packed data is, and the unpacked data's first byte (in the fields' offsets) and size. */
-    to: number;
-    from: number;
-    size: number;
-    /** None when it isn't packed. */
-    origins?: Origins;
-    /** How a field says how many bytes it is unpacked, when that isn't how many it takes. */
-    fact?: string;
-}
-
-/**
- * A field of unpacked data, and those in it, placed on the packed bytes they came from; null when it isn't in this piece
- * of the data. One that's also in another piece is named "(part)".
- */
-export function placeField(f: Field, p: Placing): Field | null {
-    const a = Math.max(f.offset, p.from);
-    const z = Math.min(f.offset + f.length, p.from + p.size);
-    if (a > z || (a === z && (f.length > 0 || a === p.from + p.size))) return null;
-    const at = (i: number) => p.to + (p.origins ? p.origins[i - p.from] : i - p.from);
-    const offset = at(a);
-    const length = at(z) - offset;
-    const whole = z - a === f.length;
-    const out: Field = { ...f, offset, length };
-    if (!whole) out.name = `${f.name} (part)`;
-    if (p.origins && length !== z - a)
-        out.facts = [...(f.facts ?? []), [p.fact ?? 'Unpacked', bytesLabel(z - a)], ...(length ? [] : ([['Packed', 'In the code before it, which writes this too']] as [string, string][]))];
-    if (f.children) out.children = f.children.flatMap((c) => placeField(c, p) ?? []);
-    return out;
 }

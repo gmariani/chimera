@@ -1,4 +1,5 @@
 import { Bytes, bytesLabel } from '../../core/bytes';
+import { finishOrigins, type Origins } from '../../core/placing';
 import { decoder } from './properties';
 
 /**
@@ -15,6 +16,7 @@ import { decoder } from './properties';
  * bytes as they are and which are 16-bit copies of what came before in the chunk.
  *
  * The PROJECT stream is text, in the project's code page: the modules the VBA editor shows, and the editor's settings.
+ * Every stream's structure, field by field, is in vba-fields.ts.
  *
  * The compiled code isn't read here: only the source, and the source is what the editor shows. A file can have its
  * source taken out and its compiled code kept ("VBA stomping"), which Office still runs in the version that compiled it.
@@ -26,6 +28,8 @@ import { decoder } from './properties';
 
 /** A chunk decompresses to this many bytes, only the last to fewer. */
 const CHUNK = 4096;
+/** Past this much decompressed, where its bytes came from isn't kept: a dir stream is a few kilobytes. */
+const TRACED = 1 << 20;
 /** More source than this from one stream is no real module. */
 const MOST = 1 << 26;
 
@@ -37,6 +41,11 @@ export interface VbaChunk {
     /** What it decompresses to. */
     out: number;
     compressed: boolean;
+    /**
+     * When asked for: for each byte it decompresses to, where in the compressed bytes the token that wrote it is (a flag
+     * byte goes with the token after it), and at `out` where the chunk ends. See src/core/placing.ts.
+     */
+    origins?: Origins;
 }
 
 export interface Decompressed {
@@ -48,7 +57,7 @@ export interface Decompressed {
 }
 
 /** Decompresses a compressed container ([MS-OVBA] 2.4.1) starting at `from`, as far as it's whole. */
-export function decompressVba(data: Uint8Array, from = 0): Decompressed {
+export function decompressVba(data: Uint8Array, from = 0, trace = false): Decompressed {
     const problems: string[] = [];
     const chunks: VbaChunk[] = [];
     const parts: Uint8Array[] = [];
@@ -59,6 +68,7 @@ export function decompressVba(data: Uint8Array, from = 0): Decompressed {
     }
     let p = from + 1;
     const buffer = new Uint8Array(CHUNK);
+    const origins = trace ? new Int32Array(CHUNK + 1) : null;
     while (p < data.length) {
         const n = chunks.length + 1;
         if (p + 2 > data.length) {
@@ -86,11 +96,15 @@ export function decompressVba(data: Uint8Array, from = 0): Decompressed {
             if (size !== CHUNK + 2) problems.push(`Chunk ${n} is kept as it is, which takes 4,096 bytes, but it says it holds ${bytesLabel(size - 2)}.`);
             out = Math.min(chunkEnd - p - 2, CHUNK);
             buffer.set(data.subarray(p + 2, p + 2 + out));
+            if (origins) for (let i = 0; i < out; i++) origins[i] = p + 2 + i;
         } else {
             let q = p + 2;
+            origins?.fill(-1);
             tokens: while (q < chunkEnd) {
+                let code = q;
                 const flags = data[q++];
-                for (let bit = 0; bit < 8 && q < chunkEnd; bit++) {
+                for (let bit = 0; bit < 8 && q < chunkEnd; bit++, code = q) {
+                    if (origins && out < CHUNK) origins[out] = code;
                     if (!(flags & (1 << bit))) {
                         if (out === CHUNK) {
                             broken = tooLong;
@@ -123,7 +137,7 @@ export function decompressVba(data: Uint8Array, from = 0): Decompressed {
             }
             if (broken) problems.push(broken);
         }
-        chunks.push({ at: p, size: chunkEnd - p, out, compressed });
+        chunks.push({ at: p, size: chunkEnd - p, out, compressed, ...(origins && total < TRACED && { origins: finishOrigins(origins.slice(0, out + 1), out, chunkEnd) }) });
         if (total + out > MOST) {
             problems.push(`It decompresses to more than ${(MOST / 2 ** 20).toLocaleString('en-US')} MB, far more than any module: what’s past that isn’t read.`);
             break;
@@ -307,12 +321,16 @@ export interface VbaSource {
     text: string;
     /** Whether it has any code: more than the attributes, options and comments every module starts with. */
     code: boolean;
+    /** The source as decompressed, chunk by chunk. */
+    unpacked: Decompressed | null;
 }
 
 export interface VbaProject {
     /** The VBA storage's path. */
     path: string;
     dir: VbaDir;
+    /** The dir stream as decompressed, with where each byte came from. */
+    unpacked: Decompressed;
     sources: VbaSource[];
     /** Modules the dir stream lists but the PROJECT stream doesn't, which the VBA editor doesn't show. */
     hidden: string[];
@@ -327,7 +345,7 @@ export function readVbaProject(path: string, stream: (path: string) => Uint8Arra
     const problems: string[] = [];
     const where = `The macro project in “${path}”`;
     const packed = stream(`${path}/dir`)!;
-    const unpacked = decompressVba(packed);
+    const unpacked = decompressVba(packed, 0, true);
     for (const w of unpacked.problems) problems.push(`${where}: its dir stream: ${w}`);
     const dir = readDir(unpacked.data);
     for (const w of dir.problems) problems.push(`${where}: its dir stream: ${w}`);
@@ -337,7 +355,7 @@ export function readVbaProject(path: string, stream: (path: string) => Uint8Arra
     for (const module of dir.modules) {
         const at = `${path}/${module.stream}`;
         const data = stream(at);
-        const source: VbaSource = { module, path: at, bytes: null, text: '', code: false };
+        const source: VbaSource = { module, path: at, bytes: null, text: '', code: false, unpacked: null };
         sources.push(source);
         if (!data) {
             problems.push(`${where}: the module “${module.name}” is said to be in the stream “${at}”, which isn’t there.`);
@@ -350,6 +368,7 @@ export function readVbaProject(path: string, stream: (path: string) => Uint8Arra
         const s = decompressVba(data, module.offset);
         for (const w of s.problems) problems.push(`${where}: the module “${module.name}”’s source: ${w}`);
         source.bytes = s.data;
+        source.unpacked = s;
         source.text = text.decode(s.data);
         source.code = source.text.split(/\r\n|\r|\n/).some((line) => !NOT_CODE.test(line));
     }
@@ -367,7 +386,7 @@ export function readVbaProject(path: string, stream: (path: string) => Uint8Arra
         }
         for (const m of dir.modules) if (!shown.has(m.name.toLowerCase())) hidden.push(m.name);
     } else problems.push(`${where} has no PROJECT stream beside it, which says what the VBA editor shows.`);
-    return { path, dir, sources, hidden, problems };
+    return { path, dir, unpacked, sources, hidden, problems };
 }
 
 /** What a dir stream record says, in words. */

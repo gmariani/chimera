@@ -8,6 +8,7 @@ import { type Piece, place } from './place';
 import { readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
 import { readVbaProject, type VbaProject } from './vba';
+import { containerFields, dirFields, moduleFields, projectFields, projectWmFields, vbaProjectFields } from './vba-fields';
 import { readWordText, type WordText } from './word';
 import { readWordStructure } from './word-layout';
 
@@ -460,6 +461,7 @@ const parser: FormatParser = {
             warnings.push(...project.problems);
             const dirEntry = list.find((l) => l.label === `${e.path}/dir`);
             if (dirEntry) dirEntry.format = 'vba-dir';
+            vbaLayouts(project, byPath, layouts, budget);
             for (const source of project.sources) {
                 if (!source.bytes) continue;
                 const label = `${source.path}.${source.module.kind === 'procedural' ? 'bas' : 'cls'}`;
@@ -883,6 +885,72 @@ function dirField(data: Uint8Array, e: DirEntry): Field {
               ]
             : undefined,
     };
+}
+
+/** The streams of a VBA project explained, each at its path: the dir stream, _VBA_PROJECT, each module, PROJECT and PROJECTwm. */
+function vbaLayouts(project: VbaProject, byPath: Map<string, Uint8Array>, layouts: Map<string, StreamLayout>, budget: Budget): void {
+    const stream = (path: string) => byPath.get(path) ?? null;
+    const codePage = project.dir.codePage;
+    // [MS-OVBA] 2.2.6: more of the compiled project, of the version of VBA's own.
+    for (const [path, data] of byPath)
+        if (path.startsWith(`${project.path}/__SRP_`) && /^\d+$/.test(path.slice(project.path.length + 7)))
+            layouts.set(path, {
+                name: 'Compiled data',
+                term: 'SRP Stream',
+                note: 'More of the project compiled, as the version of VBA that compiled it keeps it ([MS-OVBA] 2.2.6).',
+                fields: [field('Compiled data', 0, data.length, bytesLabel(data.length), 'It isn’t read here: it’s compiled code, of the version of VBA’s own.', 'SRP Stream')],
+            });
+    const dir = stream(`${project.path}/dir`);
+    if (dir && project.unpacked.chunks.length)
+        layouts.set(`${project.path}/dir`, {
+            name: 'Macro project directory',
+            term: 'dir',
+            note: 'What the project holds, compressed: its settings, the libraries it refers to, and its modules ([MS-OVBA] 2.3.4.2).',
+            fields: [
+                containerFields(dir, 0, project.unpacked, {
+                    name: 'Records',
+                    term: 'CompressedContainer',
+                    note: 'The dir stream’s records, compressed: each is placed on the bytes it was decompressed from.',
+                    inner: dirFields(project.unpacked.data, codePage, budget),
+                    codePage,
+                }),
+            ],
+        });
+    const compiled = stream(`${project.path}/_VBA_PROJECT`);
+    if (compiled)
+        layouts.set(`${project.path}/_VBA_PROJECT`, {
+            name: 'Compiled project',
+            term: '_VBA_PROJECT',
+            note: 'The version of VBA the project was compiled for, and the project compiled ([MS-OVBA] 2.3.4.1).',
+            fields: vbaProjectFields(compiled),
+        });
+    for (const source of project.sources) {
+        const data = stream(source.path);
+        if (!data) continue;
+        layouts.set(source.path, {
+            name: `Module “${source.module.name}”`,
+            term: 'Module Stream',
+            note: 'A module: its compiled code, then its source, compressed ([MS-OVBA] 2.3.4.3).',
+            fields: moduleFields(data, source.module.offset, source.unpacked, codePage),
+        });
+    }
+    const parent = project.path.includes('/') ? `${project.path.slice(0, project.path.lastIndexOf('/'))}/` : '';
+    const text = stream(`${parent}PROJECT`);
+    if (text)
+        layouts.set(`${parent}PROJECT`, {
+            name: 'Project settings',
+            term: 'PROJECT',
+            note: 'Text, a line per setting: the modules the VBA editor shows, the project’s protection, and the editor’s windows ([MS-OVBA] 2.3.1).',
+            fields: projectFields(text, codePage),
+        });
+    const names = stream(`${parent}PROJECTwm`);
+    if (names)
+        layouts.set(`${parent}PROJECTwm`, {
+            name: 'Module names',
+            term: 'PROJECTwm',
+            note: 'Each module’s name in the project’s code page and in UTF-16 ([MS-OVBA] 2.3.3).',
+            fields: projectWmFields(names, codePage),
+        });
 }
 
 export default parser;

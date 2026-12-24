@@ -5,7 +5,7 @@
  * (Manfred Winterhoff, 1997: https://github.com/joncampbell123/helpdeco/blob/master/helpfile.txt).
  */
 
-import { finishOrigins, type Origins } from './values';
+import { finishOrigins, type Origins } from '../../core/placing';
 
 export interface Unpacked {
     data: Uint8Array;

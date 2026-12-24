@@ -308,7 +308,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
     cfb: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text and every structure of their streams; Excel 5.0 to 2003 workbooks record by record, their sheets and pictures; VBA macros’ source; Outlook messages’ properties, attachments and RTF bodies',
+        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text and every structure of their streams; Excel 5.0 to 2003 workbooks record by record, their sheets and pictures; VBA macros’ source, and every stream of a VBA project field by field (dir, PROJECT and its protection, PROJECTwm, _VBA_PROJECT, modules); Outlook messages’ properties, attachments and RTF bodies',
         missing:
             'Word’s formatting isn’t shown with its text, Excel’s formulas are kept as their codes, and PowerPoint’s contents, VBA’s compiled code and what TS’s and RA2’s saved games hold are left as streams',
         against:
@@ -331,9 +331,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'vba-dir': {
         depth: 'thorough',
         checked: 'reference',
-        reads: 'every record of the project, its references and its modules; the chunks it’s compressed in',
+        reads: 'every record of the project, its references and its modules, in [MS-OVBA]’s names, each placed on the compressed bytes it came from; the chunks it’s compressed in',
         missing: 'nothing',
-        against: 'oledump on two Excel workbooks’ projects, and the specification’s compression examples',
+        against: 'oledump on two Excel workbooks’ projects, the specification’s example dir stream field by field, and its compression examples',
     },
     rtpatch: {
         depth: 'partial',

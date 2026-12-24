@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { Parsed } from '../../core/types';
+import { Budget } from '../../core/field-reader';
+import type { Field, Parsed } from '../../core/types';
 import { macroDocument, VBA_MODULES, vbaCompress, vbaProject, word97Document, type VbaModuleSample } from '../../testing/samples';
 import { detect } from '../index';
 import { inspect } from '../inspect';
 import cfb from './index';
 import { decompressVba, readDir, readVbaProject } from './vba';
+import { containerFields, dirFields, moduleFields, projectFields, projectWmFields, unscramble, vbaProjectFields } from './vba-fields';
 import vbaDir from './vba-dir';
 
 const parse = (data: Uint8Array) => cfb.parse(data, { name: 'macros.doc', names: [] }) as Parsed;
@@ -175,5 +177,263 @@ describe('VBA projects', () => {
             'Its last module (“M”) has no end record.',
             'It says the project has 1 module, but it lists 0.',
         ]);
+    });
+});
+
+describe('the VBA streams’ structure', () => {
+    const u16 = (v: number) => [v & 0xff, v >> 8];
+    const u32 = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24];
+    const bytes = (s: string) => [...ascii(s)];
+    const wide = (s: string) => [...s].flatMap((c) => u16(c.charCodeAt(0)));
+    /** Every field with no fields in it, in order, as [where from `from`, size, term]. */
+    const leaves = (fields: Field[], from: number): [number, number, string | undefined][] =>
+        fields.flatMap((f) =>
+            f.children?.length && !f.children.every((c) => c.offset === f.offset) ? leaves(f.children, from) : [[f.offset - from, f.length, f.term] as [number, number, string | undefined]]
+        );
+
+    // [MS-OVBA] 3.1.2.1: the example PROJECTINFORMATION record, built from the spec's table of it.
+    const information = [
+        ...[...u16(0x0001), ...u32(4), ...u32(1)],
+        ...[...u16(0x0002), ...u32(4), ...u32(0x409)],
+        ...[...u16(0x0014), ...u32(4), ...u32(0x409)],
+        ...[...u16(0x0003), ...u32(2), ...u16(0x4e4)],
+        ...[...u16(0x0004), ...u32(10), ...bytes('VBAProject')],
+        ...[...u16(0x0005), ...u32(31), ...bytes('Example VBA Project Description'), ...u16(0x40), ...u32(62), ...wide('Example VBA Project Description')],
+        ...[...u16(0x0006), ...u32(27), ...bytes('c:\\example path\\example.hlp'), ...u16(0x3d), ...u32(27), ...bytes('c:\\example path\\example.hlp')],
+        ...[...u16(0x0007), ...u32(4), ...u32(1)],
+        ...[...u16(0x0008), ...u32(4), ...u32(0)],
+        ...[...u16(0x0009), ...u32(4), ...u32(0x49b5196b), ...u16(6)],
+        ...[...u16(0x000c), ...u32(7), ...bytes('abc = 1'), ...u16(0x3c), ...u32(14), ...wide('abc = 1')],
+    ];
+    // [MS-OVBA] 3.1.2.3: the PROJECTMODULES record, with only its first module, ThisWorkbook; then the stream's end.
+    const modules = [
+        ...[...u16(0x000f), ...u32(2), ...u16(1)],
+        ...[...u16(0x0013), ...u32(2), ...u16(0xffff)],
+        ...[...u16(0x0019), ...u32(12), ...bytes('ThisWorkbook')],
+        ...[...u16(0x0047), ...u32(24), ...wide('ThisWorkbook')],
+        ...[...u16(0x001a), ...u32(12), ...bytes('ThisWorkbook'), ...u16(0x32), ...u32(24), ...wide('ThisWorkbook')],
+        ...[...u16(0x001c), ...u32(0), ...u16(0x48), ...u32(0)],
+        ...[...u16(0x0031), ...u32(4), ...u32(0)],
+        ...[...u16(0x001e), ...u32(4), ...u32(0)],
+        ...[...u16(0x002c), ...u32(2), ...u16(0xffff)],
+        ...[...u16(0x0022), ...u32(0)],
+        ...[...u16(0x002b), ...u32(0)],
+    ];
+    const dir = Uint8Array.from([...information, ...modules, ...u16(0x0010), ...u32(0)]);
+
+    it('names every part of the dir stream where [MS-OVBA]’s example puts it', () => {
+        expect(information.length).toBe(0x122);
+        const fields = dirFields(dir, 1252, new Budget());
+        expect(fields.map((f) => [f.offset, f.length, f.term])).toEqual([
+            [0, 0x122, 'InformationRecord'],
+            [0x122, modules.length, 'ModulesRecord'],
+            [0x122 + modules.length, 2, 'Terminator'],
+            [0x124 + modules.length, 4, 'Reserved'],
+        ]);
+        // The spec's table, field by field (3.1.2.1), less the size of PROJECTHELPCONTEXT, which the table calls Reserved and 2.3.4.2.1.9 Size.
+        expect(leaves(fields[0].children!, 0)).toEqual([
+            [0x00, 2, 'Id'],
+            [0x02, 4, 'Size'],
+            [0x06, 4, 'SysKind'],
+            [0x0a, 2, 'Id'],
+            [0x0c, 4, 'Size'],
+            [0x10, 4, 'Lcid'],
+            [0x14, 2, 'Id'],
+            [0x16, 4, 'Size'],
+            [0x1a, 4, 'LcidInvoke'],
+            [0x1e, 2, 'Id'],
+            [0x20, 4, 'Size'],
+            [0x24, 2, 'CodePage'],
+            [0x26, 2, 'Id'],
+            [0x28, 4, 'SizeOfProjectName'],
+            [0x2c, 0x0a, 'ProjectName'],
+            [0x36, 2, 'Id'],
+            [0x38, 4, 'SizeOfDocString'],
+            [0x3c, 0x1f, 'DocString'],
+            [0x5b, 2, 'Reserved'],
+            [0x5d, 4, 'SizeOfDocStringUnicode'],
+            [0x61, 0x3e, 'DocStringUnicode'],
+            [0x9f, 2, 'Id'],
+            [0xa1, 4, 'SizeOfHelpFile1'],
+            [0xa5, 0x1b, 'HelpFile1'],
+            [0xc0, 2, 'Reserved'],
+            [0xc2, 4, 'SizeOfHelpFile2'],
+            [0xc6, 0x1b, 'HelpFile2'],
+            [0xe1, 2, 'Id'],
+            [0xe3, 4, 'Size'],
+            [0xe7, 4, 'HelpContext'],
+            [0xeb, 2, 'Id'],
+            [0xed, 4, 'Size'],
+            [0xf1, 4, 'ProjectLibFlags'],
+            [0xf5, 2, 'Id'],
+            [0xf7, 4, 'Reserved'],
+            [0xfb, 4, 'VersionMajor'],
+            [0xff, 2, 'VersionMinor'],
+            [0x101, 2, 'Id'],
+            [0x103, 4, 'SizeOfConstants'],
+            [0x107, 7, 'Constants'],
+            [0x10e, 2, 'Reserved'],
+            [0x110, 4, 'SizeOfConstantsUnicode'],
+            [0x114, 0x0e, 'ConstantsUnicode'],
+        ]);
+        expect(fields[0].children!.map((f) => f.term)).toEqual([
+            'PROJECTSYSKIND',
+            'PROJECTLCID',
+            'PROJECTLCIDINVOKE',
+            'PROJECTCODEPAGE',
+            'PROJECTNAME',
+            'PROJECTDOCSTRING',
+            'PROJECTHELPFILEPATH',
+            'PROJECTHELPCONTEXT',
+            'PROJECTLIBFLAGS',
+            'PROJECTVERSION',
+            'PROJECTCONSTANTS',
+        ]);
+        expect(fields[0].value).toBe('VBAProject');
+        // ThisWorkbook's MODULE record (3.1.2.3.2.1), from where the module starts; the empty descriptions take no bytes.
+        const module = fields[1].children![2];
+        expect([module.term, module.value, module.length]).toEqual(['MODULE', 'ThisWorkbook', 0x94]);
+        expect(leaves(module.children!, module.offset)).toEqual([
+            [0x00, 2, 'Id'],
+            [0x02, 4, 'SizeOfModuleName'],
+            [0x06, 0x0c, 'ModuleName'],
+            [0x12, 2, 'Id'],
+            [0x14, 4, 'SizeOfModuleNameUnicode'],
+            [0x18, 0x18, 'ModuleNameUnicode'],
+            [0x30, 2, 'Id'],
+            [0x32, 4, 'SizeOfStreamName'],
+            [0x36, 0x0c, 'StreamName'],
+            [0x42, 2, 'Reserved'],
+            [0x44, 4, 'SizeOfStreamNameUnicode'],
+            [0x48, 0x18, 'StreamNameUnicode'],
+            [0x60, 2, 'Id'],
+            [0x62, 4, 'SizeOfDocString'],
+            [0x66, 2, 'Reserved'],
+            [0x68, 4, 'SizeOfDocStringUnicode'],
+            [0x6c, 2, 'Id'],
+            [0x6e, 4, 'Size'],
+            [0x72, 4, 'TextOffset'],
+            [0x76, 2, 'Id'],
+            [0x78, 4, 'Size'],
+            [0x7c, 4, 'HelpContext'],
+            [0x80, 2, 'Id'],
+            [0x82, 4, 'Size'],
+            [0x86, 2, 'Cookie'],
+            [0x88, 2, 'Id'],
+            [0x8a, 4, 'Reserved'],
+            [0x8e, 2, 'Terminator'],
+            [0x90, 4, 'Reserved'],
+        ]);
+    });
+
+    it('places the dir stream’s records on the compressed bytes they came from', () => {
+        const packed = vbaCompress(dir);
+        const unpacked = decompressVba(packed, 0, true);
+        expect(unpacked.problems).toEqual([]);
+        const container = containerFields(packed, 0, unpacked, { name: 'Records', term: 'CompressedContainer', note: '', inner: dirFields(unpacked.data, 1252, new Budget()), codePage: 1252 });
+        expect([container.offset, container.length]).toEqual([0, packed.length]);
+        const chunk = container.children![1];
+        expect(chunk.children!.map((f) => [f.offset, f.length, f.term])).toEqual([
+            [1, 2, 'CompressedChunkHeader'],
+            [3, packed.length - 3, 'CompressedChunkData'],
+        ]);
+        // The records cover the chunk's data from its first flag byte to its end, in order, none twice.
+        const placed = chunk.children![1].children!;
+        expect(placed.map((f) => f.term)).toEqual(['InformationRecord', 'ModulesRecord', 'Terminator', 'Reserved']);
+        expect(placed[0].offset).toBe(3);
+        for (let i = 1; i < placed.length; i++) expect(placed[i].offset).toBe(placed[i - 1].offset + placed[i - 1].length);
+        expect(placed.at(-1)!.offset + placed.at(-1)!.length).toBe(packed.length);
+        // What a field takes decompressed, when it takes fewer bytes compressed.
+        expect(placed[0].facts).toContainEqual(['Decompressed', '290 bytes']);
+    });
+
+    it('unscrambles the PROJECT stream’s protection as [MS-OVBA] 3.1.6 does', () => {
+        expect(unscramble('0705D8E3D8EDDBF1DBF1DBF1DBF1')).toEqual({ seed: 0x07, version: 2, key: 0xdf, data: Uint8Array.from([0, 0, 0, 0]) });
+        expect(unscramble('0E0CD1ECDFF4E7F5E7F5E7')).toEqual({ seed: 0x0e, version: 2, key: 0xdf, data: Uint8Array.from([0]) });
+        expect(unscramble('1517CAF1D6F9D7F9D706')).toEqual({ seed: 0x15, version: 2, key: 0xdf, data: Uint8Array.from([0xff]) });
+        expect(unscramble('0705D8')).toBeNull();
+    });
+
+    it('reads [MS-OVBA] 3.1.6’s PROJECT stream line by line', () => {
+        const text = [
+            'ID="{917DED54-440B-4FD1-A5C1-74ACF261E600}"',
+            'Document=ThisWorkbook/&H00000000',
+            'Document=Sheet1/&H00000000',
+            'Package={AC9F2F90-E877-11CE-9F68-00AA00574A4F}',
+            'BaseClass=UserForm1',
+            'HelpFile="c:\\example path\\example.hlp"',
+            'Name="VBAProject"',
+            'HelpContextID="1"',
+            'Description="Example VBA Project Description"',
+            'VersionCompatible32="393222000"',
+            'CMG="0705D8E3D8EDDBF1DBF1DBF1DBF1"',
+            'DPB="0E0CD1ECDFF4E7F5E7F5E7"',
+            'GC="1517CAF1D6F9D7F9D706"',
+            '',
+            '[Host Extender Info]',
+            '&H00000001={3832D640-CF90-11CF-8E43-00A0C911005A};VBE;&H00000000',
+            '',
+            '[Workspace]',
+            'ThisWorkbook=23, 23, 911, 280, ',
+            'Sheet1=69, 69, 724, 317, C',
+            'UserForm1=0, 0, 0, 0, C, 46, 46, 701, 294, Z',
+            '',
+        ].join('\r\n');
+        const fields = projectFields(ascii(text), 1252);
+        expect(fields.map((f) => f.term)).toEqual(['ProjectProperties', 'HostExtenders', 'ProjectWorkspace']);
+        expect(fields.at(-1)!.offset + fields.at(-1)!.length).toBe(text.length);
+        const line = (term: string, i = 0) => fields.flatMap((f) => f.children!).filter((f) => f.term === term)[i];
+        expect(line('ProjectDocModule', 1).value).toBe('Sheet1, library version &H00000000');
+        expect(line('ProjectDesignerModule').value).toBe('UserForm1');
+        expect(line('ProjectProtectionState').value).toBe('Not locked');
+        expect(line('ProjectPassword').value).toBe('None');
+        expect(line('ProjectVisibilityState').value).toBe('Yes');
+        expect(line('HostExtenderRef').value).toBe('VBE (VBA’s own library), extending {3832D640-CF90-11CF-8E43-00A0C911005A}');
+        expect(line('ProjectWindowRecord', 1).value).toBe('Code: left 69, top 69, right 724, bottom 317, closed');
+        expect(line('ProjectWindowRecord', 2).value).toBe('Code: left 0, top 0, right 0, bottom 0, closed; designer: left 46, top 46, right 701, bottom 294, zoomed');
+    });
+
+    it('says a project is locked and has a password, when its PROJECT stream does', () => {
+        // Scrambled as [MS-OVBA] 2.4.3.2 has it, with seed 0 (so no bytes to ignore) and project key 0xDF.
+        const scramble = (data: number[]) => {
+            const out = [0, 2, 0xdf];
+            let plain1 = 0xdf;
+            let enc1 = 0xdf;
+            let enc2 = 2;
+            for (const b of [...u32(data.length), ...data]) {
+                const e = (b ^ (enc2 + plain1)) & 255;
+                out.push(e);
+                enc2 = enc1;
+                enc1 = e;
+                plain1 = b;
+            }
+            return out.map((v) => v.toString(16).padStart(2, '0').toUpperCase()).join('');
+        };
+        const text = [`CMG="${scramble([5, 0, 0, 0])}"`, `DPB="${scramble([...bytes('secret'), 0])}"`, `GC="${scramble([0])}"`, ''].join('\r\n');
+        const values = projectFields(ascii(text), 1252)[0].children!.map((f) => f.value);
+        expect(values).toEqual(['Locked by the user and the VBA editor', 'Set, and kept as it is: “secret”', 'No: hidden in the editor']);
+    });
+
+    it('lays out _VBA_PROJECT, PROJECTwm and a module stream', () => {
+        // [MS-OVBA] 3.1.1: the example _VBA_PROJECT, which has no compiled code.
+        expect(vbaProjectFields(Uint8Array.from([0xcc, 0x61, 0xff, 0xff, 0x00, 0x01, 0x00])).map((f) => [f.term, f.value])).toEqual([
+            ['Reserved1', '0x61CC'],
+            ['Version', '0xFFFF: none'],
+            ['Reserved2', '0'],
+            ['Reserved3', '0x0001'],
+        ]);
+        const wm = Uint8Array.from([...bytes('Module1'), 0, ...wide('Module1'), 0, 0, 0, 0]);
+        expect(projectWmFields(wm, 1252).map((f) => [f.offset, f.length, f.term, f.value])).toEqual([
+            [0, 24, 'NAMEMAP', 'Module1'],
+            [24, 2, 'Terminator', '0x0000'],
+        ]);
+        const source = ascii('Attribute VB_Name = "Module1"\r\nSub Hello()\r\nEnd Sub\r\n');
+        const stream = Uint8Array.from([9, 9, 9, 9, ...vbaCompress(source)]);
+        const fields = moduleFields(stream, 4, decompressVba(stream, 4), 1252);
+        expect(fields.map((f) => [f.offset, f.length, f.term])).toEqual([
+            [0, 4, 'PerformanceCache'],
+            [4, stream.length - 4, 'CompressedSourceCode'],
+        ]);
+        expect(fields[1].children![1].children![1].value).toContain('Sub Hello()');
     });
 });

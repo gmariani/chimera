@@ -1,37 +1,29 @@
-import { bytesLabel, field } from '../../core/bytes';
-import type { Field, FormatParser, TableRow } from '../../core/types';
+import { bytesLabel } from '../../core/bytes';
+import { Budget } from '../../core/field-reader';
+import type { FormatParser, TableRow } from '../../core/types';
 import { decompressVba, DIR_RECORDS, readDir, recordValue } from './vba';
+import { containerFields, dirFields } from './vba-fields';
 
 /**
  * A VBA project's dir stream, on its own: what the project holds (its code page and name, the libraries it refers to,
  * its modules and where each one's source starts), compressed. See vba.ts for the format; this shows the chunks it's
- * compressed in, and its records decompressed.
+ * compressed in, with each record placed on the bytes it was decompressed from (vba-fields.ts), and the records as a table.
  */
 
 const parser: FormatParser = {
     parse(data) {
-        const unpacked = decompressVba(data);
+        const unpacked = decompressVba(data, 0, true);
         if (!unpacked.chunks.length) throw new Error(`This isn’t a VBA project’s dir stream: ${unpacked.problems[0] ?? 'it has no chunks.'}`);
         const dir = readDir(unpacked.data);
-        const fields: Field[] = [field('Signature', 0, 1, '1', 'Compressed data starts with it.')];
-        for (const [i, c] of unpacked.chunks.entries()) {
-            fields.push({
-                name: `Chunk ${i + 1}`,
-                offset: c.at,
-                length: c.size,
-                value: `${c.compressed ? 'compressed' : 'kept as it is'}, to ${bytesLabel(c.out)}`,
-                children: [
-                    field('Header', c.at, 2, `${(c.size - 2).toLocaleString('en-US')} bytes follow`, 'Its size less 3, the signature 3, and whether it’s compressed (the top bit).'),
-                    field(
-                        'Data',
-                        c.at + 2,
-                        c.size - 2,
-                        bytesLabel(c.size - 2),
-                        c.compressed ? 'Each flag byte says which of the eight tokens after it are bytes as they are, and which copy what came before.' : undefined
-                    ),
-                ],
-            });
-        }
+        const fields = [
+            containerFields(data, 0, unpacked, {
+                name: 'Records',
+                term: 'CompressedContainer',
+                note: 'The dir stream’s records, compressed: each is placed on the bytes it was decompressed from.',
+                inner: dirFields(unpacked.data, dir.codePage, new Budget()),
+                codePage: dir.codePage,
+            }),
+        ];
         let group = 'Project';
         const rows: TableRow[] = dir.records.map((r) => {
             if (r.id === 0x0016 || r.id === 0x000d || r.id === 0x000e || r.id === 0x002f || r.id === 0x0033) group = group === 'Project' ? 'References' : group;
