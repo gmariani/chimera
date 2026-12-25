@@ -34,6 +34,9 @@ export interface Package {
     data: Uint8Array;
 }
 
+/** Packaged files whose extension Windows runs, or opens in something that runs code. */
+export const RUNS = /\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|ps1|lnk|jar|msi|msp|dll|cpl|reg|sct|inf|chm|url|iqy)$/i;
+
 const ansi = new TextDecoder('windows-1252');
 
 /** An OLE 1.0 object's header and its data, or null when it isn't one. */

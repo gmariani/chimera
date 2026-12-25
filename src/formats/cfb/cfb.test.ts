@@ -52,7 +52,7 @@ describe('compound files', () => {
             ['Program', 'Microsoft Word 6.0'],
             ['Characters', '83 in the text'],
             ['Embedded objects', '1'],
-            ['Streams', `4, ${(4608 + 56 + summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 6.0').length + 4).toLocaleString('en-US')} bytes`],
+            ['Streams', `4, ${(4608 + 110 + summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 6.0').length + 20).toLocaleString('en-US')} bytes`],
             ['Layout', 'version 3, 512-byte sectors'],
         ]);
         expect(r.end).toBe(data.length);
@@ -70,9 +70,9 @@ describe('compound files', () => {
         ]);
         expect(r.entries!.map((e) => [e.label, e.size, e.format])).toEqual([
             ['WordDocument', 4608, undefined],
-            ['[1]CompObj', 56, undefined],
+            ['[1]CompObj', 110, undefined],
             ['[5]SummaryInformation', summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 6.0').length, 'ole-properties'],
-            ['ObjectPool/_1234/[1]Ole', 4, undefined],
+            ['ObjectPool/_1234/[1]Ole', 20, undefined],
         ]);
         // Each stream's bytes, at the place its first sector is.
         const word = r.entries![0];

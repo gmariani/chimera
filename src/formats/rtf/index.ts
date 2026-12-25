@@ -5,7 +5,7 @@ import { decoder } from '../cfb/properties';
 import jpeg from '../jpeg';
 import png from '../png';
 import { DocumentBuilder, plainChar, plainPara, type CharFormat, type Font, type ParaFormat } from './document';
-import { compoundClass, linkedUrl, readOle1, readPackage } from './ole1';
+import { compoundClass, linkedUrl, readOle1, readPackage, RUNS } from './ole1';
 import { sniffRtf } from './sniff';
 import { outline } from './outline';
 import { SYMBOL_FONT } from './symbol-font';
@@ -179,8 +179,6 @@ const SYMBOLS: Record<string, string> = {
     ltrmark: '‎',
     rtlmark: '‏',
 };
-/** Packaged files whose extension Windows runs, or opens in something that runs code. */
-const RUNS = /\.(exe|scr|com|pif|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|ps1|lnk|jar|msi|msp|dll|cpl|reg|sct|inf|chm|url|iqy)$/i;
 /** Class IDs of objects exploit documents use, as a compound file's root gives them. */
 const CLASS_IDS: Record<string, string> = {
     '{0002CE02-0000-0000-C000-000000000046}': 'Equation.3',

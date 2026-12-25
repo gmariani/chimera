@@ -1928,7 +1928,7 @@ export const WORD_TEXT = ['Chimera sample document.\r', 'A field: \x13 PAGE \x14
  * 101) then the text in one stretch from fcMin, padded to 4,608 bytes so it isn't kept in mini sectors; a CompObj
  * stream naming the program; summary information; and an embedded object's storage under ObjectPool.
  */
-export function word6Document(): Uint8Array {
+export function word6Document(objects: CompoundItem[] = [{ name: '_1234', items: [{ name: '\x01Ole', data: oleStream() }] }]): Uint8Array {
     const body = text(WORD_TEXT.join(''));
     // Where Word 6.0 starts the text: after the FIB, which ends at 0x252.
     const fcMin = 0x300;
@@ -1943,14 +1943,11 @@ export function word6Document(): Uint8Array {
     v.setUint32(0x20, stream.length, true);
     v.setInt32(0x34, body.length, true);
     stream.set(body, fcMin);
-    // CompObj: a version, the byte order, the system, a class ID, then the program's name for its documents.
-    const kind = 'Microsoft Word 6.0 Document';
-    const compObj = bytes(u16(1), u16(0xfffe), u32(0x0a03), Array(16).fill(0), u32(kind.length + 1), text(kind), [0]);
     return compoundFile([
         { name: 'WordDocument', data: stream },
-        { name: '\x01CompObj', data: compObj },
+        { name: '\x01CompObj', data: compObj('Microsoft Word 6.0 Document', 'MSWordDoc', 'Word.Document.6', '{00020900-0000-0000-C000-000000000046}') },
         { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 6.0') },
-        { name: 'ObjectPool', items: [{ name: '_1234', items: [{ name: '\x01Ole', data: Uint8Array.from(u32(0x02000001)) }] }] },
+        { name: 'ObjectPool', items: objects },
     ]);
 }
 
@@ -5258,10 +5255,73 @@ export function packagedFile(name: string, path: string, data: ArrayLike<number>
     return [...u16(2), ...text(name), 0, ...text(path), 0, ...u32(0x00030000), ...u32(temp.length + 1), ...text(temp), 0, ...u32(data.length), ...Array.from(data)];
 }
 
+/** A string after its length in bytes, its 0 counted ([MS-OLEDS] 2.1.4). */
+const oleString = (t: string) => (t ? [...u32(t.length + 1), ...text(t), 0] : u32(0));
+
+/** A \x01CompObj stream ([MS-OLEDS] 2.3.8), as Office writes it: a header with the class ID, the kind, clipboard format and ProgID, and no Unicode copies. */
+export function compObj(kind: string, clipboard: string, program: string, classId: string): Uint8Array {
+    const header = [...u16(1), ...u16(0xfffe), ...u32(0x0a03), ...u32(0xffffffff), ...classBytes(classId)];
+    return bytes(header, oleString(kind), oleString(clipboard), oleString(program), u32(0x71b239f4), Array(12).fill(0));
+}
+
+/** A \x01Ole stream ([MS-OLEDS] 2.3.3): an embedded object's, or a linked one's, to `path` (a file moniker) and the part `item` of it. */
+export function oleStream(link?: { path: string; item: string }): Uint8Array {
+    if (!link) return bytes(u32(0x02000001), Array(16).fill(0));
+    const file = [...classBytes('{00000303-0000-0000-C000-000000000046}'), ...u16(0), ...oleString(link.path), ...u16(0xffff), ...u16(0xdead), ...(Array(24).fill(0) as number[])];
+    const item = [...classBytes('{00000304-0000-0000-C000-000000000046}'), ...oleString('!'), ...oleString(link.item)];
+    const both = [...classBytes('{00000309-0000-0000-C000-000000000046}'), ...u32(2), ...file, ...item];
+    const times = Array.from({ length: 3 }, () => [...u32(0x26444ef0), ...u32(0x01c8afc8)]).flat();
+    return bytes(u32(0x02000001), u32(1), u32(1), Array(12).fill(0), u32(both.length + 4), both, u32(0xffffffff), classBytes('{00020820-0000-0000-C000-000000000046}'), u32(0), u32(0xffffffff), times);
+}
+
+/** A \x02OlePres000 stream ([MS-OLEDS] 2.3.4) holding a bitmap without its file header (CF_DIB). */
+export function olePicture(dib: ArrayLike<number>, width: number, height: number): Uint8Array {
+    return bytes(u32(0xffffffff), u32(8), u32(4), u32(1), u32(0xffffffff), u32(2), u32(0), u32(width), u32(height), u32(dib.length), Array.from(dib));
+}
+
+/**
+ * A Word 6.0 document with three objects: a Paintbrush picture from before OLE 2 (its bitmap in \x01Ole10Native, the name
+ * of the part copied, and Word's note about it), a text file packaged in an icon with the picture shown for it, and a
+ * link to a range of cells in a workbook.
+ */
+export function objectsDocument(): Uint8Array {
+    const native = (data: ArrayLike<number>) => bytes(u32(data.length), Array.from(data));
+    const picture = bitmap(24);
+    return word6Document([
+        {
+            name: '_1001',
+            items: [
+                { name: '\x01CompObj', data: compObj('Paintbrush Picture', 'PBrush', 'PBrush', '{0003000A-0000-0000-C000-000000000046}') },
+                { name: '\x01Ole', data: oleStream() },
+                { name: '\x01Ole10Native', data: native(picture) },
+                { name: '\x01Ole10ItemName', data: Uint8Array.from(oleString('0 0 16 16')) },
+                { name: '\x03ObjInfo', data: bytes(u16(0x0080), u16(3)) },
+            ],
+        },
+        {
+            name: '_1002',
+            items: [
+                { name: '\x01CompObj', data: compObj('Package', 'Package', 'Package', '{0003000C-0000-0000-C000-000000000046}') },
+                { name: '\x01Ole', data: oleStream() },
+                { name: '\x01Ole10Native', data: native(packagedFile('notes.txt', 'C:\\Documents\\notes.txt', text('A file in an icon.\r\n'))) },
+                { name: '\x02OlePres000', data: olePicture(picture.slice(14), 635, 635) },
+                { name: '\x03ObjInfo', data: bytes(u16(0x0040), u16(3), u16(0)) },
+            ],
+        },
+        {
+            name: '_1003',
+            items: [
+                { name: '\x01Ole', data: oleStream({ path: 'C:\\Documents\\budget.xls', item: 'Sheet1!R1C1:R4C3' }) },
+                { name: '\x03ObjInfo', data: bytes(u16(0x0010), u16(3), u16(0)) },
+            ],
+        },
+    ]);
+}
+
 /** A link object (OLE2Link) to `url`: a compound file of that class, its \x01Ole stream holding a URL moniker. */
 export function linkObject(url: string): Uint8Array {
     const moniker = [...classBytes('{79EAC9E0-BAF9-11CE-8C82-00AA004BA90B}'), ...u32((url.length + 1) * 2), ...Array.from(url, (c) => u16(c.charCodeAt(0))).flat(), 0, 0];
-    const ole = [...u32(0x02000001), ...u32(1), ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u32(moniker.length), ...moniker];
+    const ole = [...u32(0x02000001), ...u32(1), ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u32(moniker.length + 4), ...moniker];
     return compoundFile([{ name: '\x01Ole', data: Uint8Array.from(ole) }], classBytes('{00000300-0000-0000-C000-000000000046}'));
 }
 
@@ -5393,6 +5453,12 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Word 6.0 document in a compound file: its text in one stretch, a field, summary information, an embedded object’s storage',
             data: word6Document(),
+        },
+        {
+            name: 'objects.doc',
+            format: 'cfb',
+            about: 'Word 6.0 document with objects: a Paintbrush bitmap from before OLE 2, a text file packaged in an icon with its picture, and a link to cells of a workbook',
+            data: objectsDocument(),
         },
         {
             name: 'word97.doc',

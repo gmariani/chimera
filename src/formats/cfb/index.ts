@@ -1,11 +1,12 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
-import { Budget } from '../../core/field-reader';
+import { Budget, glimpse } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { readWorkbook, type Workbook, workbookEntries, workbookPreviews, workbookSummary } from './excel';
 import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
+import { isOleStream, readOleStream } from './ole-fields';
 import { type Piece, place } from './place';
-import { readPropertySets } from './properties';
+import { decoder, readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
 import { readVbaProject, type VbaProject } from './vba';
 import { containerFields, dirFields, moduleFields, projectFields, projectWmFields, vbaProjectFields } from './vba-fields';
@@ -370,6 +371,8 @@ const parser: FormatParser = {
         // Streams explained, by path. Their fields share one budget.
         const layouts = new Map<string, StreamLayout>();
         const budget = new Budget();
+        // The code page 8-bit text is in, as the summary information says.
+        let codePage = 1252;
         for (const name of ['[5]SummaryInformation', '[5]DocumentSummaryInformation']) {
             const e = [...streams.keys()].find((x) => x.path === name);
             const stream = e && streams.get(e)?.data;
@@ -379,6 +382,7 @@ const parser: FormatParser = {
                 for (const p of sets.properties) if (p.value && !(p.name in info)) info[p.name] = p.value;
                 for (const w of sets.problems) warnings.push(`In ${name}: ${w}`);
                 const own = name === '[5]SummaryInformation';
+                if (own && sets.codePage !== 1200) codePage = sets.codePage;
                 layouts.set(name, {
                     name: own ? 'Summary information' : 'Document summary information',
                     term: own ? '\\005SummaryInformation' : '\\005DocumentSummaryInformation',
@@ -393,6 +397,33 @@ const parser: FormatParser = {
             }
         }
         for (const key of ['Title', 'Subject', 'Author', 'Last saved by', 'Company', 'Created', 'Last saved', 'Program', 'Template', 'Security']) if (info[key]) summary.push([key, info[key]]);
+
+        // What OLE keeps beside each embedded or linked object: what made it, where a link leads, its own data, its picture.
+        const byName = new Map(entries.map((e) => [e.path, e]));
+        const ansi = decoder(codePage);
+        const objectKinds = new Map<string, string>();
+        const links: string[] = [];
+        for (const [e, s] of streams) {
+            const name = shown(e.name);
+            if (!isOleStream(name)) continue;
+            const folder = e.path.slice(0, Math.max(0, e.path.length - name.length - 1));
+            const o = readOleStream(name, s.data, folder ? byName.get(folder)?.clsid : root.clsid, (bytes) => ansi.decode(bytes));
+            if (!o) continue;
+            if (budget.open) layouts.set(e.path, o.layout);
+            budget.take(...o.layout.fields);
+            warnings.push(...o.problems.map((p) => `In “${e.path}”: ${p}`));
+            if (o.kind) objectKinds.set(folder, o.kind);
+            if (o.link) links.push(o.link);
+            for (const f of o.files)
+                readable.push({
+                    name: f.named || !folder ? f.name : `${folder}/${f.name}`,
+                    label: `${e.path}: ${f.name}`,
+                    offset: placeOf(e, f.at),
+                    size: f.data.length,
+                    data: f.data,
+                    format: f.format,
+                });
+        }
 
         const ext = context.name?.includes('.') ? context.name.split('.').pop()!.toLowerCase() : '';
         const wordStream = byPath.get('WordDocument');
@@ -494,8 +525,24 @@ const parser: FormatParser = {
         );
         if (macros.length) warnings.push(`It holds macros (in ${macros.map((e) => `“${e.path}”`).join(', ')}): the program that opens it may run them, if it’s allowed to.`);
         const objects = entries.filter((e) => e.type === 1 && e.name === 'ObjectPool');
-        const embedded = objects.reduce((n, o) => n + entries.filter((e) => e.type === 1 && e.reached && e.path.startsWith(`${o.path}/`) && !e.path.slice(o.path.length + 1).includes('/')).length, 0);
-        if (embedded) summary.push(['Embedded objects', embedded.toLocaleString('en-US')]);
+        const embedded = objects.flatMap((o) => entries.filter((e) => e.type === 1 && e.reached && e.path.startsWith(`${o.path}/`) && !e.path.slice(o.path.length + 1).includes('/')));
+        if (embedded.length) {
+            const kinds = new Map<string, number>();
+            for (const e of embedded) {
+                const kind = objectKinds.get(e.path);
+                if (kind) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+            }
+            const list = [...kinds].slice(0, 8).map(([kind, count]) => `${glimpse(kind)}${count > 1 ? ` × ${count.toLocaleString('en-US')}` : ''}`);
+            summary.push(['Embedded objects', `${embedded.length.toLocaleString('en-US')}${list.length ? ` (${list.join(', ')}${kinds.size > 8 ? '…' : ''})` : ''}`]);
+        }
+        if (links.length)
+            summary.push([
+                'Linked to',
+                `${links
+                    .slice(0, 8)
+                    .map((l) => glimpse(l, 200))
+                    .join(', ')}${links.length > 8 ? '…' : ''}`,
+            ]);
 
         // An Outlook message: a property list at the root, and the properties' streams.
         let msg: MsgFile | null = null;
@@ -643,7 +690,7 @@ const parser: FormatParser = {
                 offset: from,
                 length: to - from,
                 value: layout?.value ?? where,
-                note: layout ? `${layout.note ? `${layout.note} ` : ''}It’s in ${where}.` : `It’s in ${where}.`,
+                note: layout ? `${layout.note ? `${layout.note} ` : ''}It’s ${e.path.includes('/') ? `the stream “${e.path}”, ` : ''}in ${where}.` : `It’s in ${where}.`,
                 term: shown(e.name),
                 children: children.length ? children : undefined,
             };
@@ -741,7 +788,9 @@ const parser: FormatParser = {
                         ? messageTitle(msg.message.properties.find((p) => p.id === 0x001a)?.text ?? '')
                         : projects.some((p) => p.path === 'VBA')
                           ? 'Macro project (VBA)'
-                          : 'Compound file (OLE)'));
+                          : objectKinds.get('')
+                            ? `${glimpse(objectKinds.get('')!)} (compound file)`
+                            : 'Compound file (OLE)'));
 
         const table: Preview = {
             kind: 'table',

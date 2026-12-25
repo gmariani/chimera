@@ -130,7 +130,13 @@ const typeWords = (type: number) => {
     return type & 0x1000 ? `List, each a ${base}` : type & 0x2000 ? `Array, each a ${base}` : base[0].toUpperCase() + base.slice(1);
 };
 /** Clipboard formats a thumbnail can be in, by number. */
-const CLIPBOARD: Record<number, string> = { 2: 'Bitmap (CF_BITMAP)', 3: 'Windows metafile (CF_METAFILEPICT)', 8: 'Bitmap (CF_DIB)', 14: 'Enhanced metafile (CF_ENHMETAFILE)', 0x333: 'JPEG (CF_JPEG)' };
+export const CLIPBOARD: Record<number, string> = {
+    2: 'Bitmap (CF_BITMAP)',
+    3: 'Windows metafile (CF_METAFILEPICT)',
+    8: 'Bitmap (CF_DIB)',
+    14: 'Enhanced metafile (CF_ENHMETAFILE)',
+    0x333: 'JPEG (CF_JPEG)',
+};
 
 /** Sets hold far fewer: past this, the rest are left unread (a count can say billions). */
 const MOST = 1000;
@@ -152,6 +158,8 @@ export interface PropertySets {
     fields: Field[];
     end: number;
     problems: string[];
+    /** The first set's code page: what the document's 8-bit text is likely in too. */
+    codePage: number;
     /** Pictures the sets hold: the summary's thumbnail. */
     pictures: Entry[];
 }
@@ -220,6 +228,7 @@ export function readPropertySets(data: Uint8Array, budget = new Budget()): Prope
         'Says the stream holds property sets, and where each one starts.'
     );
     let end = 28 + count * 20;
+    let firstCodePage = 1252;
     for (let s = 0; s < count; s++) {
         const fmtid = fmtidAt(28 + s * 20);
         const set = fmtid === SUMMARY ? 'summary' : fmtid === DOCUMENT ? 'document' : fmtid === USER ? 'user' : fmtid;
@@ -247,6 +256,7 @@ export function readPropertySets(data: Uint8Array, budget = new Budget()): Prope
         // The code page the strings are in: property 1, a 16-bit number (1252 for Western Windows, 1200 for UTF-16).
         const codePageAt = index.find((p) => p.id === 1);
         const codePage = codePageAt && r.u16At(at + codePageAt.offset) === 2 ? r.u16At(at + codePageAt.offset + 4) : 1252;
+        if (!s) firstCodePage = codePage;
         // The user-defined set names its own properties, in a dictionary (property 0). It's read first: names come from it.
         const dictionary = new Map<number, string>();
         const dictionaryAt = index.find((p) => p.id === 0);
@@ -342,7 +352,7 @@ export function readPropertySets(data: Uint8Array, budget = new Budget()): Prope
             )
         );
     }
-    return { properties, fields, end, problems, pictures };
+    return { properties, fields, end, problems, codePage: firstCodePage, pictures };
 }
 
 /** Fields sorted and fitted together from `from` to `to`, what's between named. */

@@ -38,6 +38,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `bitmap-rle8.bmp` | Windows bitmap, run-length compressed (RLE8): the test card in runs and stretches of colors as they are | 10,098 bytes |
 | `bitmap-rle4.bmp` | Windows bitmap, run-length compressed (RLE4): the test card, two colors to a byte | 9,136 bytes |
 | `word6.doc` | Word 6.0 document in a compound file: its text in one stretch, a field, summary information, an embedded object’s storage | 7,680 bytes |
+| `objects.doc` | Word 6.0 document with objects: a Paintbrush bitmap from before OLE 2, a text file packaged in an icon with its picture, and a link to cells of a workbook | 12,288 bytes |
 | `word97.doc` | Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16, the first bold in Arial | 7,168 bytes |
 | `workbook.xls` | Excel 97 workbook in a compound file: a font, a date format, cell formats, shared strings (two in UTF-16), a sheet with text, numbers, a date, TRUE, an error and a formula | 3,072 bytes |
 | `macros.doc` | Word 97 document with a VBA macro project: its dir stream and two modules’ source compressed, one only the attributes Office writes, one with code | 9,216 bytes |
