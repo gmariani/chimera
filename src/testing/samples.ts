@@ -2598,7 +2598,15 @@ export interface ZipFile {
     descriptor?: boolean;
     /** The name in UTF-8 (flag 0x800), not code page 437. */
     utf8?: boolean;
+    /** Extra fields in its own header, and in the directory. */
+    extra?: number[];
+    directoryExtra?: number[];
+    /** Its Unix mode: made on Unix, then. */
+    mode?: number;
 }
+
+/** A ZIP extra field: its ID, its size and its data. */
+export const zipExtra = (id: number, ...data: number[]) => [...u16(id), ...u16(data.length), ...data];
 
 /**
  * A ZIP archive (PKWARE's APPNOTE): each file's header and data (and descriptor), then the directory, then the end
@@ -2620,14 +2628,27 @@ export function zipArchive(files: ZipFile[], { comment = '', prefix = [], zip64 
         const sizes = f.descriptor ? [...u32(0), ...u32(0), ...u32(0)] : [...u32(crc), ...u32(packed.length), ...u32(f.data.length)];
         // ZIP64 needs version 4.5 to read it; the rest, 2.0.
         const needed = zip64 ? 45 : 20;
-        local.push(...text('PK\x03\x04'), ...u16(needed), ...u16(flags), ...u16(method), ...u16(time), ...u16(date), ...sizes, ...u16(name.length), ...u16(0), ...name, ...packed);
+        local.push(
+            ...text('PK\x03\x04'),
+            ...u16(needed),
+            ...u16(flags),
+            ...u16(method),
+            ...u16(time),
+            ...u16(date),
+            ...sizes,
+            ...u16(name.length),
+            ...u16(f.extra?.length ?? 0),
+            ...name,
+            ...(f.extra ?? []),
+            ...packed
+        );
         if (f.descriptor) local.push(...text('PK\x07\x08'), ...u32(crc), ...u32(packed.length), ...u32(f.data.length));
-        const extra = zip64 ? [...u16(1), ...u16(8), ...u32(at), ...u32(0)] : [];
+        const extra = [...(zip64 ? [...u16(1), ...u16(8), ...u32(at), ...u32(0)] : []), ...(f.directoryExtra ?? [])];
         central.push(
             ...text('PK\x01\x02'),
             // Made on MS-DOS, or for ZIP64 on Unix, as Python makes them: Info-ZIP's UnZip 6.0 takes a UTF-8 name from
             // MS-DOS for code page 437 when there's a ZIP64 extra field, and says the names disagree.
-            ...u16(needed | ((zip64 ? 3 : 0) << 8)),
+            ...u16(needed | ((zip64 || f.mode ? 3 : 0) << 8)),
             ...u16(needed),
             ...u16(flags),
             ...u16(method),
@@ -2641,7 +2662,7 @@ export function zipArchive(files: ZipFile[], { comment = '', prefix = [], zip64 
             ...u16(0),
             ...u16(0),
             ...u16(0),
-            ...u32(f.name.endsWith('/') ? 0x10 : 0x20),
+            ...u32(f.mode ? f.mode * 65536 : f.name.endsWith('/') ? 0x10 : 0x20),
             ...u32(zip64 ? 0xffffffff : at),
             ...name,
             ...extra
@@ -2686,6 +2707,41 @@ export function zipSample(options: { comment?: string; prefix?: number[]; zip64?
         ],
         options
     );
+}
+
+/** A ZIP with the extra fields programs write: Info-ZIP's times and owners on Unix, Windows' times, a name in UTF-8, Android's alignment; and a symbolic link. */
+export function zipExtrasSample(): Uint8Array {
+    // 1997-04-23 14:02:10 UTC, in seconds from 1970 and in 100-nanosecond steps from 1601.
+    const seconds = Date.UTC(1997, 3, 23, 14, 2, 10) / 1000;
+    const steps = BigInt(seconds + 11644473600) * 10000000n;
+    const filetime = [...u32(Number(steps & 0xffffffffn)), ...u32(Number(steps >> 32n))];
+    const owner = zipExtra(0x7875, 1, 4, ...u32(1000), 4, ...u32(1000));
+    const cafe = 'Café.txt';
+    // The name for programs that don't know the extra field, whose checksum is of it.
+    const plain = 'Caf_.txt';
+    const files: ZipFile[] = [
+        {
+            name: 'unix.txt',
+            data: Uint8Array.from(text('Its times and owner are in extra fields.\n')),
+            mode: 0o100644,
+            extra: [...zipExtra(0x5455, 3, ...u32(seconds), ...u32(seconds + 60)), ...owner],
+            directoryExtra: [...zipExtra(0x5455, 3, ...u32(seconds)), ...owner],
+        },
+        { name: 'link', data: Uint8Array.from(text('unix.txt')), mode: 0o120777 },
+        {
+            name: 'windows.txt',
+            data: Uint8Array.from(text('Its times are as Windows keeps them.\r\n')),
+            directoryExtra: zipExtra(0x000a, ...u32(0), ...u16(1), ...u16(24), ...filetime, ...filetime, ...filetime),
+        },
+        { name: plain, data: Uint8Array.from(text('Its name is in UTF-8 too.\n')) },
+    ];
+    const utf8 = zipExtra(0x7075, 1, ...u32(crc32(Uint8Array.from(text(plain)))), ...new TextEncoder().encode(cafe));
+    Object.assign(files[3], { extra: utf8, directoryExtra: utf8 });
+    // Zeros after the alignment, so that the data starts at a multiple of 4.
+    const before = zipArchive(files);
+    const at = new DataView(before.buffer).getUint32(before.length - 6, true) + 30 + 'aligned.bin'.length + 6;
+    files.push({ name: 'aligned.bin', data: Uint8Array.from([1, 2, 3, 4]), extra: zipExtra(0xd935, 4, 0, ...new Array((4 - (at % 4)) % 4).fill(0)) });
+    return zipArchive(files);
 }
 
 /** LZ77 as Windows Help packs it, with every byte as it is: a flag byte of 0 before each 8. */
@@ -5681,6 +5737,12 @@ export function samples(): Sample[] {
         },
         { name: 'archive.zip', format: 'zip', about: 'ZIP archive: stored, Deflate and DCL-imploded files, a folder, a name in UTF-8, sizes in a descriptor, a comment', data: zipSample() },
         { name: 'archive-zip64.zip', format: 'zip', about: 'ZIP archive with ZIP64’s end record, locator, and header offsets in ZIP64 extra fields', data: zipSample({ zip64: true }) },
+        {
+            name: 'archive-extras.zip',
+            format: 'zip',
+            about: 'ZIP archive with extra fields: Unix times and owners, Windows times, a name in UTF-8, Android’s alignment; and a symbolic link',
+            data: zipExtrasSample(),
+        },
         {
             name: 'help.hlp',
             format: 'winhelp',

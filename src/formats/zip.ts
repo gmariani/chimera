@@ -1,10 +1,34 @@
-import { Bytes, bytesLabel, dosDateTime, field, fillGaps, hex } from '../core/bytes';
+import { Bytes, bytesLabel, dosDateTime, field, fillGaps } from '../core/bytes';
 import { crc32 } from '../core/crc32';
 import { explode } from '../core/explode';
+import { Budget as FieldBudget, h } from '../core/field-reader';
 import { inflate } from '../core/inflate';
 import { Budget, MAX_BYTES, TooBig } from '../core/limits';
+import { lzmaProperties, unlzma } from '../core/lzma';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../core/types';
 import { dosText } from './westwood/dune2-text';
+import {
+    CENTRAL,
+    centralHeader,
+    dataFields,
+    DESCRIPTOR,
+    descriptor,
+    DIGITAL_SIGNATURE,
+    digitalSignature,
+    END,
+    END64,
+    endRecord,
+    endRecord64,
+    HOSTS,
+    isLink,
+    LOCAL,
+    localHeader,
+    LOCATOR,
+    locator64,
+    methodName,
+    signingBlock,
+    STRENGTHS,
+} from './zip-fields';
 import { sniffZip } from './zip-sniff';
 import { spriteSequence } from './meg/sprite-sequence';
 
@@ -21,79 +45,18 @@ import { spriteSequence } from './meg/sprite-sequence';
  * Programs read a ZIP from its directory, or from the files' own headers in order: an archive whose two disagree shows
  * each something different, which malware has used to get past scanners. So both are read, and compared.
  *
- * Unpacked here: stored (0), Deflate (8) and PKWARE's DCL implode (10). Others, and encrypted files, are listed.
+ * An Android app signed since Android 7 has its signature between the files and the directory, where nothing points.
+ *
+ * Unpacked here: stored (0), Deflate (8), PKWARE's DCL implode (10) and LZMA (14). Others, and encrypted files, are listed.
+ * The records are broken into fields in zip-fields.ts, which says where the extra fields' layouts come from.
  * See PKWARE's APPNOTE.TXT, version 6.3.10 (https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT), and
  * Info-ZIP's extra fields (its proginfo/extrafld.txt) for the ones it names.
  */
 
-const LOCAL = 0x04034b50;
-const CENTRAL = 0x02014b50;
-const END = 0x06054b50;
-const END64 = 0x06064b50;
-const LOCATOR = 0x07064b50;
-const DESCRIPTOR = 0x08074b50;
-const MOST_FIELDS = 2000;
-
-const METHODS: Record<number, string> = {
-    0: 'stored',
-    1: 'shrunk',
-    2: 'reduced (1)',
-    3: 'reduced (2)',
-    4: 'reduced (3)',
-    5: 'reduced (4)',
-    6: 'imploded',
-    8: 'Deflate',
-    9: 'Deflate64',
-    10: 'PKWARE DCL implode',
-    12: 'bzip2',
-    14: 'LZMA',
-    18: 'IBM TERSE',
-    19: 'IBM LZ77',
-    93: 'Zstandard',
-    94: 'MP3',
-    95: 'xz',
-    96: 'JPEG',
-    97: 'WavPack',
-    98: 'PPMd',
-    99: 'AES-encrypted',
-};
-const UNPACKED = new Set([0, 8, 10]);
-const HOSTS: Record<number, string> = {
-    0: 'MS-DOS or Windows (FAT)',
-    1: 'Amiga',
-    2: 'OpenVMS',
-    3: 'Unix',
-    4: 'VM/CMS',
-    5: 'Atari ST',
-    6: 'OS/2 (HPFS)',
-    7: 'Macintosh',
-    8: 'Z-System',
-    9: 'CP/M',
-    10: 'Windows (NTFS)',
-    11: 'MVS',
-    12: 'VSE',
-    13: 'Acorn RISC OS',
-    14: 'VFAT',
-    15: 'alternate MVS',
-    16: 'BeOS',
-    17: 'Tandem',
-    18: 'OS/400',
-    19: 'macOS',
-};
-const EXTRAS: Record<number, string> = {
-    0x0001: 'ZIP64 sizes',
-    0x000a: 'NTFS times',
-    0x000d: 'Unix',
-    0x5455: 'Times (Info-ZIP)',
-    0x5855: 'Unix (Info-ZIP, old)',
-    0x7855: 'Unix owner (Info-ZIP, old)',
-    0x7875: 'Unix owner (Info-ZIP)',
-    0x7075: 'Name in UTF-8 (Info-ZIP)',
-    0x6375: 'Comment in UTF-8 (Info-ZIP)',
-    0x9901: 'AES encryption',
-    0xcafe: 'Java archive marker',
-    0xd935: 'Android alignment',
-};
+/** Fields the directory may take, and the files: past it, a file is one field, up to MOST_FILES of them. */
+const MOST_FIELDS = 20_000;
+const MOST_FILES = 3_000;
+const UNPACKED = new Set([0, 8, 10, 14]);
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 /** One file, as the directory and its own header say. */
@@ -108,6 +71,10 @@ interface Item {
     local: number;
     host: number;
     comment: string;
+    /** The system's attributes for it: Unix's mode in the top 16 bits. */
+    attributes: number;
+    /** WinZip's AES, when it's encrypted with that: 1 to 3 for 128, 192 and 256 bits. */
+    aes: number;
     /** Its sizes are in a descriptor after its data, and there's no directory to say them: it can't be taken out. */
     unknown?: boolean;
     /** Where its data is and ends (with a descriptor, past that), once its own header is read. */
@@ -161,6 +128,8 @@ const parser: FormatParser = {
                     local: at,
                     host: 0,
                     comment: '',
+                    attributes: 0,
+                    aes: 0,
                 };
                 items.push(item);
                 // With a descriptor, the header doesn't know the size: the walk can't go on past it.
@@ -180,66 +149,45 @@ const parser: FormatParser = {
             const disk = b.u16(endAt + 4);
             if (disk || b.u16(endAt + 6) || b.u16(endAt + 8) !== count)
                 warnings.push(`It’s part ${disk + 1} of an archive split across disks: only the files whose data is in this part can be taken out.`);
-            const endFields: Field[] = [
-                field('Signature', endAt, 4, 'PK 5 6'),
-                field('This disk', endAt + 4, 2, disk),
-                field('Directory’s disk', endAt + 6, 2, b.u16(endAt + 6)),
-                field('Files on this disk', endAt + 8, 2, b.u16(endAt + 8)),
-                field('Files', endAt + 10, 2, count),
-                field('Directory size', endAt + 12, 4, bytesLabel(size)),
-                field('Directory at', endAt + 16, 4, offset),
-                field('Comment length', endAt + 20, 2, commentLength),
-                ...(commentLength ? [field('Comment', endAt + 22, commentLength, JSON.stringify(comment))] : []),
-            ];
-            fields.push({ name: 'End record', offset: endAt, length: 22 + commentLength, value: plural(count, 'file'), children: endFields });
+            fields.push({
+                ...field('End record', endAt, 22 + commentLength, plural(count, 'file'), 'Where programs start: it says where the directory is.', 'end of central directory record'),
+                children: endRecord(data, endAt, end),
+            });
             let directoryEnds = endAt;
             // ZIP64: its locator right before the end record, pointing to the bigger end record.
             if (endAt >= 20 && b.u32(endAt - 20) === LOCATOR) {
                 const at = u64(endAt - 12);
                 fields.push({
-                    name: 'ZIP64 locator',
-                    offset: endAt - 20,
-                    length: 20,
-                    children: [
-                        field('Signature', endAt - 20, 4, 'PK 6 7'),
-                        field('Its disk', endAt - 16, 4, b.u32(endAt - 16)),
-                        field('ZIP64 end record at', endAt - 12, 8, at),
-                        field('Disks', endAt - 4, 4, b.u32(endAt - 4)),
-                    ],
+                    ...field(
+                        'ZIP64 locator',
+                        endAt - 20,
+                        20,
+                        `Points to ${at.toLocaleString('en-US')}`,
+                        'Says where the ZIP64 end record is. Programs that don’t know ZIP64 pass over it.',
+                        'zip64 end of central directory locator'
+                    ),
+                    children: locator64(data, endAt - 20),
                 });
                 directoryEnds = endAt - 20;
                 // Its offset counts from the archive's start, which may not be the file's.
-                const at64 = at + 56 <= data.length && b.u32(at) === END64 ? at : endAt - 20 - 56 >= 0 && b.u32(endAt - 76) === END64 ? endAt - 76 : -1;
+                const at64 = at + 56 <= endAt - 20 && b.u32(at) === END64 ? at : endAt - 20 - 56 >= 0 && b.u32(endAt - 76) === END64 ? endAt - 76 : -1;
                 if (at64 < 0) warnings.push('Its ZIP64 locator points to a ZIP64 end record that isn’t there.');
                 else {
                     const recordSize = u64(at64 + 4);
                     count = u64(at64 + 32);
                     size = u64(at64 + 40);
                     offset = u64(at64 + 48);
-                    const length = Math.min(12 + recordSize, endAt - 20 - at64);
+                    const length = Math.min(Math.max(56, 12 + recordSize), endAt - 20 - at64);
                     fields.push({
-                        name: 'ZIP64 end record',
-                        offset: at64,
-                        length,
-                        value: plural(count, 'file'),
-                        children: fillGaps(
-                            data,
-                            [
-                                field('Signature', at64, 4, 'PK 6 6'),
-                                field('Its size', at64 + 4, 8, bytesLabel(recordSize)),
-                                field('Made by', at64 + 12, 2, b.u16(at64 + 12)),
-                                field('Version needed', at64 + 14, 2, b.u16(at64 + 14)),
-                                field('This disk', at64 + 16, 4, b.u32(at64 + 16)),
-                                field('Directory’s disk', at64 + 20, 4, b.u32(at64 + 20)),
-                                field('Files on this disk', at64 + 24, 8, u64(at64 + 24)),
-                                field('Files', at64 + 32, 8, count),
-                                field('Directory size', at64 + 40, 8, bytesLabel(size)),
-                                field('Directory at', at64 + 48, 8, offset),
-                            ],
+                        ...field(
+                            'ZIP64 end record',
                             at64,
-                            at64 + length,
-                            'Extensible data'
+                            length,
+                            plural(count, 'file'),
+                            'The end record again, with room for more than 65,535 files and 4 GB.',
+                            'zip64 end of central directory record'
                         ),
+                        children: endRecord64(data, at64, at64 + length),
                     });
                     directoryEnds = at64;
                 }
@@ -254,13 +202,16 @@ const parser: FormatParser = {
                 warnings.push(`Its end record says the directory is at ${offset.toLocaleString('en-US')}, but it isn’t there: its files can’t be found.`);
                 count = 0;
             }
-            if (count && directoryAt + size !== directoryEnds)
+            // A digital signature may follow the entries: the specification doesn't say whether the size counts it.
+            const signatureAt = directoryAt + size;
+            const signed = signatureAt + 6 <= directoryEnds && b.u32(signatureAt) === DIGITAL_SIGNATURE && signatureAt + 6 + b.u16(signatureAt + 4) === directoryEnds;
+            if (count && directoryAt + size !== directoryEnds && !signed)
                 warnings.push(
                     `Its directory is said to be ${bytesLabel(size)}, but it runs from ${directoryAt.toLocaleString('en-US')} to the end record at ${directoryEnds.toLocaleString('en-US')}.`
                 );
 
             // The directory.
-            const listed: Field[] = [];
+            const listed = new Listed('More entries', 'file header');
             let p = directoryAt;
             const stop = Math.min(directoryEnds, data.length);
             for (let i = 0; i < count; i++) {
@@ -281,75 +232,46 @@ const parser: FormatParser = {
                     local: b.u32(p + 42),
                     host: data[p + 5],
                     comment: name(p + 46 + n + extraLength, commentLength, !!(flags & 0x800)),
+                    attributes: b.u32(p + 38),
+                    aes: 0,
                 };
-                const extras = readExtras(p + 46 + n, extraLength, item, p + 46);
+                takeExtras(p + 46 + n, extraLength, item, p + 46);
                 items.push(item);
-                const length = 46 + n + extraLength + commentLength;
-                if (listed.length < MOST_FIELDS)
-                    listed.push({
-                        name: item.name,
-                        offset: p,
-                        length,
-                        value: `${METHODS[item.method] ?? `method ${item.method}`}, ${bytesLabel(item.size)}`,
-                        children: [
-                            field('Signature', p, 4, 'PK 1 2'),
-                            field('Made by', p + 4, 2, `${HOSTS[item.host] ?? `system ${item.host}`}, ZIP ${Math.floor(data[p + 4] / 10)}.${data[p + 4] % 10}`),
-                            field('Version needed', p + 6, 2, `${Math.floor(b.u16(p + 6) / 10)}.${b.u16(p + 6) % 10}`),
-                            field('Flags', p + 8, 2, flagText(flags), '1: encrypted; 8: sizes in a descriptor after the data; 0x800: name in UTF-8.'),
-                            field('Compression', p + 10, 2, METHODS[item.method] ?? `method ${item.method}`),
-                            field('Time', p + 12, 2, item.date.slice(11)),
-                            field('Date', p + 14, 2, item.date.slice(0, 10)),
-                            field('CRC-32', p + 16, 4, `0x${hex(item.crc)}`, 'Of the file unpacked.'),
-                            field('Packed', p + 20, 4, bytesLabel(b.u32(p + 20))),
-                            field('Size', p + 24, 4, bytesLabel(b.u32(p + 24))),
-                            field('Name length', p + 28, 2, n),
-                            field('Extra length', p + 30, 2, extraLength),
-                            field('Comment length', p + 32, 2, commentLength),
-                            field('Disk', p + 34, 2, b.u16(p + 34)),
-                            field('Internal attributes', p + 36, 2, b.u16(p + 36) & 1 ? 'text' : 'binary'),
-                            field(
-                                'External attributes',
-                                p + 38,
-                                4,
-                                `0x${hex(b.u32(p + 38))}`,
-                                item.host === 3 ? 'Unix: the mode in the top 16 bits.' : 'MS-DOS: 1 read-only, 2 hidden, 4 system, 0x10 a folder, 0x20 archive.'
-                            ),
-                            field('Header at', p + 42, 4, item.local),
-                            field('Name', p + 46, n, JSON.stringify(item.name)),
-                            ...extras,
-                            ...(commentLength ? [field('Comment', p + 46 + n + extraLength, commentLength, JSON.stringify(item.comment))] : []),
-                        ],
-                    });
+                const length = Math.min(46 + n + extraLength + commentLength, stop - p);
+                const at = p;
+                listed.add(
+                    field(item.name, p, length, `${methodName(item.method)}, ${bytesLabel(item.size)}`, 'What the directory says about one file, and where that file is.', 'central directory header'),
+                    () => centralHeader(data, at, at + length)
+                );
+                p += length;
+            }
+            if (items.length && p + 6 <= stop && b.u32(p) === DIGITAL_SIGNATURE) {
+                const length = Math.min(6 + b.u16(p + 4), stop - p);
+                listed.fields.push({
+                    ...field('Digital signature', p, length, bytesLabel(length), 'PKWARE’s signature of the directory. It isn’t checked here.', 'digital signature'),
+                    children: digitalSignature(data, p, p + length),
+                });
                 p += length;
             }
             directoryEnd = p;
-            if (listed.length)
+            if (items.length)
                 fields.push({
-                    name: 'Directory',
-                    offset: directoryAt,
-                    length: p - directoryAt,
-                    value: plural(items.length, 'file'),
-                    children:
-                        items.length > listed.length
-                            ? [
-                                  ...listed,
-                                  field(
-                                      'More entries',
-                                      listed.at(-1)!.offset + listed.at(-1)!.length,
-                                      p - listed.at(-1)!.offset - listed.at(-1)!.length,
-                                      `${(items.length - listed.length).toLocaleString('en-US')} more`
-                                  ),
-                              ]
-                            : listed,
+                    ...field(
+                        'Directory',
+                        directoryAt,
+                        p - directoryAt,
+                        plural(items.length, 'file'),
+                        'Every file listed again, after the files themselves: a program can show what’s in the archive, and go to any file, without reading it all.',
+                        'central directory structure'
+                    ),
+                    children: listed.fields,
                 });
         }
 
-        /** The extra fields from `at`, as fields; ZIP64's sizes and Info-ZIP's UTF-8 name taken into `item`. */
-        function readExtras(at: number, length: number, item: Item, nameAt: number): Field[] {
-            const out: Field[] = [];
+        /** What the extra fields from `at` say that the header has no room for, put into `item`: ZIP64's sizes, a name in UTF-8, AES. */
+        function takeExtras(at: number, length: number, item: Item, nameAt: number): void {
             const stop = Math.min(data.length, at + length);
-            let p = at;
-            while (p + 4 <= stop) {
+            for (let p = at; p + 4 <= stop;) {
                 const id = b.u16(p);
                 const size = Math.min(b.u16(p + 2), stop - p - 4);
                 const v = p + 4;
@@ -363,12 +285,9 @@ const parser: FormatParser = {
                         }
                 } else if (id === 0x7075 && size >= 5 && data[v] === 1 && b.u32(v + 1) === crc32(data.subarray(nameAt, at))) {
                     item.name = new TextDecoder().decode(data.subarray(v + 5, v + size));
-                }
-                out.push(field(`Extra: ${EXTRAS[id] ?? `0x${hex(id, 4)}`}`, p, 4 + size, bytesLabel(size)));
+                } else if (id === 0x9901 && size >= 7 && STRENGTHS[data[v + 4]]) item.aes = data[v + 4];
                 p = v + size;
             }
-            if (p < stop) out.push(field('Extra: too short for a field', p, stop - p, bytesLabel(stop - p)));
-            return out;
         }
 
         // Something before the archive only explains a directory that isn't where the end record says if the files'
@@ -382,7 +301,9 @@ const parser: FormatParser = {
         // Each file's own header, compared with the directory; then its data, unpacked.
         const entries: Entry[] = [];
         const rows: TableRow[] = [];
-        const fileFields: Field[] = [];
+        const fileFields = new Listed('More files', undefined);
+        const locked = new Set<string>();
+        let encrypted = 0;
         const budget = new Budget('Its files, unpacked');
         let overBudget = false;
         const disagree: string[] = [];
@@ -399,55 +320,70 @@ const parser: FormatParser = {
             const flags = b.u16(at + 6);
             const [n, extraLength] = [b.u16(at + 26), b.u16(at + 28)];
             const own: Item = { ...item, name: name(at + 30, n, !!(flags & 0x800)), flags, method: b.u16(at + 8), crc: b.u32(at + 14), packed: b.u32(at + 18), size: b.u32(at + 22) };
-            const extras = readExtras(at + 30 + n, extraLength, own, at + 30);
+            takeExtras(at + 30 + n, extraLength, own, at + 30);
             // Programs that go by the headers in order see the header's; those that go by the directory, its.
             const differences = [
                 own.name !== item.name ? `its name (${JSON.stringify(own.name)})` : '',
-                own.method !== item.method ? `how it’s compressed (${METHODS[own.method] ?? own.method})` : '',
+                own.method !== item.method ? `how it’s compressed (${methodName(own.method)})` : '',
                 !(flags & 8) && own.crc !== item.crc ? 'its CRC' : '',
                 !(flags & 8) && (own.packed !== item.packed || own.size !== item.size) ? `its sizes (${bytesLabel(own.packed)} packed, ${bytesLabel(own.size)})` : '',
             ].filter(Boolean);
             if (differences.length) disagree.push(`${item.name}: its own header gives ${differences.join(', ')}`);
             const dataAt = at + 30 + n + extraLength;
             let dataEnd = dataAt + item.packed;
-            const children: Field[] = [
-                {
-                    name: 'Header',
-                    offset: at,
-                    length: Math.min(30 + n + extraLength, data.length - at),
-                    children: [
-                        field('Signature', at, 4, 'PK 3 4'),
-                        field('Version needed', at + 4, 2, `${Math.floor(b.u16(at + 4) / 10)}.${b.u16(at + 4) % 10}`),
-                        field('Flags', at + 6, 2, flagText(flags)),
-                        field('Compression', at + 8, 2, METHODS[own.method] ?? `method ${own.method}`),
-                        field('Time', at + 10, 2, dosDateTime(b.u16(at + 12), b.u16(at + 10)).slice(11)),
-                        field('Date', at + 12, 2, dosDateTime(b.u16(at + 12), b.u16(at + 10)).slice(0, 10)),
-                        field('CRC-32', at + 14, 4, `0x${hex(own.crc)}`, flags & 8 ? 'In the descriptor after the data.' : undefined),
-                        field('Packed', at + 18, 4, bytesLabel(b.u32(at + 18))),
-                        field('Size', at + 22, 4, bytesLabel(b.u32(at + 22))),
-                        field('Name length', at + 26, 2, n),
-                        field('Extra length', at + 28, 2, extraLength),
-                        field('Name', at + 30, n, JSON.stringify(own.name)),
-                        ...extras,
-                    ],
-                },
-            ];
             if (dataEnd > data.length) {
                 warnings.push(`${item.name}’s data runs past the end of the file: it’s been cut short.`);
                 dataEnd = data.length;
             }
-            if (item.packed) children.push(field('Data', dataAt, dataEnd - dataAt, `${bytesLabel(dataEnd - dataAt)}, ${METHODS[item.method] ?? `method ${item.method}`}`));
-            // The descriptor, with or without its signature, and 8-byte sizes in ZIP64.
+            // The descriptor: its signature was left out at first, and its sizes are 8 bytes in ZIP64, which nothing says
+            // outright. The layout with the directory's values in it is the one; failing that, what the header suggests.
+            const packedEnd = dataEnd;
+            let after: { signed: boolean; wide: boolean } | null = null;
             if (flags & 8 && !item.unknown && dataEnd + 12 <= data.length) {
-                const signed = b.u32(dataEnd) === DESCRIPTOR ? 4 : 0;
-                const wide = item.packed > 0xffffffff || item.size > 0xffffffff;
-                const length = signed + 4 + (wide ? 16 : 8);
-                children.push({ name: 'Descriptor', offset: dataEnd, length, value: `CRC 0x${hex(b.u32(dataEnd + signed))}`, note: 'The CRC and sizes, written after the data.' });
-                dataEnd += length;
+                const matches = [true, false]
+                    .flatMap((signed) => [false, true].map((wide) => ({ signed, wide })))
+                    .find(({ signed, wide }) => {
+                        const p = dataEnd + (signed ? 4 : 0);
+                        if ((signed && b.u32(dataEnd) !== DESCRIPTOR) || p + (wide ? 20 : 12) > data.length || b.u32(p) !== item.crc) return false;
+                        return wide ? u64(p + 4) === item.packed && u64(p + 12) === item.size : b.u32(p + 4) === item.packed && b.u32(p + 8) === item.size;
+                    });
+                const signed = b.u32(dataEnd) === DESCRIPTOR;
+                const wide = b.u32(at + 18) === 0xffffffff && b.u32(at + 22) === 0xffffffff;
+                if (matches) after = matches;
+                else if (![LOCAL, CENTRAL].includes(b.u32(dataEnd)) && dataEnd + (signed ? 4 : 0) + (wide ? 20 : 12) <= data.length) {
+                    after = { signed, wide };
+                    disagree.push(`${item.name}: the descriptor after its data gives another CRC or other sizes`);
+                }
+                if (after) dataEnd += (after.signed ? 4 : 0) + (after.wide ? 20 : 12);
             }
             item.dataAt = dataAt;
             item.end = dataEnd;
-            if (fileFields.length < MOST_FIELDS) fileFields.push({ name: item.name, offset: at, length: dataEnd - at, value: bytesLabel(item.size), children });
+            const whole = field(item.name, at, dataEnd - at, `${bytesLabel(item.size)}, ${methodName(item.method)}`, 'One file: its header, then its data.', 'file');
+            fileFields.add(whole, () => {
+                const headerEnd = Math.min(dataAt, data.length);
+                return [
+                    {
+                        ...field('Header', at, headerEnd - at, own.name, 'What the file is, and how it’s packed. The directory says the same again.', 'local file header'),
+                        children: localHeader(data, at, headerEnd),
+                    },
+                    ...(packedEnd > dataAt ? dataFields(data, dataAt, packedEnd, item) : []),
+                    ...(after
+                        ? [
+                              {
+                                  ...field(
+                                      'Descriptor',
+                                      packedEnd,
+                                      dataEnd - packedEnd,
+                                      `CRC ${h(b.u32(packedEnd + (after.signed ? 4 : 0)), 8)}`,
+                                      'The CRC and sizes, written after the data: the archive was made in one go, without going back to fill in the header.',
+                                      'data descriptor'
+                                  ),
+                                  children: descriptor(data, packedEnd, after.signed, after.wide),
+                              },
+                          ]
+                        : []),
+                ];
+            });
 
             // What a careless extractor would do with the name.
             const path = item.name.replace(/\\/g, '/');
@@ -462,7 +398,10 @@ const parser: FormatParser = {
                 continue;
             }
             if (item.flags & 1) {
-                rows.push(row(item, 'encrypted: not taken out'));
+                encrypted++;
+                const cipher = item.aes ? STRENGTHS[item.aes] : item.flags & 0x40 ? 'PKWARE’s strong encryption' : 'PKWARE’s old cipher, which is weak';
+                locked.add(cipher);
+                rows.push(row(item, `encrypted (${cipher}): not taken out`));
                 continue;
             }
             if (item.unknown) {
@@ -471,7 +410,7 @@ const parser: FormatParser = {
             }
             if (!UNPACKED.has(item.method)) {
                 counts.skipped++;
-                rows.push(row(item, `${METHODS[item.method] ?? `method ${item.method}`} isn’t unpacked here`));
+                rows.push(row(item, `${methodName(item.method)} isn’t unpacked here`));
                 continue;
             }
             if (overBudget) {
@@ -483,7 +422,7 @@ const parser: FormatParser = {
             try {
                 budget.take(item.size);
                 const limit = Math.min(item.size, MAX_BYTES);
-                out = item.method === 0 ? packed : item.method === 8 ? inflate(packed, item.size, limit, { raw: true }) : explode(packed, item.size, limit).data;
+                out = unpack(item, packed, limit);
             } catch (e) {
                 if (e instanceof TooBig && e.message.includes('Its files, unpacked')) {
                     overBudget = true;
@@ -506,7 +445,15 @@ const parser: FormatParser = {
                 counts.failed++;
                 warnings.push(`${item.name} unpacks to ${bytesLabel(out.length)}, not the ${bytesLabel(item.size)} it says.`);
             }
-            if (crc32(out) !== item.crc) counts.crc++;
+            const right = crc32(out) === item.crc;
+            if (!right) counts.crc++;
+            whole.value += right ? ', matches its CRC' : ', doesn’t match its CRC';
+            // Unix's links are files holding what they lead to. One leading out, then a file put "inside" it, writes there.
+            if (isLink(item.host, item.attributes) && out.length < 4096) {
+                const target = new TextDecoder().decode(out);
+                note ||= `a symbolic link to ${target}`;
+                if (leadsOut(path, target)) warnings.push(`${item.name} is a symbolic link to ${target}, outside the folder it’s extracted to: a file extracted through it would be written there.`);
+            }
             entries.push({ name: path.replace(/^\/+/, ''), label: path, offset: at, size: out.length, data: out, meta: { Date: item.date } });
             rows.push(row(item, note));
         }
@@ -532,9 +479,25 @@ const parser: FormatParser = {
         if (overlaps) warnings.push(`${plural(overlaps, 'file')} ${overlaps === 1 ? 'overlaps' : 'overlap'} the one before: they share data, as a zip bomb’s do, or the archive is damaged.`);
 
         // Files' headers the directory doesn't list: what a program going by the directory never shows.
-        const filesEnd = endAt < 0 ? (spans.at(-1)?.end ?? data.length) : directoryAt;
+        const block = endAt >= 0 && items.length ? signingBlock(data, directoryAt) : null;
+        if (block) {
+            fields.push({
+                ...field(
+                    'APK signing block',
+                    block.at,
+                    directoryAt - block.at,
+                    block.schemes.length ? `Signature version ${block.schemes.join(', ')}` : 'No signature known here',
+                    'What Android signs an app with: it covers the whole file but itself. The signatures aren’t checked here.',
+                    'APK Signing Block'
+                ),
+                children: block.fields,
+            });
+            block.certificates.forEach((c, i) => entries.push({ name: null, label: `Signer’s certificate ${i + 1}`, offset: c.at, size: c.data.length, data: c.data, format: 'x509' }));
+        }
+        const filesEnd = endAt < 0 ? (spans.at(-1)?.end ?? data.length) : (block?.at ?? directoryAt);
         const hidden: string[] = [];
         let covered = base;
+        let shown = 0;
         const claimed = new Set(spans.map((x) => base + x.local));
         for (const s of [...spans, null]) {
             const to = s ? base + s.local : filesEnd;
@@ -543,6 +506,29 @@ const parser: FormatParser = {
                 const n = b.u16(at + 26);
                 if (at + 30 + n > to) continue;
                 hidden.push(name(at + 30, n, !!(b.u16(at + 6) & 0x800)));
+                // Its fields: its data too, when its header says how much there is and that fits before what's listed.
+                if (endAt < 0 || at < shown || hidden.length > MOST_FILES) continue;
+                const dataAt = Math.min(at + 30 + n + b.u16(at + 28), to);
+                const [flags, method, packed] = [b.u16(at + 6), b.u16(at + 8), b.u32(at + 18)];
+                const whole = !(flags & 8) && dataAt + packed <= to;
+                shown = whole ? dataAt + packed : dataAt;
+                fileFields.add(
+                    field(
+                        hidden.at(-1)!,
+                        at,
+                        shown - at,
+                        'Not in the directory',
+                        'A file the directory doesn’t list: programs going by the directory don’t show it, and it isn’t taken out here.',
+                        'file'
+                    ),
+                    () => [
+                        {
+                            ...field('Header', at, dataAt - at, hidden.at(-1)!, 'What the file is, and how it’s packed.', 'local file header'),
+                            children: localHeader(data, at, dataAt),
+                        },
+                        ...(whole && packed ? dataFields(data, dataAt, shown, { flags, method, aes: 0 }) : []),
+                    ]
+                );
             }
             if (s) covered = Math.max(covered, s.end!);
         }
@@ -550,12 +536,12 @@ const parser: FormatParser = {
             warnings.push(
                 `${plural(hidden.length, 'file')} ${hidden.length === 1 ? 'is' : 'are'} in it that the directory doesn’t list, which programs going by the directory never show: ${hidden
                     .slice(0, 5)
-                    .map((h) => JSON.stringify(h))
+                    .map((x) => JSON.stringify(x))
                     .join(', ')}.`
             );
 
         if (!sniffZip(data) && !items.length) throw new Error('This isn’t a ZIP archive: it has what looks like an end record, but no files where it says.');
-        if (fileFields.length) fields.push(...fileFields);
+        fields.push(...fileFields.fields);
         // Bytes before its first file (or its directory, when it has no files): a self-extractor's program, or worse.
         const first = Math.min(spans.length ? base + spans[0].local : Infinity, endAt >= 0 ? directoryAt : Infinity);
         if (Number.isFinite(first) && first > 0)
@@ -569,19 +555,26 @@ const parser: FormatParser = {
                 )
             );
 
-        const kind = items.some((x) => x.name === 'META-INF/MANIFEST.MF')
-            ? 'Java archive (.jar)'
-            : items.some((x) => x.name === '[Content_Types].xml')
-              ? 'Office document (Office Open XML)'
-              : items[0]?.name === 'mimetype'
-                ? `OpenDocument or EPUB (${new TextDecoder().decode(entries.find((e) => e.name === 'mimetype')?.data.subarray(0, 80) ?? new Uint8Array(0)) || 'its type unread'})`
-                : items.some((x) => x.name === 'AndroidManifest.xml')
-                  ? 'Android app (.apk)'
-                  : '';
+        const has = (file: string) => items.some((x) => x.name === file);
+        // Apps signed as .jar files are have a META-INF/MANIFEST.MF too. The SDK's android.jar has an app's manifest, but
+        // Java's classes: an app has them as .dex.
+        const kind =
+            has('AndroidManifest.xml') && !items.some((x) => x.name.endsWith('.class'))
+                ? has('classes.jar')
+                    ? 'Android library (.aar)'
+                    : 'Android app (.apk)'
+                : has('META-INF/MANIFEST.MF')
+                  ? 'Java archive (.jar)'
+                  : has('[Content_Types].xml')
+                    ? 'Office document (Office Open XML)'
+                    : items[0]?.name === 'mimetype'
+                      ? `OpenDocument or EPUB (${new TextDecoder().decode(entries.find((e) => e.name === 'mimetype')?.data.subarray(0, 80) ?? new Uint8Array(0)) || 'its type unread'})`
+                      : '';
         // A sprite's frames (the Remastered Collection's TGAs and their placements): played as the animation they are.
         const sequence = spriteSequence(entries);
         if (sequence) warnings.push(...sequence.warnings);
-        const methods = [...new Set(items.map((x) => METHODS[x.method] ?? `method ${x.method}`))];
+        const methods = [...new Set(items.map((x) => methodName(x.method)))];
+        const unpacked = [...UNPACKED].map(methodName);
         const hosts = [...new Set(items.map((x) => HOSTS[x.host] ?? `system ${x.host}`))];
         const stem = (context.name ?? context.label ?? 'archive').replace(/^.*[\\/]/, '');
         const files: Preview = {
@@ -605,13 +598,15 @@ const parser: FormatParser = {
                 ['Compression', methods.join(', ') || 'none'],
                 ...(endAt >= 0 && items.length ? [['Made on', hosts.join(', ')] as [string, string]] : []),
                 ...(counts.skipped
-                    ? [['Not unpacked', `${plural(counts.skipped, 'file')}, in ${methods.filter((m) => !['stored', 'Deflate', 'PKWARE DCL implode'].includes(m)).join(' and ')}`] as [string, string]]
+                    ? [['Not unpacked', `${plural(counts.skipped, 'file')}, in ${methods.filter((m) => !unpacked.includes(m) && m !== methodName(99)).join(' and ')}`] as [string, string]]
                     : []),
+                ...(encrypted ? [['Encrypted', `${plural(encrypted, 'file')}, with ${[...locked].join(' and ')}`] as [string, string]] : []),
+                ...(block?.schemes.length ? [['Signed', `as an Android app, signature version ${block.schemes.join(', ')}`] as [string, string]] : []),
                 ...(base > 0 ? [['Before it', `${bytesLabel(base)}: ${stem} is a self-extracting archive, or has something in front`] as [string, string]] : []),
                 ...(comment ? [['Comment', comment] as [string, string]] : []),
                 ...(sequence ? [sequence.summary] : []),
             ],
-            fields: fillGaps(data, fields, 0, end, 'Not pointed to'),
+            fields: fillGaps(data, fields, 0, end, 'Not pointed to').map(explained),
             preview: sequence
                 ? {
                       kind: 'stack',
@@ -628,12 +623,63 @@ const parser: FormatParser = {
     },
 };
 
-function flagText(flags: number): string {
-    return (
-        [flags & 1 ? 'encrypted' : '', flags & 8 ? 'sizes after the data' : '', flags & 0x40 ? 'strong encryption' : '', flags & 0x800 ? 'UTF-8 name' : '', flags & 0x2000 ? 'directory encrypted' : '']
-            .filter(Boolean)
-            .join(', ') || 'none'
-    );
+/** Files as fields: each with its parts while there's room, then each by itself, then the rest as one. */
+class Listed {
+    fields: Field[] = [];
+    private budget = new FieldBudget();
+    private more: Field | null = null;
+    private left = 0;
+
+    constructor(
+        private rest: string,
+        private term: string | undefined
+    ) {
+        this.budget.left = MOST_FIELDS;
+    }
+
+    add(whole: Field, parts: () => Field[]): void {
+        // Fields for files go in the directory's order, which needn't be theirs in the archive: only the directory's
+        // own entries, one after another, can be put together.
+        if (this.fields.length >= MOST_FILES && this.term) {
+            if (!this.more) this.fields.push((this.more = field(this.rest, whole.offset, 0, '', 'More of the same: an archive this big has more than are shown one by one.', this.term)));
+            this.more.length = whole.offset + whole.length - this.more.offset;
+            this.more.value = `${(++this.left).toLocaleString('en-US')} more`;
+            return;
+        }
+        if (this.budget.open) {
+            whole.children = parts();
+            this.budget.take(whole);
+        } else whole.note = `${whole.note} Its parts aren’t shown: the archive has too many files to show them all.`;
+        this.fields.push(whole);
+    }
+}
+
+const GAPS: Record<string, string> = {
+    Zeros: 'Zeros nothing in the archive points to: room left to put what follows at a round place.',
+    'Not pointed to': 'Nothing in the archive says what this is, so programs pass over it. An archive changed in place can leave what was there before.',
+};
+const explained = (f: Field): Field => (!f.note && GAPS[f.name] ? { ...f, note: GAPS[f.name] } : f);
+
+function unpack(item: Item, packed: Uint8Array, limit: number): Uint8Array {
+    if (item.method === 0) return packed;
+    if (item.method === 8) return inflate(packed, item.size, limit, { raw: true });
+    if (item.method === 10) return explode(packed, item.size, limit).data;
+    // LZMA: the version of its SDK, its properties' size (5) and the properties, before the data.
+    const size = packed.length >= 9 ? packed[2] | (packed[3] << 8) : 0;
+    if (size !== 5) throw new Error(`its LZMA properties are said to be ${bytesLabel(size)}: they’re 5.`);
+    return unlzma(lzmaProperties(packed.subarray(4, 9)), packed.subarray(9), item.size, limit).data;
+}
+
+/** Whether a link at `path` leads out of the folder the archive is extracted to. */
+function leadsOut(path: string, target: string): boolean {
+    if (/^\/|^[A-Za-z]:/.test(target)) return true;
+    let depth = path.split('/').filter((s) => s && s !== '.').length - 1;
+    for (const part of target.split('/')) {
+        if (part === '..') depth--;
+        else if (part && part !== '.') depth++;
+        if (depth < 0) return true;
+    }
+    return false;
 }
 
 function row(item: Item, note: string): TableRow {
@@ -643,7 +689,7 @@ function row(item: Item, note: string): TableRow {
             name: item.name,
             size: item.size.toLocaleString('en-US'),
             packed: item.packed.toLocaleString('en-US'),
-            method: METHODS[item.method] ?? `method ${item.method}`,
+            method: methodName(item.method),
             date: item.date,
             note,
         },

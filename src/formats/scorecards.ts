@@ -353,9 +353,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     zip: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'stored, Deflate and DCL implode; ZIP64; every header compared with the directory',
-        missing: 'other methods (BZIP2, LZMA) and encryption',
-        against: 'Python’s zipfile, and the installers’ ZIPs',
+        reads: 'stored, Deflate, DCL implode and LZMA; ZIP64; every header compared with the directory; extra fields; Android’s signing block',
+        missing: 'other methods (bzip2, Deflate64, xz) and decryption; signatures aren’t checked',
+        against: 'zipdetails, field by field; Python’s zipfile, and the installers’ ZIPs',
     },
     'sprite-meta': {
         depth: 'thorough',
