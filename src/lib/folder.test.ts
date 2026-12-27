@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { folderFromDrop, folderFromInput, MAX_FOLDER_FILES } from './folder';
+import { folderFromDrop, folderFromInput, MAX_FOLDER_FILES, namedIn } from './folder';
 
 /** A File as <input webkitdirectory> gives it: its path from the folder picked, that folder's name first. */
 function picked(path: string): File {
@@ -56,5 +56,23 @@ describe('Folders', () => {
         const folder = (await folderFromDrop([dirEntry('Big', many, 1000)]))!;
         expect(folder.files.length).toBe(MAX_FOLDER_FILES);
         expect(folder.cut).toBe(true);
+    });
+});
+
+describe('The files another looks for in its folder', () => {
+    const files = ['Game/disc.cue', 'Game/Disc.BIN', 'Other/disc.bin', 'Data/palette.pal', 'A/track.wav', 'B/track.wav'].map((path) => ({ path, file: new File(['x'], path) }));
+    const found = (path: string, ...names: string[]) => namedIn(files, path, names).map((f) => f.path);
+
+    it('are those of the same folder first, whatever the case of their names', () => {
+        expect(found('Game/disc.cue', 'disc.bin')).toEqual(['Game/Disc.BIN']);
+        expect(found('Other/disc.cue', 'disc.bin')).toEqual(['Other/disc.bin']);
+    });
+
+    it('are from elsewhere only when there’s one of the name', () => {
+        expect(found('Game/disc.cue', 'PALETTE.PAL', 'track.wav', 'none.bin')).toEqual(['Data/palette.pal']);
+    });
+
+    it('never include the file itself', () => {
+        expect(found('Game/disc.cue', 'disc.cue')).toEqual([]);
     });
 });

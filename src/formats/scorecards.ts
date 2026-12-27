@@ -161,8 +161,22 @@ export const SCORECARDS: Record<string, Scorecard> = {
         depth: 'solid',
         checked: 'reference',
         reads: 'every descriptor, both path tables, every directory and file, Joliet’s names, Rock Ridge’s names, owners, permissions and links, extended attributes, CD-ROM XA’s attributes, El Torito’s boot catalog and images',
-        missing: 'UDF’s own structures (a DVD is read by its ISO 9660 side), files compressed with zisofs, and raw CD images (.bin, 2,352-byte sectors)',
+        missing: 'UDF’s own structures (a DVD is read by its ISO 9660 side), and files compressed with zisofs',
         against: 'isoinfo and 7-Zip, on images genisoimage and xorriso made and on two PlayStation discs',
+    },
+    'cd-raw': {
+        depth: 'solid',
+        checked: 'real files',
+        reads: 'every sector of modes 0, 1 and 2 and CD-ROM XA’s forms, its checksum and error correction checked; the data as an .iso, the audio as WAV',
+        missing: 'an image of only audio isn’t recognized (its .cue opens it); subchannels are marked, not read',
+        against: 'a homebrew PlayStation disc and a homebrew Saturn one, whose every sector’s codes match; no real image with subchannels, or with both data and audio, was at hand',
+    },
+    cue: {
+        depth: 'solid',
+        checked: 'real files',
+        reads: 'every command; tracks taken out of raw images and CD-quality WAVs',
+        missing: 'tracks inside AIFF, MP3 and other WAV files, CD-Text files, and the variants only cdrdao writes',
+        against: 'three of libcdio’s test discs and a homebrew Saturn game’s; their audio against Python’s wave module',
     },
     big: { depth: 'thorough', checked: 'real files', reads: 'the header, every record, the tool’s mark and the gaps', against: 'Generals’ 18 archives and Red Alert 3’s 43' },
     refpack: {

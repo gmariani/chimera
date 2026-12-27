@@ -19,6 +19,8 @@ interface LibraryState {
     files: SessionFile[];
     /** Adds a file and what's inside it; resolves to how many files it brought. */
     add(name: string, data: Uint8Array, how?: SessionFile['how']): Promise<number>;
+    /** Adds several files for others to use, which look again once, when all are in. */
+    addAll(files: { name: string; data: Uint8Array }[]): Promise<void>;
     remove(id: string): void;
     /** The id of the file in the session with these bytes, if it's there. */
     idOf(data: Uint8Array): string | undefined;
@@ -39,7 +41,8 @@ export function LibraryProvider({ names: userNames, children }: { names: readonl
     // One array for as long as neither list changes.
     const names = useMemo(() => (learned.length ? [...userNames, ...learned] : userNames), [userNames, learned]);
 
-    const add = useCallback(async (name: string, data: Uint8Array, how: SessionFile['how'] = 'added') => {
+    /** Adds a file without telling the formats that use others to look again. */
+    const put = useCallback(async (name: string, data: Uint8Array, how: SessionFile['how']) => {
         let result;
         try {
             result = await engine.add(name, data, how);
@@ -56,9 +59,25 @@ export function LibraryProvider({ names: userNames, children }: { names: readonl
         }
         ids.current.set(data, result.file.id);
         setSession((s) => [...s, result.file!]);
-        setVersion((v) => v + 1);
         return result.brought;
     }, []);
+
+    const add = useCallback(
+        async (name: string, data: Uint8Array, how: SessionFile['how'] = 'added') => {
+            const brought = await put(name, data, how);
+            if (brought) setVersion((v) => v + 1);
+            return brought;
+        },
+        [put]
+    );
+
+    const addAll = useCallback(
+        async (files: { name: string; data: Uint8Array }[]) => {
+            const brought = await Promise.all(files.map((f) => put(f.name, f.data, 'added')));
+            if (brought.some(Boolean)) setVersion((v) => v + 1);
+        },
+        [put]
+    );
 
     const remove = useCallback((id: string) => {
         for (const [data, owner] of ids.current) if (owner === id) ids.current.delete(data);
@@ -70,7 +89,7 @@ export function LibraryProvider({ names: userNames, children }: { names: readonl
     const idOf = useCallback((data: Uint8Array) => ids.current.get(data), []);
     const dataOf = useCallback((id: string) => [...ids.current].find(([, owner]) => owner === id)?.[0], []);
 
-    const value = useMemo(() => ({ names, version, files: session, add, remove, idOf, dataOf }), [names, version, session, add, remove, idOf, dataOf]);
+    const value = useMemo(() => ({ names, version, files: session, add, addAll, remove, idOf, dataOf }), [names, version, session, add, addAll, remove, idOf, dataOf]);
     return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;
 }
 

@@ -4652,6 +4652,106 @@ export function isoRockRidge({ rockRidge = true, xa = false } = {}): Uint8Array 
     return out;
 }
 
+/** GF(2⁸) by x⁸ + x⁴ + x³ + x² + 1, for a CD's error correction: twice a value, and a third of it. */
+const twiceOf = (v: number) => ((v << 1) ^ (v & 0x80 ? 0x11d : 0)) & 0xff;
+const THIRDS = (() => {
+    const thirds = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) thirds[twiceOf(v) ^ v] = v;
+    return thirds;
+})();
+
+/** One data sector as a CD holds it: ECMA-130's mode 1, or CD-ROM XA's mode 2 with a subheader, in the form it says. */
+export function cdSector(address: number, data: Uint8Array, subheader?: [file: number, channel: number, submode: number, coding: number]): Uint8Array {
+    const s = new Uint8Array(2352);
+    const bcd = (v: number) => (Math.floor(v / 10) << 4) | (v % 10);
+    s.fill(0xff, 1, 11);
+    s.set([bcd(Math.floor(address / 4500)), bcd(Math.floor(address / 75) % 60), bcd(address % 75), subheader ? 2 : 1], 12);
+    const edc = (from: number, to: number) => {
+        let crc = 0;
+        for (let i = from; i < to; i++) {
+            crc ^= s[i];
+            for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0xd8018001 : crc >>> 1;
+        }
+        s.set(u32(crc >>> 0), to);
+    };
+    if (subheader) {
+        s.set([...subheader, ...subheader], 16);
+        s.set(data, 24);
+        if (subheader[2] & 0x20) {
+            edc(16, 2348);
+            return s;
+        }
+        edc(16, 2072);
+    } else {
+        s.set(data, 16);
+        edc(0, 2064);
+    }
+    // P and Q (annex A): each vector's two parity bytes make its sum 0, plain and weighted by powers of 2.
+    const header = s.slice(12, 16);
+    if (subheader) s.fill(0, 12, 16);
+    const parity = (places: number[], first: number, second: number) => {
+        let [sum, weighted] = [0, 0];
+        for (const p of places) [sum, weighted] = [sum ^ s[p], twiceOf(weighted) ^ s[p]];
+        weighted = twiceOf(twiceOf(weighted));
+        s[first] = THIRDS[sum ^ weighted];
+        s[second] = sum ^ s[first];
+    };
+    const byte = (word: number, half: number) => 12 + word * 2 + half;
+    for (const half of [0, 1])
+        for (let c = 0; c < 43; c++)
+            parity(
+                Array.from({ length: 24 }, (_, m) => byte(43 * m + c, half)),
+                byte(1032 + c, half),
+                byte(1075 + c, half)
+            );
+    for (const half of [0, 1])
+        for (let d = 0; d < 26; d++)
+            parity(
+                Array.from({ length: 43 }, (_, m) => byte((44 * m + 43 * d) % 1118, half)),
+                byte(1118 + d, half),
+                byte(1144 + d, half)
+            );
+    s.set(header, 12);
+    return s;
+}
+
+/**
+ * A raw CD image: an .iso's sectors as the disc holds them (mode 1, or CD-ROM XA's form 1), then, with `audio`, that
+ * many sectors of a 441 Hz tone, as an audio track is. XA's has a sector of form 2 in the system area, as PlayStation's have.
+ */
+export function rawDisc(iso: Uint8Array, { xa = false, audio = 0 } = {}): Uint8Array {
+    const count = iso.length / 2048;
+    const out = new Uint8Array((count + audio) * 2352);
+    for (let i = 0; i < count; i++) {
+        const data = iso.subarray(i * 2048, (i + 1) * 2048);
+        out.set(cdSector(150 + i, data, xa ? [0, 0, i === 15 ? 0x20 : 8, 0] : undefined), i * 2352);
+    }
+    const sound = new DataView(out.buffer, count * 2352);
+    for (let i = 0; i < audio * 588; i++) for (const side of [0, 2]) sound.setInt16(i * 4 + side, Math.round(8000 * Math.sin((2 * Math.PI * i) / 100)), true);
+    return out;
+}
+
+/** A cue sheet for the raw CD image sample: its data track, and its audio one after a gap of 2 sectors. */
+export const cueSheet = (): Uint8Array =>
+    Uint8Array.from(
+        text(
+            [
+                'REM GENRE Test',
+                'TITLE "Chimera sample disc"',
+                'FILE "disc-raw.bin" BINARY',
+                '  TRACK 01 MODE2/2352',
+                '    INDEX 01 00:00:00',
+                '  TRACK 02 AUDIO',
+                '    TITLE "A4, near enough"',
+                '    PERFORMER "A sine wave"',
+                '    FLAGS DCP',
+                '    INDEX 00 00:00:25',
+                '    INDEX 01 00:00:27',
+                '',
+            ].join('\r\n')
+        )
+    );
+
 // Windows shortcuts
 
 /**
@@ -5768,6 +5868,13 @@ export function samples(): Sample[] {
             about: 'Disc image (ISO 9660) with CD-ROM XA’s attributes, as a PlayStation disc has: a folder and a text file',
             data: isoRockRidge({ rockRidge: false, xa: true }),
         },
+        {
+            name: 'disc-raw.bin',
+            format: 'cd-raw',
+            about: 'Raw CD image (2,352 bytes per sector): the CD-ROM XA disc above in mode 2, then a tenth of a second of audio',
+            data: rawDisc(isoRockRidge({ rockRidge: false, xa: true }), { xa: true, audio: 8 }),
+        },
+        { name: 'disc-raw.cue', format: 'cue', about: 'Cue sheet for the raw CD image above: its data track, then its audio after a gap', data: cueSheet() },
         { name: 'generals.big', format: 'big', about: 'EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark', data: bigGenerals() },
         { name: 'redalert3.big', format: 'big', about: 'EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64', data: bigRedAlert3() },
         { name: 'refpack-packed.ini', format: 'refpack', about: 'An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them', data: refPackedIni() },

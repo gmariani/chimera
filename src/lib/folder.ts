@@ -26,6 +26,16 @@ export interface OpenFolder {
 export const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
+/**
+ * The folder's files that go by these names, for the one at `path` that looked for them (a cue sheet's .bin, a map's
+ * tiles): the one in the same folder, or else the only one there is. Of several elsewhere, none can be told to be right.
+ */
+export function namedIn(files: FolderFile[], path: string, names: readonly string[]): FolderFile[] {
+    const wanted = new Map<string, FolderFile[]>(names.map((n) => [n.toLowerCase(), []]));
+    for (const f of files) if (f.path !== path) wanted.get(nameOf(f.path).toLowerCase())?.push(f);
+    return [...wanted.values()].flatMap((found) => found.find((f) => folderOf(f.path) === folderOf(path)) ?? (found.length === 1 ? found : []));
+}
+
 const collator = new Intl.Collator('en-US', { numeric: true, sensitivity: 'base' });
 
 /** By folder, then by name, numbers in order ("2" before "10"). */

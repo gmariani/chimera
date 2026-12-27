@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from 'react-bootstrap';
 import { engine } from './engine';
 import { EngineNotices } from './components/EngineNotices';
@@ -11,7 +11,7 @@ import { LaunchHandler, type Incoming } from './components/LaunchHandler';
 import { OpenPanel } from './components/OpenPanel';
 import { SupportNotice } from './components/SupportNotice';
 import { TopBar } from './components/TopBar';
-import { folderOf, nameOf, type FolderFile, type OpenFolder } from './lib/folder';
+import { folderOf, namedIn, nameOf, type FolderFile, type OpenFolder } from './lib/folder';
 import type { OpenFile } from './lib/inspect';
 import { LibraryProvider, useLibrary } from './lib/library';
 import { PaletteProvider } from './lib/palettes';
@@ -36,20 +36,60 @@ function storeNames(names: string[]) {
     }
 }
 
+const NONE: readonly string[] = [];
+
+/** The most files added from a folder for one file, which may name any number. */
+const MOST_COMPANIONS = 500;
+
 /**
- * A file opened from a folder is in the files in use while it's open, as any opened file is; moving on to another file
- * of the folder takes it out, so looking through a folder doesn't keep every file looked at.
+ * A file opened from a folder is in the files in use while it's open, as any opened file is, and so are the folder's
+ * files it looked for and didn't find (`missing`: a cue sheet's .bin). Moving on to another file of the folder takes
+ * them out, so looking through a folder doesn't keep every file looked at.
  */
-function FolderFilesInUse({ root }: { root: OpenFile | undefined }) {
-    const { idOf, remove } = useLibrary();
+function FolderFilesInUse({ root, folder, missing }: { root: OpenFile | undefined; folder: OpenFolder | null; missing: readonly string[] }) {
+    const { addAll, idOf, remove } = useLibrary();
     const last = useRef<OpenFile | undefined>(undefined);
+    /** What was read from the folder for the open file, by path: each only once, so one the user takes out stays out. */
+    const brought = useRef(new Map<string, Uint8Array | null>());
     useEffect(() => {
         const before = last.current;
         last.current = root;
-        if (before?.path === undefined || before === root || before.data === root?.data) return;
-        const id = idOf(before.data);
-        if (id) remove(id);
+        if (before === root || (before && before.data === root?.data)) return;
+        const done = [...brought.current.values()];
+        brought.current = new Map();
+        for (const data of [before?.path === undefined ? null : before.data, ...done]) {
+            const id = data && idOf(data);
+            if (id) remove(id);
+        }
     }, [root, idOf, remove]);
+
+    useEffect(() => {
+        if (!folder || root?.path === undefined || !missing.length) return;
+        const mine = brought.current;
+        const found = namedIn(folder.files, root.path, missing)
+            .filter((f) => !mine.has(f.path))
+            .slice(0, Math.max(0, MOST_COMPANIONS - mine.size));
+        if (!found.length) return;
+        for (const f of found) mine.set(f.path, null);
+        void (async () => {
+            const files: { name: string; data: Uint8Array }[] = [];
+            for (const f of found) {
+                // One that can't be read stays among those not found.
+                const data = await engine.read(f.file).catch(() => null);
+                if (brought.current !== mine) return;
+                if (!data) continue;
+                mine.set(f.path, data);
+                files.push({ name: nameOf(f.path), data });
+            }
+            await addAll(files);
+            // Another file was opened while these were going in.
+            if (brought.current === mine) return;
+            for (const { data } of files) {
+                const id = idOf(data);
+                if (id) remove(id);
+            }
+        })();
+    }, [root, folder, missing, addAll, idOf, remove]);
     return null;
 }
 
@@ -64,6 +104,10 @@ export function App() {
     const [incoming, setIncoming] = useState<Incoming | null>(null);
     const [reading, setReading] = useState<string | null>(null);
     const [folderError, setFolderError] = useState<string | null>(null);
+    /** The files looked for and not found, by the open one or one inside it, and which file that was. */
+    const [missing, setMissing] = useState<{ root: OpenFile | undefined; names: readonly string[] }>({ root: undefined, names: NONE });
+    const root = trail[0];
+    const noteMissing = useCallback((names: readonly string[]) => setMissing({ root, names }), [root]);
     const [folderMemory, setFolderMemory] = useState<ViewMemory>(() => new Map());
     const current = trail.at(-1);
     // The file the trail starts from is the folder's when it has a path in it.
@@ -137,7 +181,7 @@ export function App() {
             <PaletteProvider>
                 <div className='page'>
                     <LaunchHandler onOpen={(file) => setTrail([file])} onIncoming={setIncoming} />
-                    <FolderFilesInUse root={trail[0]} />
+                    <FolderFilesInUse root={trail[0]} folder={inFolder} missing={missing.root === root ? missing.names : NONE} />
                     <TopBar
                         onNew={
                             current || folder
@@ -228,6 +272,7 @@ export function App() {
                                 onOpen={(file) => setTrail((t) => [...t, file])}
                                 onOpenAs={(as) => setTrail((t) => [...t.slice(0, -1), { ...t[t.length - 1], as }])}
                                 onNames={updateNames}
+                                onMissing={noteMissing}
                             />
                         </main>
                     ) : folder ? (

@@ -35,6 +35,8 @@ import { sniffTemplates } from './dune2000/templates-layout';
 import { sniffDune2000Graphics } from './dune2000/graphics-sniff';
 import { sniffDune2000Map } from './dune2000/map-sniff';
 import { sniffBig } from './big-layout';
+import { sniffCdRaw } from './cd-raw/sniff';
+import { sniffCue } from './cue/sheet';
 import { sniffIso } from './iso/layout';
 import { sniffLnk } from './lnk-sniff';
 import { sniffTnef } from './tnef-sniff';
@@ -408,6 +410,17 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'lnk', name: 'Windows shortcut (.lnk)', extensions: ['lnk'], sniff: sniffLnk, load: parserOf(() => import('./lnk')) },
     // Console discs are named .iso too (GameCube's aren't ISO 9660): only what's in it counts.
     { id: 'iso', name: 'Disc image (ISO 9660)', extensions: ['iso'], sniff: sniffIso, byNameAlone: false, load: parserOf(() => import('./iso')) },
+    // Every game's own data is named .bin too: only the sync pattern tells one.
+    {
+        id: 'cd-raw',
+        name: 'Raw CD image (BIN, IMG)',
+        extensions: ['bin', 'img'],
+        alsoNamed: ['iso', 'raw'],
+        sniff: sniffCdRaw,
+        byNameAlone: false,
+        companions: true,
+        load: parserOf(() => import('./cd-raw')),
+    },
     { id: 'big', name: 'EA BIG archive (Generals, Red Alert 3)', extensions: ['big'], sniff: sniffBig, byNameAlone: false, load: parserOf(() => import('./big')) },
     // Under the name of what it holds: only its header tells it.
     { id: 'refpack', name: 'RefPack-packed file (EA)', extensions: ['refpack'], sniff: sniffRefPack, byNameAlone: false, wraps: true, load: parserOf(() => import('./refpack')) },
@@ -532,6 +545,7 @@ export const FORMATS: FormatDescriptor[] = [
         byNameAlone: false,
         load: parserOf(() => import('./westwood/recording-td')),
     },
+    { id: 'cue', name: 'Cue sheet (CUE)', extensions: ['cue'], sniff: sniffCue, companions: true, load: parserOf(() => import('./cue')) },
     { id: 'ini', name: 'Settings (INI)', extensions: ['ini'], sniff: sniffIni, companions: true, load: parserOf(() => import('./ini')) },
     { id: 'text', name: 'Text', extensions: ['txt', 'ini', 'eng', 'ger', 'fre', 'csv', 'xml'], sniff: sniffText, load: parserOf(() => import('./text')) },
 ];

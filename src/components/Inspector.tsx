@@ -30,6 +30,7 @@ export function Inspector({
     onOpenAs,
     onNames,
     onShowFiles,
+    onMissing,
 }: {
     file: OpenFile;
     /** Opened from disk, rather than from inside another file. */
@@ -45,6 +46,8 @@ export function Inspector({
     onNames: (names: string[]) => void;
     /** Opens the list of files in use this session. */
     onShowFiles: () => void;
+    /** Told the names of the files this one looked for and didn't find, each time it's read. */
+    onMissing: (names: string[]) => void;
 }) {
     const library = useLibrary();
     const { add: addToLibrary, idOf } = library;
@@ -103,6 +106,8 @@ export function Inspector({
     const parsed = state.status === 'ready' ? state.parsed : null;
     const checks = state.status === 'ready' ? state.checks : [];
     const alternatives = state.status === 'ready' ? state.alternatives : [];
+
+    useEffect(() => onMissing((parsed?.links ?? []).filter((l) => !l.source).map((l) => l.name)), [parsed, onMissing]);
 
     // Coming back from a file inside this one: back to where the user had scrolled, once the page is drawn.
     const ready = parsed !== null;

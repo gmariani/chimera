@@ -16,7 +16,7 @@ const u32 = (v: number) => [...u16(v & 0xffff), ...u16(v >>> 16)];
 const both32 = (v: number) => [...u32(v), ...u32(v).reverse()];
 const sample = (name: string) => samples().find((s) => s.name === name)!.data;
 
-const ARCHIVES = ['cab', 'big', 'pak', 'meg', 'mix', 'refpack', 'iso', 'installshield-z', 'installshield-ins', 'installshield-pkg', 'installshield-engine', 'rtpatch'];
+const ARCHIVES = ['cab', 'big', 'pak', 'meg', 'mix', 'refpack', 'iso', 'cd-raw', 'cue', 'installshield-z', 'installshield-ins', 'installshield-pkg', 'installshield-engine', 'rtpatch'];
 /** Bits and parts whose names say all there is to: who may read a file, what a folder's or file's attributes are. */
 const PLAIN = /can (read|write to|run) it|^Runs as its|^(Read-only|Hidden|System|To be backed up|Made|Changed|Last read|Attributes changed|Backed up|Out of date from|Good from|Reserved)$/;
 

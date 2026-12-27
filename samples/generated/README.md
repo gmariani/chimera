@@ -85,6 +85,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `disc.iso` | ISO 9660 disc image: Joliet names, a folder, two files, and an El Torito boot image | 65,536 bytes |
 | `disc-rockridge.iso` | ISO 9660 disc image with Rock Ridge: Unix names, modes and dates, a symbolic link, and a file with extended attributes | 51,200 bytes |
 | `disc-xa.iso` | Disc image (ISO 9660) with CD-ROM XA’s attributes, as a PlayStation disc has: a folder and a text file | 51,200 bytes |
+| `disc-raw.bin` | Raw CD image (2,352 bytes per sector): the CD-ROM XA disc above in mode 2, then a tenth of a second of audio | 77,616 bytes |
+| `disc-raw.cue` | Cue sheet for the raw CD image above: its data track, then its audio after a gap | 256 bytes |
 | `generals.big` | EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark | 255 bytes |
 | `redalert3.big` | EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64 | 158 bytes |
 | `refpack-packed.ini` | An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them | 94 bytes |
