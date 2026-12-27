@@ -1,4 +1,6 @@
 import { Bytes, bytesLabel, field, formatSize, hex } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import { sha1 } from '../../core/sha1';
 import type { Entry, Field, FormatParser, Overlay, ParseContext, Parsed } from '../../core/types';
 import { Blowfish } from './blowfish';
@@ -12,7 +14,8 @@ import { CHECKSUM_SIZE, FLAG_CHECKSUM, FLAG_ENCRYPTED, INDEX_ENTRY_SIZE } from '
  * Sun, Red Alert 2). A header, an index of {id, offset, size}, then the files
  * stored back to back, uncompressed. See https://xhp.xwis.net/documents/MIX_Format.html,
  * and ModdingWiki's page (https://moddingwiki.shikadi.net/wiki/MIX_Format_(Westwood)),
- * which the checksum check and the handling of bytes no entry covers were added from.
+ * which the checksum check and the handling of bytes no entry covers were added from,
+ * and whose names for the fields the Structure view uses.
  */
 
 const LOCAL_DATABASE = 'local mix database.dat';
@@ -197,11 +200,6 @@ function gameName(mix: MixLayout, scheme: IdScheme): string {
     return mix.layout === 'td' ? 'Tiberian Dawn' : 'Red Alert';
 }
 
-function flagNames(flags: number): string {
-    const set = [flags & FLAG_CHECKSUM && 'checksum', flags & FLAG_ENCRYPTED && 'encrypted'].filter(Boolean);
-    return set.length ? set.join(', ') : 'none';
-}
-
 function toHex(bytes: Uint8Array): string {
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
         .join('')
@@ -292,83 +290,113 @@ export function parseMix(data: Uint8Array, context: ParseContext): Parsed {
     // The structure tree.
     const fields: Field[] = [];
     const hs = mix.headerStart;
-    const indexFields = mix.index.map((e, i): Field => {
-        const at = hs + 6 + i * INDEX_ENTRY_SIZE;
-        return {
-            name: `Entry ${i + 1}: ${entries[i].label}`,
-            offset: at,
-            length: INDEX_ENTRY_SIZE,
-            children: [
-                field('ID', at, 4, `0x${hex(e.id)}`, entries[i].name ? `The ${ID_SCHEMES[scheme].label} hash of "${entries[i].name}".` : 'A hash of the file name. No known name matches it.'),
-                field('Offset', at + 4, 4, `${e.offset} (file offset ${mix.bodyStart + e.offset})`, 'Where the file starts, counted from the start of the body.'),
-                field('Size', at + 8, 4, bytesLabel(e.size)),
-            ],
-        };
+    // The header as the game reads it: decrypted, when it's encrypted, and shown at the bytes it comes from.
+    const r = new FieldReader(mix.header, 0, hs);
+    r.u16('Files', 'FileCount', { note: 'How many files the index has.' });
+    r.u32('Files’ size', 'DataSize', { note: 'How many bytes everything after the index takes, not counting a checksum.', show: bytesLabel });
+    const listed = new Listed('More entries', 'File Entry', { fields: 20_000, files: 5_000 });
+    mix.index.forEach((e, i) => {
+        const at = 6 + i * INDEX_ENTRY_SIZE;
+        const known = entries[i].name;
+        listed.add(field(entries[i].label, hs + at, INDEX_ENTRY_SIZE, bytesLabel(e.size), 'Which file it is, by a number made from its name, and where it is.', 'File Entry'), () => {
+            const q = new FieldReader(mix.header, at, hs);
+            q.u32('ID', 'Id', {
+                note: `A number the game works out from the file’s name, to find it by. The name itself isn’t kept. ${known ? `This is the ${ID_SCHEMES[scheme].label} hash of “${known}”.` : 'No name known here gives this one.'}`,
+                hex: true,
+            });
+            q.u32('Place', 'Offset', { note: 'Where the file starts, in bytes from the end of the index.', show: (v) => `${n(v)} (${n(mix.bodyStart + v)} in the archive)` });
+            q.u32('Size', 'Size', { note: 'How many bytes the file takes.', show: bytesLabel });
+            return q.fields;
+        });
     });
     const headerFields: Field[] = [
-        field('File count', hs, 2, mix.count, 'How many files are in the index.'),
-        field('Body size', hs + 2, 4, bytesLabel(mix.bodySize), 'The size of everything after the index, not counting a checksum.'),
-        {
-            name: `Index (${mix.count} entries)`,
-            offset: hs + 6,
-            length: mix.count * INDEX_ENTRY_SIZE,
-            note: 'One 12-byte entry per file: ID, offset, size. The game finds a file by hashing its name and searching this list.',
-            children: indexFields,
-        },
+        ...r.fields,
+        ...(mix.count
+            ? [
+                  {
+                      ...field(
+                          'Index',
+                          hs + 6,
+                          mix.count * INDEX_ENTRY_SIZE,
+                          `${n(mix.count)} ${mix.count === 1 ? 'entry' : 'entries'}`,
+                          'An entry of 12 bytes for each file, sorted by ID. The game halves the list again and again to find the one it wants.',
+                          'File Entry[]'
+                      ),
+                      children: listed.fields,
+                  },
+              ]
+            : []),
     ];
 
     if (mix.layout === 'ra') {
-        fields.push(
-            field(
-                'Flags',
-                0,
-                4,
-                `0x${hex(mix.flags)} (${flagNames(mix.flags)})`,
-                "Red Alert and later. 0x00010000: a 20-byte SHA-1 checksum follows the body. 0x00020000: the header is encrypted. In Tiberian Dawn files this dword doesn't exist; the file count comes first."
-            )
+        const q = new FieldReader(data, 0);
+        q.bits(
+            'Flags',
+            'Flags',
+            4,
+            [
+                [0, 16, 'Always 0', 'bits 0 to 15', 'Tiberian Dawn’s archives start with how many files they have, which is never 0: that’s how the two are told apart.'],
+                [16, 1, 'Has a checksum', '0x00010000', 'A SHA-1 checksum of the files follows them.'],
+                [17, 1, 'Encrypted', '0x00020000', 'The header and index are encrypted, and the key comes before them.'],
+            ],
+            'What else the archive has. From Red Alert on; Tiberian Dawn’s have no flags.'
         );
+        fields.push(...q.fields);
     }
     if (mix.encrypted && mix.keySource && mix.key && mix.encryptedSize) {
         fields.push(
             field(
-                'Key source',
+                'Key',
                 4,
                 KEY_SOURCE_SIZE,
                 `${toHex(mix.keySource.subarray(0, 8))}…`,
-                `80 bytes that become the Blowfish key: two 40-byte numbers, each run through RSA with Westwood's public key. Here the key works out to ${toHex(mix.key)}.`
+                `What the header’s key is worked out from: two 40-byte numbers, each decrypted with RSA and Westwood’s public key, which every game has. Here, the Blowfish key they give is ${toHex(mix.key)}.`,
+                'Key'
             )
         );
         const padding = mix.encryptedSize - 6 - mix.count * INDEX_ENTRY_SIZE;
         fields.push({
-            name: 'Encrypted header',
-            offset: hs,
-            length: mix.encryptedSize,
-            value: `${mix.encryptedSize / 8} Blowfish blocks`,
-            note: 'Encrypted with Blowfish (ECB) in 8-byte blocks; the values below are decrypted. Turn on "decrypted" in the hex view to see the plain bytes.',
-            children: padding > 0 ? [...headerFields, field('Padding', hs + mix.encryptedSize - padding, padding, undefined, 'Fills out the last 8-byte block.')] : headerFields,
+            ...field(
+                'Encrypted header',
+                hs,
+                mix.encryptedSize,
+                `${n(mix.encryptedSize / 8)} Blowfish blocks`,
+                'The header and index, encrypted with Blowfish 8 bytes at a time. The values here are decrypted. Turn on “decrypted” in the hex view to see their bytes.'
+            ),
+            children:
+                padding > 0
+                    ? [...headerFields, field('Padding', hs + mix.encryptedSize - padding, padding, bytesLabel(padding), 'Fills out the last 8 bytes, as Blowfish encrypts 8 at a time.')]
+                    : headerFields,
         });
     } else {
-        fields.push({ name: 'Header', offset: hs, length: 6 + mix.count * INDEX_ENTRY_SIZE, children: headerFields });
+        fields.push({
+            ...field('Header', hs, 6 + mix.count * INDEX_ENTRY_SIZE, `${n(mix.count)} file${mix.count === 1 ? '' : 's'}`, 'How many files there are, and where each one is.'),
+            children: headerFields,
+        });
     }
 
     const byOffset = entries.map((e, i) => ({ e, i })).sort((a, b) => a.e.offset - b.e.offset);
     fields.push({
-        name: 'Body',
-        offset: mix.bodyStart,
-        length: Math.min(mix.bodySize, data.length - mix.bodyStart),
-        note: 'The files, stored back to back with no compression or encryption.',
+        ...field(
+            'Body',
+            mix.bodyStart,
+            Math.min(mix.bodySize, data.length - mix.bodyStart),
+            bytesLabel(mix.bodySize),
+            'The files themselves, one after another. They’re neither packed nor encrypted.',
+            'data section'
+        ),
         children: [
             ...byOffset
                 .filter(({ i }) => i < mix.index.length)
-                .map(({ e, i }) => ({ name: e.label, offset: e.offset, length: e.data.length, value: formatSize(e.size), note: `Index entry ${i + 1}.` })),
+                .map(({ e, i }) => ({ name: e.label, offset: e.offset, length: e.data.length, value: formatSize(e.size), note: `The file that entry ${n(i + 1)} of the index points to.` })),
             ...unlisted.map((r) => ({
                 name: hidden.includes(r) ? 'Unlisted data' : 'Padding',
                 offset: mix.bodyStart + r.offset,
                 length: r.length,
                 value: formatSize(r.length),
                 note: hidden.includes(r)
-                    ? 'No index entry covers these bytes, so the game never reads them. They are in the contents to open.'
-                    : 'No index entry covers these bytes: zeros, or fewer than 16 leftover bytes before a file that starts on a 16-byte boundary.',
+                    ? 'Nothing in the index points here, so the game never reads it. It’s in Contents, to open.'
+                    : 'Nothing in the index points here: zeros, or a few leftover bytes before a file that starts at a multiple of 16.',
             })),
         ].sort((a, b) => a.offset - b.offset),
     });
@@ -376,7 +404,7 @@ export function parseMix(data: Uint8Array, context: ParseContext): Parsed {
         const at = mix.bodyStart + mix.bodySize;
         const verdict = {
             matches: 'Matches the body.',
-            differs: "Doesn't match the body.",
+            differs: 'Doesn’t match the body.',
             unchecked: `Not checked: ${mix.bodySize > MAX_CHECKED_BODY ? `the body is over ${formatSize(MAX_CHECKED_BODY)}, too big to hash as it opens` : 'the file ends before it'}.`,
         }[checksumState!];
         fields.push(
@@ -385,7 +413,8 @@ export function parseMix(data: Uint8Array, context: ParseContext): Parsed {
                 at,
                 CHECKSUM_SIZE,
                 toHex(data.subarray(at, at + CHECKSUM_SIZE)),
-                `A SHA-1 digest of the body. ${verdict} The games don't check it; it can be removed along with the flag.`
+                `A SHA-1 checksum of the body. ${verdict} The games don’t check it, so it can be taken out along with its flag.`,
+                'SHA1 hash'
             )
         );
     }

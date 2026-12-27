@@ -88,8 +88,11 @@ export function sniffIso(data: Uint8Array): boolean {
 export interface DirectoryRecord {
     at: number;
     length: number;
+    /** How many blocks at the start of its extent its extended attribute record takes. */
     extendedLength: number;
     extent: number;
+    /** The block its contents start in: past the extended attributes. */
+    start: number;
     size: number;
     /** Whether each of the two numbers' big-endian halves agrees with its little-endian one. */
     agrees: boolean;
@@ -119,6 +122,7 @@ export function directoryRecord(data: Uint8Array, at: number, limit: number): Di
         length,
         extendedLength: data[at + 1],
         extent: extent.value,
+        start: extent.value + data[at + 1],
         size: size.value,
         agrees: extent.agrees && size.agrees,
         date: data.subarray(at + 18, at + 25),
@@ -187,8 +191,21 @@ export function rockRidgeName(areas: Uint8Array[]): string | null {
     return name || null;
 }
 
-/** SUSP's SP entry at the start of the root's "." record: Rock Ridge (or another extension) is in use, with this many bytes to skip in each record. */
-export function suspSkip(use: Uint8Array): number | null {
+/** The size of CD-ROM XA's attributes, which come first in a record's system use area. */
+export const XA_SIZE = 14;
+
+/** Whether CD-ROM XA's attributes are at `at`: 14 bytes, “XA” at the seventh. */
+export const xaAt = (data: Uint8Array, at: number, end: number) => at + XA_SIZE <= end && data[at + 6] === 0x58 && data[at + 7] === 0x41;
+
+/** Where SUSP's entries start in the root's "." record, which SP's count isn't for: after CD-ROM XA's attributes, where it has them. */
+export const rootSkip = (use: Uint8Array) => (xaAt(use, 0, use.length) ? XA_SIZE : 0);
+
+/**
+ * SUSP's SP entry at the start of the root's "." record (after CD-ROM XA's attributes, where it has them: SUSP 5.3):
+ * Rock Ridge (or another extension) is in use, with this many bytes to skip in each record.
+ */
+export function suspSkip(all: Uint8Array): number | null {
+    const use = all.subarray(rootSkip(all));
     return use.length >= 7 && use[0] === 0x53 && use[1] === 0x50 && use[2] === 7 && use[4] === 0xbe && use[5] === 0xef ? use[6] : null;
 }
 
@@ -217,6 +234,7 @@ export interface PathTableRecord {
     at: number;
     length: number;
     extent: number;
+    extendedLength: number;
     parent: number;
     name: Uint8Array;
 }
@@ -230,7 +248,14 @@ export function pathTable(data: Uint8Array, at: number, size: number, bigEndian:
         if (!n) break;
         const length = 8 + n + (n % 2);
         if (p + 8 + n > at + size || out.length >= most) return null;
-        out.push({ at: p, length, extent: bigEndian ? be32(data, p + 2) : le32(data, p + 2), parent: bigEndian ? be16(data, p + 6) : le16(data, p + 6), name: data.subarray(p + 8, p + 8 + n) });
+        out.push({
+            at: p,
+            length,
+            extendedLength: data[p + 1],
+            extent: bigEndian ? be32(data, p + 2) : le32(data, p + 2),
+            parent: bigEndian ? be16(data, p + 6) : le16(data, p + 6),
+            name: data.subarray(p + 8, p + 8 + n),
+        });
         p += length;
     }
     return out;

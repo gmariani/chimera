@@ -1,9 +1,10 @@
 import { Bytes, bytesLabel, dosDateTime, field, fillGaps } from '../core/bytes';
 import { crc32 } from '../core/crc32';
 import { explode } from '../core/explode';
-import { Budget as FieldBudget, h } from '../core/field-reader';
+import { h } from '../core/field-reader';
 import { inflate } from '../core/inflate';
 import { Budget, MAX_BYTES, TooBig } from '../core/limits';
+import { Listed } from '../core/listed';
 import { lzmaProperties, unlzma } from '../core/lzma';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../core/types';
 import { dosText } from './westwood/dune2-text';
@@ -53,9 +54,6 @@ import { spriteSequence } from './meg/sprite-sequence';
  * Info-ZIP's extra fields (its proginfo/extrafld.txt) for the ones it names.
  */
 
-/** Fields the directory may take, and the files: past it, a file is one field, up to MOST_FILES of them. */
-const MOST_FIELDS = 20_000;
-const MOST_FILES = 3_000;
 const UNPACKED = new Set([0, 8, 10, 14]);
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
@@ -301,7 +299,7 @@ const parser: FormatParser = {
         // Each file's own header, compared with the directory; then its data, unpacked.
         const entries: Entry[] = [];
         const rows: TableRow[] = [];
-        const fileFields = new Listed('More files', undefined);
+        const fileFields = new Listed(null);
         const locked = new Set<string>();
         let encrypted = 0;
         const budget = new Budget('Its files, unpacked');
@@ -507,7 +505,7 @@ const parser: FormatParser = {
                 if (at + 30 + n > to) continue;
                 hidden.push(name(at + 30, n, !!(b.u16(at + 6) & 0x800)));
                 // Its fields: its data too, when its header says how much there is and that fits before what's listed.
-                if (endAt < 0 || at < shown || hidden.length > MOST_FILES) continue;
+                if (endAt < 0 || at < shown || hidden.length > 3000) continue;
                 const dataAt = Math.min(at + 30 + n + b.u16(at + 28), to);
                 const [flags, method, packed] = [b.u16(at + 6), b.u16(at + 8), b.u32(at + 18)];
                 const whole = !(flags & 8) && dataAt + packed <= to;
@@ -622,37 +620,6 @@ const parser: FormatParser = {
         };
     },
 };
-
-/** Files as fields: each with its parts while there's room, then each by itself, then the rest as one. */
-class Listed {
-    fields: Field[] = [];
-    private budget = new FieldBudget();
-    private more: Field | null = null;
-    private left = 0;
-
-    constructor(
-        private rest: string,
-        private term: string | undefined
-    ) {
-        this.budget.left = MOST_FIELDS;
-    }
-
-    add(whole: Field, parts: () => Field[]): void {
-        // Fields for files go in the directory's order, which needn't be theirs in the archive: only the directory's
-        // own entries, one after another, can be put together.
-        if (this.fields.length >= MOST_FILES && this.term) {
-            if (!this.more) this.fields.push((this.more = field(this.rest, whole.offset, 0, '', 'More of the same: an archive this big has more than are shown one by one.', this.term)));
-            this.more.length = whole.offset + whole.length - this.more.offset;
-            this.more.value = `${(++this.left).toLocaleString('en-US')} more`;
-            return;
-        }
-        if (this.budget.open) {
-            whole.children = parts();
-            this.budget.take(whole);
-        } else whole.note = `${whole.note} Its parts aren’t shown: the archive has too many files to show them all.`;
-        this.fields.push(whole);
-    }
-}
 
 const GAPS: Record<string, string> = {
     Zeros: 'Zeros nothing in the archive points to: room left to put what follows at a round place.',

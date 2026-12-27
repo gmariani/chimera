@@ -4572,6 +4572,86 @@ export function isoImage(): Uint8Array {
     return out;
 }
 
+/**
+ * An ISO 9660 image as Unix programs make one, 25 sectors: Rock Ridge's names, modes and dates (its entries spread over
+ * a continuation area for the top folder), a folder, a symbolic link, and a file with an extended attribute record of a
+ * sector before its contents.
+ */
+export function isoRockRidge({ rockRidge = true, xa = false } = {}): Uint8Array {
+    const SECTOR = 2048;
+    const out = new Uint8Array(25 * SECTOR);
+    const both16 = (v: number) => [...u16(v), ...u16be(v)];
+    const both32 = (v: number) => [...u32(v), ...be32(v)];
+    const put = (sector: number, offset: number, data: ArrayLike<number>) => out.set(data, sector * SECTOR + offset);
+    const padded = (s: string, n: number) => text(s.padEnd(n));
+    const date7 = [126, 11, 30, 12, 0, 0, -20 & 255];
+    const date17 = [...text('2026113012000000'), -20 & 255];
+    const entry = (sign: string, data: number[]) => [...text(sign), data.length + 4, 1, ...data];
+    const mode = (bits: number, links: number) => entry('PX', [...both32(bits), ...both32(links), ...both32(1000), ...both32(100)]);
+    const dates = entry('TF', [0x0e, ...date7, ...date7, ...date7]);
+    const name = (s: string) => entry('NM', [0, ...text(s)]);
+    // CD-ROM XA's attributes: group 100, owner 1000, everyone may read and run it, in data sectors.
+    const xaUse = (folder: boolean) => [...u16be(100), ...u16be(1000), ...u16be(folder ? 0x8d55 : 0x0d55), ...text('XA'), 0, 0, 0, 0, 0, 0];
+    const record = (extent: number, size: number, flags: number, id: number[], entries: number[], extended = 0) => {
+        const use = [...(xa && entries.length ? xaUse((flags & 2) !== 0) : []), ...(rockRidge ? entries : [])];
+        const fixed = 33 + id.length + (id.length % 2 === 0 ? 1 : 0) + use.length;
+        const length = fixed + (fixed % 2);
+        const bytes = [length, extended, ...both32(extent), ...both32(size), ...date7, flags, 0, 0, ...both16(1), id.length, ...id, ...(id.length % 2 === 0 ? [0] : []), ...use];
+        return [...bytes, ...new Array(length - bytes.length).fill(0)];
+    };
+    const contents = text('Its owner alone can change this.\n');
+    const er = entry('ER', [10, 10, 5, 1, ...text('RRIP_1991A'), ...text('ROCK RIDGE'), ...text('P1282')]);
+    const [ROOT, MORE, FOLDER, FILE] = [20, 21, 22, 23];
+    const [DIR, REG, LNK] = [0o040755, 0o100644, 0o120777];
+    // The top folder's own record starts with SP, and goes on in the continuation area, where ER is.
+    const top = [...entry('SP', [0xbe, 0xef, xa ? 14 : 0]), ...mode(DIR, 3), ...entry('CE', [...both32(MORE), ...both32(0), ...both32(er.length)])];
+    put(ROOT, 0, [
+        ...record(ROOT, SECTOR, 2, [0], top),
+        ...record(ROOT, SECTOR, 2, [1], mode(DIR, 3)),
+        ...record(FOLDER, SECTOR, 2, text('DOCS'), [...mode(DIR, 2), ...dates, ...name('docs')]),
+        ...(rockRidge
+            ? record(0, 0, 0, text('LATEST.;1'), [...mode(LNK, 1), ...entry('SL', [0, 0, 4, ...text('docs'), 4, 0, 0, 4, ...text('docs'), 0, 10, ...text('A note.txt')]), ...name('latest')])
+            : []),
+    ]);
+    if (rockRidge) put(MORE, 0, er);
+    put(FOLDER, 0, [
+        ...record(FOLDER, SECTOR, 2, [0], mode(DIR, 2)),
+        ...record(ROOT, SECTOR, 2, [1], mode(DIR, 3)),
+        ...record(FILE, contents.length, 0x10, text('A_NOTE.TXT;1'), [...mode(REG, 1), ...dates, ...name('A note.txt')], 1),
+    ]);
+    // The extended attributes: owner 7, group 8, nobody but the owner may read it (the bits are noes, the odd ones always 1).
+    put(FILE, 0, [
+        ...both16(7),
+        ...both16(8),
+        ...u16be(0b1111_1111_1010_1010),
+        ...date17,
+        ...date17,
+        ...text('0'.repeat(16)),
+        0,
+        ...text('0'.repeat(16)),
+        0,
+        0,
+        0,
+        ...both16(0),
+        ...padded('LINUX', 32),
+    ]);
+    put(FILE, 180, [1]);
+    put(FILE + 1, 0, contents);
+    const table = (extent: (v: number) => number[], parent: (v: number) => number[]) => [1, 0, ...extent(ROOT), ...parent(1), 0, 0, 4, 0, ...extent(FOLDER), ...parent(1), ...text('DOCS')];
+    put(18, 0, table(u32, u16));
+    put(19, 0, table(be32, u16be));
+    put(16, 0, [1, ...text('CD001'), 1, 0, ...padded('LINUX', 32), ...padded('ROCK_RIDGE', 32)]);
+    put(16, 80, both32(25));
+    put(16, 120, [...both16(1), ...both16(1), ...both16(SECTOR), ...both32(22), ...u32(18), ...u32(0), ...be32(19), ...be32(0)]);
+    put(16, 156, record(ROOT, SECTOR, 2, [0], []));
+    put(16, 190, new Array(623).fill(0x20));
+    put(16, 813, [...date17, ...date17, ...text('0'.repeat(16)), 0, ...text('0'.repeat(16)), 0, 1]);
+    if (!rockRidge) put(16, 8, [...padded('PLAYSTATION', 32), ...padded('XA_DISC', 32)]);
+    if (xa) put(16, 1024, text('CD-XA001'));
+    put(17, 0, [255, ...text('CD001'), 1]);
+    return out;
+}
+
 // Windows shortcuts
 
 /**
@@ -5676,6 +5756,18 @@ export function samples(): Sample[] {
         { name: 'file.txt.gz', format: 'gzip', about: 'gzip: a short text, its name and time kept, one back-reference', data: gzipFile() },
         { name: 'shortcut.lnk', format: 'lnk', about: 'Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings and a tracker block', data: windowsShortcut() },
         { name: 'disc.iso', format: 'iso', about: 'ISO 9660 disc image: Joliet names, a folder, two files, and an El Torito boot image', data: isoImage() },
+        {
+            name: 'disc-rockridge.iso',
+            format: 'iso',
+            about: 'ISO 9660 disc image with Rock Ridge: Unix names, modes and dates, a symbolic link, and a file with extended attributes',
+            data: isoRockRidge(),
+        },
+        {
+            name: 'disc-xa.iso',
+            format: 'iso',
+            about: 'Disc image (ISO 9660) with CD-ROM XA’s attributes, as a PlayStation disc has: a folder and a text file',
+            data: isoRockRidge({ rockRidge: false, xa: true }),
+        },
         { name: 'generals.big', format: 'big', about: 'EA BIG archive, as Generals’ (BIGF): an INI and a string file, the tool’s “L231” mark', data: bigGenerals() },
         { name: 'redalert3.big', format: 'big', about: 'EA BIG archive, as Red Alert 3’s (BIG4): an INI packed with RefPack, files at multiples of 64', data: bigRedAlert3() },
         { name: 'refpack-packed.ini', format: 'refpack', about: 'An INI packed with RefPack (10 FB), under its own name, as Red Alert 3 keeps them', data: refPackedIni() },

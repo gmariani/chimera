@@ -138,6 +138,13 @@ export class FieldReader {
         return this.number(name, term, 4, this.i32At(this.at), shown);
     }
 
+    /** A big-endian number of `size` bytes. */
+    big(name: string, term: string | undefined, size: 2 | 3 | 4, shown: Shown = {}): number {
+        let v = 0;
+        for (let i = 0; i < size; i++) v = v * 256 + this.byte(this.at + i);
+        return this.number(name, term, size, v, shown);
+    }
+
     f64(name: string, term: string | undefined, { note, show }: Shown = {}): number {
         const v = this.f64At(this.at);
         if (!this.quiet) this.push(field(name, this.at + this.shift, 8, show ? show(v) : numberText(v), note, term, String(v)));
@@ -174,7 +181,7 @@ export class FieldReader {
             const known = parts.reduce((m, [shift, width]) => (m | (maskOf(width) << shift)) >>> 0, 0);
             const value = says ? says(v) : set.length ? glimpse(set.join(', '), 100) : parts.every((p) => p[1] === 1 && !p[5]) ? 'None set' : h(v, size * 2);
             const other = (v & ~known) >>> 0;
-            if (other) children.push(field('Other bits', at, size, h(other, size * 2), 'Bits with no meaning given: programs ignore them.'));
+            if (other) children.push(field('Other bits', at, size, h(other, size * 2), 'Bits with no known meaning.'));
             this.push({ ...field(name, at, size, value, note, term, h(v, size * 2)), children });
         }
         this.at += size;

@@ -62,8 +62,8 @@ describe('InstallShield 3 archives', () => {
         expect(r.fields.map((f) => f.name)).toEqual(['Header', 'Padding', 'File data', 'Directory table', 'File table']);
         const notesEntry = r.fields.find((f) => f.name === 'File table')!.children![1];
         expect(notesEntry.name).toBe('DOCS\\NOTES.TXT');
-        expect(notesEntry.children!.find((f) => f.name === 'Flags')!.note).toBe('Stored as it is (0x10), not packed.');
-        expect(notesEntry.children!.find((f) => f.name === 'Attributes')!.value).toBe('archive');
+        expect(notesEntry.children!.find((f) => f.name === 'Flags')!.note).toBe('Stored as it is, not packed.');
+        expect(notesEntry.children!.find((f) => f.name === 'Attributes')!.value).toBe('To be backed up');
         expect(r.end).toBe(data.length);
     });
 

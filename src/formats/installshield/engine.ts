@@ -1,6 +1,8 @@
 import { bytesLabel, field } from '../../core/bytes';
 import { explode } from '../../core/explode';
+import { FieldReader, plural } from '../../core/field-reader';
 import { Budget, checkCount } from '../../core/limits';
+import { Listed } from '../../core/listed';
 import type { Entry, Field, FormatParser } from '../../core/types';
 import { ENGINE_HEADER, sniffInstallShieldEngine } from './sniff';
 
@@ -17,14 +19,14 @@ import { ENGINE_HEADER, sniffInstallShieldEngine } from './sniff';
  * bytes, and two names), then each file's data, packed with PKWARE's implode (core/explode.ts). What Deark leaves
  * unnamed is read from Counterstrike's four: the 8 bytes are zeros, the files' data follows the entries, file after
  * file to the end, and the second name is the one setup gives the file in its temporary folder (_INS0432._MP for
- * INSTALL.EXE, the 0432 its version).
+ * INSTALL.EXE, the 0432 its version). No specification names its parts, so its fields have no terms.
  */
 
 /** The bytes in a file's entry around its two names: where, packed size, size, 8 not known, and the names' lengths. */
 const ENTRY = 24;
 const COPYRIGHT = 70;
 
-interface Listed {
+interface PackedFile {
     name: string;
     alias: string;
     at: number;
@@ -44,25 +46,19 @@ const parser: FormatParser = {
 
         const count = checkCount(u16(78), ENTRY, data.length - ENGINE_HEADER, 'Files');
         const copyright = latin1(8, COPYRIGHT).replace(/\0+$/, '');
-        const fields: Field[] = [
-            {
-                name: 'Header',
-                offset: 0,
-                length: ENGINE_HEADER,
-                value: `${count} file${count === 1 ? '' : 's'}`,
-                children: [
-                    field('Signature', 0, 4, '2A AB 79 D8'),
-                    field('Not known', 4, 4, Array.from(data.subarray(4, 8), (v) => v.toString(16).padStart(2, '0')).join(' '), '00 01 00 00 in every one seen.'),
-                    field('Copyright', 8, COPYRIGHT, copyright, 'Stirling Technologies made InstallShield; the text is cut off where the room for it ends.'),
-                    field('Files', 78, 2, count),
-                    field('Not known', 80, 2, u16(80), '0 in every one seen.'),
-                ],
-            },
-        ];
+        const r = new FieldReader(data, 0);
+        r.push(field('Signature', 0, 4, '2A AB 79 D8', 'What makes it InstallShield 3’s setup files.'));
+        const words = (from: number, size: number) => Array.from(data.subarray(from, from + size), (v) => v.toString(16).padStart(2, '0')).join(' ');
+        r.push(field('Not known', 4, 4, words(4, 4), '00 01 00 00 in every one seen.'));
+        r.push(field('Copyright', 8, COPYRIGHT, copyright, 'Stirling Technologies made InstallShield; the text is cut off where the room for it ends.', undefined, copyright));
+        r.at = 78;
+        r.u16('Files', undefined, { note: 'How many files are packed in it.' });
+        r.u16('Not known', undefined, { note: '0 in every one seen.' });
+        const fields: Field[] = [{ ...field('Header', 0, ENGINE_HEADER, plural(count, 'file'), 'Whose it is, and how many files it holds.'), children: r.fields }];
 
         // The entries.
-        const listed: Listed[] = [];
-        const entryFields: Field[] = [];
+        const listed: PackedFile[] = [];
+        const entryFields = new Listed('More files');
         let at = ENGINE_HEADER;
         const name = (from: number) => (from + 2 <= data.length && from + 2 + u16(from) <= data.length ? latin1(from + 2, u16(from)) : null);
         for (let i = 0; i < count; i++) {
@@ -78,27 +74,29 @@ const parser: FormatParser = {
             for (const n of [first, second])
                 if (/[\\/:]|^\.\.?$/.test(n) || !n)
                     warnings.push(`File ${i + 1}'s name "${n}" ${n ? 'isn’t a plain file name: saved as it says, it could land outside the folder it’s saved to' : 'is empty'}.`);
-            const blank = data.subarray(at + 12, at + 20).every((v) => v === 0);
-            entryFields.push({
-                name: first || '(no name)',
-                offset: at,
-                length,
-                value: bytesLabel(size),
-                children: [
-                    field('Data at', at, 4, where.toLocaleString('en-US')),
-                    field('Packed size', at + 4, 4, bytesLabel(packed)),
-                    field('Size', at + 8, 4, bytesLabel(size), 'Unpacked.'),
-                    field('Not known', at + 12, 8, blank ? 'zeros' : Array.from(data.subarray(at + 12, at + 20), (v) => v.toString(16).padStart(2, '0')).join(' '), 'Zeros in every one seen.'),
-                    field('Name length', at + 20, 2, first.length),
-                    ...(first ? [field('Name', at + 22, first.length, first)] : []),
-                    field('Second name length', at + 22 + first.length, 2, second.length),
-                    ...(second ? [field('Second name', at + 24 + first.length, second.length, second, 'What setup names it in its temporary folder.')] : []),
-                ],
+            const from = at;
+            entryFields.add(field(first || '(no name)', from, length, bytesLabel(size), 'A file: where its data is, and the names it goes by.'), () => {
+                const q = new FieldReader(data, from);
+                q.u32('Starts at', undefined, { note: 'Where its data is, in bytes from the start of this file.' });
+                q.u32('Packed size', undefined, { note: 'How many bytes it takes here.', show: bytesLabel });
+                q.u32('Size', undefined, { note: 'How big it is once unpacked.', show: bytesLabel });
+                const blank = data.subarray(q.at, q.at + 8).every((v) => v === 0);
+                q.push(field('Not known', q.at, 8, blank ? 'Zeros' : words(q.at, 8), 'Zeros in every one seen.'));
+                q.at += 8;
+                for (const [text, name, note] of [
+                    [first, 'Name', 'What the file was called when it was packed.'],
+                    [second, 'Second name', 'What setup names it in its temporary folder.'],
+                ]) {
+                    q.u16(`${name}’s size`, undefined, { note: 'How many bytes it takes.', show: bytesLabel });
+                    if (text) q.push(field(name, q.at, text.length, text, note, undefined, text));
+                    q.at += text.length;
+                }
+                return q.fields;
             });
             at += length;
         }
         const entriesEnd = at;
-        fields.push({ name: 'Entries', offset: ENGINE_HEADER, length: entriesEnd - ENGINE_HEADER, value: `${listed.length} file${listed.length === 1 ? '' : 's'}`, children: entryFields });
+        fields.push({ ...field('Entries', ENGINE_HEADER, entriesEnd - ENGINE_HEADER, plural(listed.length, 'file'), 'The list of files; their data comes after it.'), children: entryFields.fields });
 
         // Each file's data, unpacked.
         const entries: Entry[] = [];
@@ -137,20 +135,21 @@ const parser: FormatParser = {
         }
 
         // The data in order, and the bytes between that no file takes.
-        const dataFields: Field[] = [];
+        const dataFields = new Listed('More files');
         let covered = entriesEnd;
         let stray = 0;
         for (const f of inside.toSorted((a, b) => a.at - b.at)) {
             if (f.at < covered) warnings.push(`${f.name}'s data overlaps the data before it.`);
             else if (f.at > covered) {
                 stray += f.at - covered;
-                dataFields.push(field('Not pointed to', covered, f.at - covered, bytesLabel(f.at - covered)));
+                dataFields.add(field('Not pointed to', covered, f.at - covered, bytesLabel(f.at - covered), 'No file in the list has its data here.'), () => []);
             }
-            dataFields.push(field(f.name, f.at, f.packed, bytesLabel(f.packed), `Packed; ${bytesLabel(f.size)} unpacked.`));
+            dataFields.add(field(f.name, f.at, f.packed, bytesLabel(f.packed), `The file, packed with PKWARE’s implode: ${bytesLabel(f.size)} once unpacked.`), () => []);
             covered = Math.max(covered, f.at + f.packed);
         }
         if (stray) warnings.push(`${bytesLabel(stray)} between the files' data aren't part of any of them.`);
-        if (dataFields.length) fields.push({ name: 'File data', offset: entriesEnd, length: covered - entriesEnd, value: bytesLabel(covered - entriesEnd), children: dataFields });
+        if (dataFields.fields.length)
+            fields.push({ ...field('File data', entriesEnd, covered - entriesEnd, bytesLabel(covered - entriesEnd), 'The files themselves, one after another.'), children: dataFields.fields });
 
         const total = listed.reduce((n, f) => n + f.size, 0);
         return {

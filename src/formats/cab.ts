@@ -1,6 +1,9 @@
 import { Bytes, bytesLabel, dosDateTime, field, fillGaps, hex } from '../core/bytes';
+import { dosAttributes, dosDate, dosTime } from '../core/dos-fields';
+import { type BitPart, FieldReader, h, n } from '../core/field-reader';
 import { inflate } from '../core/inflate';
 import { checkBytes } from '../core/limits';
+import { Listed } from '../core/listed';
 import type { Entry, Field, FormatParser, TableRow } from '../core/types';
 import { sniffCab } from './cab-sniff';
 import { readSignature, signedBy } from './pkcs7';
@@ -22,7 +25,8 @@ import { readSignature, signedBy } from './pkcs7';
  *
  * See Microsoft's "Microsoft Cabinet Format" (https://learn.microsoft.com/previous-versions/bb417343(v=msdn.10)) and
  * [MS-MCI], "Microsoft ZIP (MSZIP) Compression and Decompression Data Structure"
- * (https://learn.microsoft.com/openspecs/exchange_server_protocols/ms-mci).
+ * (https://learn.microsoft.com/openspecs/exchange_server_protocols/ms-mci): the Structure view's names are theirs, and
+ * tcomp's those of the Cabinet SDK's fci.h, which has the parts of typeCompress.
  */
 
 const COMPRESSION = ['none', 'MSZIP', 'Quantum', 'LZX'];
@@ -31,7 +35,6 @@ const NEXT = 0x02;
 const RESERVE = 0x04;
 /** A block unpacks to at most this. */
 const BLOCK = 32768;
-const MOST_FIELDS = 2000;
 
 /** The checksum of a data block: its bytes, then its two sizes, each taken 4 bytes at a time and XORed together. */
 export function cabChecksum(bytes: Uint8Array, seed = 0): number {
@@ -78,26 +81,32 @@ const parser: FormatParser = {
         if (flags & ~7) warnings.push(`Its header has flags the format doesn’t define (0x${hex(flags & ~7, 4)}).`);
 
         const fields: Field[] = [];
-        const header: Field[] = [
-            field('Signature', 0, 4, 'MSCF'),
-            field('Reserved', 4, 4, b.u32(4)),
-            field('Size', 8, 4, bytesLabel(size), 'Of the whole cabinet.'),
-            field('Reserved', 12, 4, b.u32(12)),
-            field('Files at', 16, 4, filesAt, 'Where the list of files starts.'),
-            field('Reserved', 20, 4, b.u32(20)),
-            field('Version', 24, 2, `${major}.${minor}`),
-            field('Folders', 26, 2, folderCount),
-            field('Files', 28, 2, fileCount),
-            field(
-                'Flags',
-                30,
-                2,
-                [flags & PREV ? 'a cabinet before it' : '', flags & NEXT ? 'a cabinet after it' : '', flags & RESERVE ? 'space set aside' : ''].filter(Boolean).join(', ') || 'none',
-                '1: there’s a cabinet before it in the set; 2: one after; 4: it has space set aside.'
-            ),
-            field('Set', 32, 2, setId, 'The same for every cabinet of a set.'),
-            field('Number in its set', 34, 2, number, 'From 0.'),
-        ];
+        const r = new FieldReader(data, 0);
+        const header = r.fields;
+        const reserved = (name: string) => r.u32('Reserved', name, { note: 'Always 0.' });
+        r.fixed('Signature', 'signature', 4, 'Always “MSCF”, for Microsoft cabinet file.');
+        reserved('reserved1');
+        r.u32('Size', 'cbCabinet', { note: 'How big the whole cabinet is. A signature after it isn’t counted.', show: bytesLabel });
+        reserved('reserved2');
+        r.u32('List of files’ place', 'coffFiles', { note: 'Where the list of files starts, in bytes from the cabinet’s start.' });
+        reserved('reserved3');
+        r.u8('Version, minor', 'versionMinor', { note: 'The second part of the format’s version: 3.' });
+        r.u8('Version, major', 'versionMajor', { note: 'The first part of the format’s version: 1. Every cabinet is 1.3.' });
+        r.u16('Folders', 'cFolders', { note: 'How many folders the cabinet has. A folder here isn’t a directory, but files compressed together as one stream.' });
+        r.u16('Files', 'cFiles', { note: 'How many files the cabinet lists.' });
+        r.bits(
+            'Flags',
+            'flags',
+            2,
+            [
+                [0, 1, 'Goes on from another', 'cfhdrPREV_CABINET', 'Its first file started in the cabinet before it in the set, which is named below.'],
+                [1, 1, 'Goes on in another', 'cfhdrNEXT_CABINET', 'Its last file goes on in the cabinet after it in the set, which is named below.'],
+                [2, 1, 'Has space set aside', 'cfhdrRESERVE_PRESENT', 'The program that made it kept space in the header, folders or blocks for its own use, such as a signature.'],
+            ],
+            'What else the header has.'
+        );
+        r.u16('Set', 'setID', { note: 'A number that’s the same in every cabinet of a set, to tell they belong together.' });
+        r.u16('Number in its set', 'iCabinet', { note: 'Which cabinet of the set this is, from 0.' });
         let p = 36;
         let signature: { at: number; length: number } | null = null;
         let folderReserve = 0;
@@ -106,37 +115,34 @@ const parser: FormatParser = {
             const headerReserve = b.u16(36);
             folderReserve = data[38];
             blockReserve = data[39];
-            header.push(
-                field('Set aside in the header', 36, 2, bytesLabel(headerReserve)),
-                field('Set aside in each folder', 38, 1, bytesLabel(folderReserve)),
-                field('Set aside in each block', 39, 1, bytesLabel(blockReserve))
-            );
+            r.u16('Set aside in the header', 'cbCFHeader', { note: 'How many bytes of the header are kept for the program that made the cabinet.', show: bytesLabel });
+            r.u8('Set aside in each folder', 'cbCFFolder', { note: 'How many bytes are kept in each folder’s entry.', show: bytesLabel });
+            r.u8('Set aside in each block', 'cbCFData', { note: 'How many bytes are kept in each block of data.', show: bytesLabel });
             p = 40;
             if (p + headerReserve > end) throw new Error(`This isn’t a Microsoft cabinet: it sets aside ${bytesLabel(headerReserve)} in its header, past its end.`);
             if (headerReserve >= 20 && b.u16(p) === 0 && b.u16(p + 2) === 16) {
                 signature = { at: b.u32(p + 4), length: b.u32(p + 8) };
-                header.push({
-                    name: 'Set aside',
-                    offset: p,
-                    length: headerReserve,
-                    value: 'where its signature is',
-                    children: fillGaps(
-                        data,
-                        [
-                            field('Marker', p, 4, `0x${hex(b.u32(p))}`, '0, then 16: the size of what follows.'),
-                            field('Signature at', p + 4, 4, signature.at),
-                            field('Signature size', p + 8, 4, bytesLabel(signature.length)),
-                            field('Zeros', p + 12, 8, `0x${hex(b.u32(p + 12))}${hex(b.u32(p + 16))}`),
-                        ],
-                        p,
-                        p + headerReserve,
-                        'The rest'
-                    ),
-                });
-            } else if (headerReserve) {
+                const there = signature.at;
+                r.group(
+                    'Set aside',
+                    'abReserve',
+                    () => {
+                        r.u32('Marker', undefined, { note: '0, then 16: how many bytes follow here.', hex: true });
+                        r.u32('Signature’s place', undefined, { note: 'Where the signature starts, in bytes from the file’s start: right after the cabinet.' });
+                        r.u32('Signature’s size', undefined, { note: 'How many bytes it takes.', show: bytesLabel });
+                        r.bytes('Zeros', undefined, 8, 'Always 0.');
+                        r.bytes('The rest', undefined, headerReserve - 20, 'Not used by the signature.');
+                        return `The signature is at ${n(there)}`;
+                    },
+                    'Space kept for the program that made the cabinet. Here, it says where its signature is.'
+                );
+            } else {
                 const empty = data.subarray(p, p + headerReserve).every((v) => v === 0);
-                header.push(
-                    field('Set aside', p, headerReserve, bytesLabel(headerReserve), empty ? 'Empty: space kept for the program that made it, as for a signature.' : 'For the program that made it.')
+                r.bytes(
+                    'Set aside',
+                    'abReserve',
+                    headerReserve,
+                    empty ? 'Space kept for the program that made the cabinet, as for a signature. It’s empty.' : 'Whatever the program that made the cabinet keeps here.'
                 );
             }
             p += headerReserve;
@@ -158,11 +164,17 @@ const parser: FormatParser = {
             const cabinet = string(p, false);
             const disk = cabinet && string(cabinet.next, false);
             if (!cabinet || !disk) throw new Error(`This isn’t a Microsoft cabinet: the name of the cabinet ${which} it runs past its end.`);
-            header.push(field(`Cabinet ${which}`, p, cabinet.next - p, JSON.stringify(cabinet.text)), field(`Disk ${which}`, cabinet.next, disk.next - cabinet.next, JSON.stringify(disk.text)));
+            const other = which === 'before' ? 'Prev' : 'Next';
+            r.at = p;
+            r.string(`Cabinet ${which}`, `szCabinet${other}`, cabinet.next, `The file name of the cabinet ${which} this one in the set, ending in a zero.`);
+            r.string(`Disk ${which}`, `szDisk${other}`, disk.next, 'What’s written on the disk it’s on, for asking for it. Ends in a zero.');
             links.push([`Cabinet ${which}`, `${cabinet.text}${disk.text ? ` (on “${disk.text}”)` : ''}`]);
             p = disk.next;
         }
-        fields.push({ name: 'Header', offset: 0, length: p, value: `version ${major}.${minor}, ${plural(folderCount, 'folder')}, ${plural(fileCount, 'file')}`, children: header });
+        fields.push({
+            ...field('Header', 0, p, `Version ${major}.${minor}, ${plural(folderCount, 'folder')}, ${plural(fileCount, 'file')}`, 'What the cabinet is and how much it holds.', 'CFHEADER'),
+            children: header,
+        });
 
         // Folders.
         const folders: { at: number; blocks: number; type: number }[] = [];
@@ -176,27 +188,58 @@ const parser: FormatParser = {
             folders.push(f);
             const method = COMPRESSION[f.type & 15] ?? `method ${f.type & 15}`;
             const window = (f.type & 15) >= 2 ? `, a ${2 ** ((f.type >> 8) & 31) / 1024} KB window` : '';
-            folderFields.push({
-                name: `Folder ${i + 1}`,
-                offset: p,
-                length: 8 + folderReserve,
-                value: `${method}${window}, ${plural(f.blocks, 'block')}`,
-                children: [
-                    field('Data at', p, 4, f.at),
-                    field('Blocks', p + 4, 2, f.blocks),
-                    field('Compression', p + 6, 2, `${method}${window}`, '0 none, 1 MSZIP, 2 Quantum, 3 LZX; for Quantum and LZX, the window’s size in bits above.'),
-                    ...(folderReserve ? [field('Set aside', p + 8, folderReserve, bytesLabel(folderReserve))] : []),
+            const q = new FieldReader(data, p);
+            q.u32('Data’s place', 'coffCabStart', { note: 'Where the folder’s first block of data is, in bytes from the cabinet’s start.' });
+            q.u16('Blocks', 'cCFData', { note: 'How many blocks of data the folder has in this cabinet.' });
+            const windowed = (f.type & 15) >= 2;
+            q.bits(
+                'Compression',
+                'typeCompress',
+                2,
+                [
+                    [0, 4, 'Kind', 'tcompMASK_TYPE', 'How the folder’s data is packed.', (v) => COMPRESSION[v] ?? `Unknown (${v})`],
+                    ...((f.type & 15) === 2 ? [[4, 4, 'Level', 'tcompMASK_QUANTUM_LEVEL', 'How hard Quantum tried, from 1 to 7.'] as BitPart] : []),
+                    ...(windowed
+                        ? [
+                              [
+                                  8,
+                                  5,
+                                  'Window',
+                                  (f.type & 15) === 3 ? 'tcompMASK_LZX_WINDOW' : 'tcompMASK_QUANTUM_MEM',
+                                  'How far back a repeat can reach, as a power of 2.',
+                                  (v: number) => bytesLabel(2 ** v),
+                              ] as BitPart,
+                          ]
+                        : []),
                 ],
+                'How the folder’s blocks are packed: as they are, with MSZIP (Deflate), Quantum or LZX.',
+                () => `${method}${window}`
+            );
+            q.bytes('Set aside', 'abReserve', folderReserve, 'Whatever the program that made the cabinet keeps here.');
+            folderFields.push({
+                ...field(
+                    `Folder ${i + 1}`,
+                    p,
+                    8 + folderReserve,
+                    `${method}${window}, ${plural(f.blocks, 'block')}`,
+                    'Files packed together as one stream: where it is, and how it’s packed.',
+                    'CFFOLDER'
+                ),
+                children: q.fields,
             });
             if ((f.type & 15) > 3) warnings.push(`Folder ${i + 1} says it’s compressed with method ${f.type & 15}, which cabinets don’t have.`);
         }
-        if (folderFields.length) fields.push({ name: 'Folders', offset: folderFields[0].offset, length: p - folderFields[0].offset, children: folderFields });
+        if (folderFields.length)
+            fields.push({
+                ...field('Folders', folderFields[0].offset, p - folderFields[0].offset, plural(folderFields.length, 'folder'), 'The streams the files are packed in, one after another.', 'CFFOLDER[]'),
+                children: folderFields,
+            });
         if (filesAt !== p) warnings.push(`Its header says the list of files is at ${filesAt.toLocaleString('en-US')}, but the folders end at ${p.toLocaleString('en-US')}.`);
 
         // Files.
         p = filesAt;
         const files: { name: string; size: number; offset: number; folder: number; date: string; attributes: number; at: number }[] = [];
-        const fileFields: Field[] = [];
+        const fileFields = new Listed('More files', 'CFFILE');
         for (let i = 0; i < fileCount; i++) {
             if (p + 17 > end) {
                 warnings.push(`The list of files ends after ${plural(i, 'file')}, of the ${fileCount.toLocaleString('en-US')} its header says.`);
@@ -210,50 +253,58 @@ const parser: FormatParser = {
             }
             const f = { name: name.text, size: b.u32(p), offset: b.u32(p + 4), folder: b.u16(p + 8), date: dosDateTime(b.u16(p + 10), b.u16(p + 12)), attributes, at: p };
             files.push(f);
-            const folderText =
-                f.folder === 0xfffd
-                    ? 'begins in the cabinet before'
-                    : f.folder === 0xfffe
-                      ? 'goes on in the cabinet after'
-                      : f.folder === 0xffff
-                        ? 'goes on before and after'
-                        : `folder ${f.folder + 1}`;
-            const attributeText = ATTRIBUTES.filter(([bit]) => attributes & bit).map(([, text]) => text);
-            fileFields.push({
-                name: f.name,
-                offset: p,
-                length: name.next - p,
-                value: bytesLabel(f.size),
-                children: [
-                    field('Size', p, 4, bytesLabel(f.size)),
-                    field('Offset in its folder', p + 4, 4, f.offset, 'Where it starts in its folder, unpacked.'),
-                    field('Folder', p + 8, 2, folderText, '0xFFFD: it begins in the cabinet before; 0xFFFE: it goes on in the one after; 0xFFFF: both.'),
-                    field('Date', p + 10, 2, f.date.slice(0, 10)),
-                    field('Time', p + 12, 2, f.date.slice(11)),
-                    field('Attributes', p + 14, 2, attributeText.join(', ') || 'none'),
-                    field('Name', p + 16, name.next - p - 16, JSON.stringify(f.name)),
-                ],
+            const [at, next] = [p, name.next];
+            fileFields.add(field(f.name, p, next - p, bytesLabel(f.size), 'One file: its name, and which stretch of a folder it is.', 'CFFILE'), () => {
+                const q = new FieldReader(data, at);
+                q.u32('Size', 'cbFile', { note: 'How big the file is unpacked.', show: bytesLabel });
+                q.u32('Place in its folder', 'uoffFolderStart', { note: 'Where the file starts in its folder, in bytes from the folder’s start, once unpacked.' });
+                q.u16('Folder', 'iFolder', {
+                    note: 'Which folder the file is in, from 0. The last three numbers there are say it’s split between cabinets.',
+                    show: (v) =>
+                        ({ 0xfffd: 'Starts in the cabinet before', 0xfffe: 'Goes on in the cabinet after', 0xffff: 'Starts in the cabinet before, and goes on in the one after' })[v] ??
+                        `${n(v)} (folder ${n(v + 1)})`,
+                });
+                dosDate(q, 'date');
+                dosTime(q, 'time');
+                q.bits(
+                    'Attributes',
+                    'attribs',
+                    2,
+                    [
+                        ...dosAttributes(['_A_RDONLY', '_A_HIDDEN', '_A_SYSTEM', null, null, '_A_ARCH']),
+                        [6, 1, 'Run after extracting', '_A_EXEC', 'The program extracting it is to run it then.'],
+                        [7, 1, 'Name in UTF-8', '_A_NAME_IS_UTF', 'The name is in UTF-8. When it isn’t set, it’s in whatever code page the computer used.'],
+                    ],
+                    'The file’s attributes, as MS-DOS keeps them, and two of cabinets’ own.'
+                );
+                q.push(field('Name', q.at, next - q.at, f.name || '(empty)', 'The file’s name, and the folders it’s in with “\\” between them. Ends in a zero.', 'szName', f.name));
+                return q.fields;
             });
             if (attributes & ~0xe7) warnings.push(`${f.name} has attributes the format doesn’t define (0x${hex(attributes & ~0xe7, 4)}).`);
             if (f.folder < 0xfffd && f.folder >= folderCount)
                 warnings.push(`${f.name} says it’s in folder ${f.folder + 1}, but there ${folderCount === 1 ? 'is' : 'are'} ${folderCount.toLocaleString('en-US')}.`);
             p = name.next;
         }
-        if (fileFields.length) fields.push({ name: 'Files', offset: filesAt, length: p - filesAt, children: fileFields });
+        if (files.length)
+            fields.push({ ...field('Files', filesAt, p - filesAt, plural(files.length, 'file'), 'Every file in the cabinet, in the order they’re packed.', 'CFFILE[]'), children: fileFields.fields });
 
         // Each folder's blocks, unpacked when it's a kind unpacked here.
         const unpacked: (Uint8Array | null)[] = [];
         let total = 0;
         let badSums = 0;
-        let listed = 0;
+        let room = { fields: 20_000, files: 3_000 };
+        // Every block is one folder's: folders sharing blocks would have them read over and over.
+        let visited = 0;
         for (const [i, f] of folders.entries()) {
             const method = f.type & 15;
-            const blockFields: Field[] = [];
+            const blockFields = new Listed('More blocks', 'CFDATA', room);
             const parts: Uint8Array[] = [];
             let q = f.at;
             let failed = '';
             let history: Uint8Array = new Uint8Array(0);
             let short = 0;
+            // Its first block's start, and the size of what's before it, are in the cabinet before.
+            const headless = i === 0 && files.some((x) => x.folder === 0xfffd || x.folder === 0xffff);
             for (let k = 0; k < f.blocks; k++) {
                 if (q + 8 + blockReserve > end) {
                     failed = `its block ${k + 1} of ${f.blocks.toLocaleString('en-US')} would start past the end of the cabinet`;
@@ -267,26 +318,40 @@ const parser: FormatParser = {
                     failed = `its block ${k + 1} runs past the end of the cabinet`;
                     break;
                 }
+                visited += 8 + blockReserve + packed;
+                if (visited > end) {
+                    failed = `its block ${k + 1} is in other folders too: the blocks come to more than the cabinet`;
+                    break;
+                }
                 const bytes = data.subarray(at, at + packed);
+                const start = q;
+                blockFields.add(
+                    field(
+                        `Block ${k + 1}`,
+                        q,
+                        8 + blockReserve + packed,
+                        `${bytesLabel(packed)}, ${unpackedSize ? `${bytesLabel(unpackedSize)} unpacked` : 'goes on in the next cabinet'}`,
+                        'A stretch of the folder’s data, 32 KB unpacked but for the last.',
+                        'CFDATA'
+                    ),
+                    () => {
+                        const w = new FieldReader(data, start);
+                        w.u32('Checksum', 'csum', { note: 'Of the block’s data and its two sizes, to tell whether it’s damaged. 0 when there’s none.', show: (v) => (v ? h(v, 8) : 'None') });
+                        w.u16('Packed size', 'cbData', { note: 'How many bytes of data the block has here.', show: bytesLabel });
+                        w.u16('Size', 'cbUncomp', { note: 'How many bytes it unpacks to: at most 32,768. 0 when the block goes on in the next cabinet.', show: bytesLabel });
+                        w.bytes('Set aside', 'abReserve', blockReserve, 'Whatever the program that made the cabinet keeps here.');
+                        if (method === 1 && packed > 2 && bytes[0] === 0x43 && bytes[1] === 0x4b) {
+                            w.fixed('Mark', 'MSZIP signature', 2, 'Always “CK”, for Phil Katz, who made ZIP: it starts every MSZIP block.');
+                            w.bytes('Data', 'Compressed data', packed - 2, 'The block’s data, in Deflate. A repeat can reach back into the blocks before.');
+                        } else w.bytes('Data', 'ab', packed, method ? `The block’s data, packed with ${COMPRESSION[method] ?? 'a method that isn’t known'}.` : 'The block’s data, as it is.');
+                        return w.fields;
+                    }
+                );
                 if (sum && cabChecksum(data.subarray(q + 4, q + 8), cabChecksum(bytes)) !== sum) badSums++;
-                if (listed < MOST_FIELDS)
-                    blockFields.push({
-                        name: `Block ${k + 1}`,
-                        offset: q,
-                        length: 8 + blockReserve + packed,
-                        value: `${bytesLabel(packed)}, ${bytesLabel(unpackedSize)} unpacked`,
-                        children: [
-                            field('Checksum', q, 4, sum ? `0x${hex(sum)}` : 'none', 'Of its data, then of its two sizes; 0 when there’s none.'),
-                            field('Size', q + 4, 2, bytesLabel(packed)),
-                            field('Unpacked', q + 6, 2, bytesLabel(unpackedSize)),
-                            ...(blockReserve ? [field('Set aside', q + 8, blockReserve, bytesLabel(blockReserve))] : []),
-                            field('Data', at, packed, bytesLabel(packed)),
-                        ],
-                    });
-                else if (listed === MOST_FIELDS) blockFields.push(field('More blocks', q, 0, `Past the first ${MOST_FIELDS.toLocaleString('en-US')}, not listed one by one.`));
-                listed++;
                 q = at + packed;
-                if (failed || method > 1) continue;
+                // A block split between two cabinets: half of it is here, and the cabinet with the rest has its size.
+                if (!unpackedSize && packed && k === f.blocks - 1 && flags & NEXT) continue;
+                if (failed || headless || method > 1) continue;
                 if (unpackedSize > BLOCK) {
                     failed = `its block ${k + 1} says it unpacks to ${bytesLabel(unpackedSize)}, more than the 32 KB a block can`;
                     continue;
@@ -318,13 +383,18 @@ const parser: FormatParser = {
                     failed = `its block ${k + 1} can’t be unpacked: ${e instanceof Error ? e.message : e}`;
                 }
             }
-            if (blockFields.length) fields.push({ name: `Folder ${i + 1}’s data`, offset: f.at, length: q - f.at, value: plural(f.blocks, 'block'), children: blockFields });
+            room = blockFields.spare;
+            if (blockFields.fields.length)
+                fields.push({
+                    ...field(`Folder ${i + 1}’s data`, f.at, q - f.at, plural(f.blocks, 'block'), 'The folder’s data, in blocks: its files one after another, packed as one.', 'CFDATA[]'),
+                    children: blockFields.fields,
+                });
             if (short)
                 warnings.push(
                     `${plural(short, 'block')} of folder ${i + 1} ${short === 1 ? 'unpacks' : 'unpack'} to less than 32 KB, though not the last: programs differ on what the blocks after reach back into, so its files may come out differently elsewhere.`
                 );
             if (failed) warnings.push(`Folder ${i + 1} can’t be unpacked in full: ${failed}. The files past where it stops aren’t taken out.`);
-            if (method > 1) {
+            if (method > 1 || headless) {
                 unpacked.push(null);
                 continue;
             }
@@ -342,6 +412,7 @@ const parser: FormatParser = {
         const entries: Entry[] = [];
         const rows: TableRow[] = [];
         let continued = 0;
+        const continues = files.some((x) => x.folder === 0xfffd || x.folder === 0xffff);
         let skipped = 0;
         for (const f of files) {
             const folder = f.folder >= 0xfffd ? null : unpacked[f.folder];
@@ -360,7 +431,10 @@ const parser: FormatParser = {
                     attributes: ATTRIBUTES.filter(([bit]) => f.attributes & bit)
                         .map(([, text]) => text)
                         .join(', '),
-                    folder: f.folder >= 0xfffd ? 'spans cabinets' : `${f.folder + 1}${method && method !== 'none' && method !== 'MSZIP' ? ` (${method}, not unpacked here)` : ''}`,
+                    folder:
+                        f.folder >= 0xfffd
+                            ? 'spans cabinets'
+                            : `${f.folder + 1}${method && method !== 'none' && method !== 'MSZIP' ? ` (${method}, not unpacked here)` : f.folder === 0 && continues ? ' (starts in the cabinet before)' : ''}`,
                 },
             });
         }
@@ -387,7 +461,16 @@ const parser: FormatParser = {
                 } catch (e) {
                     warnings.push(`Its signature isn’t one Windows could read: ${e instanceof Error ? e.message : String(e)}.`);
                 }
-                fields.push({ name: 'Signature', offset: at, length, value: signed ? signed.split(';')[0] : bytesLabel(length), children: fillGaps(data, inside, at, at + length, 'Padding') });
+                fields.push({
+                    ...field(
+                        'Signature',
+                        at,
+                        length,
+                        signed ? signed.split(';')[0] : bytesLabel(length),
+                        'Who made the cabinet, and proof that it hasn’t changed since: a PKCS #7 signature, as Authenticode uses it.'
+                    ),
+                    children: fillGaps(data, inside, at, at + length, 'Padding'),
+                });
                 const stem = (context.name ?? context.label ?? 'cabinet').replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
                 entries.push({ name: `${stem}-signature.p7s`, label: 'Signature', offset: at, size: length, data: data.subarray(at, at + length), format: 'pkcs7' });
                 end = at + length;

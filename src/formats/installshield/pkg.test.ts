@@ -61,7 +61,7 @@ describe('InstallShield 3 package lists', () => {
         const marked = leaves(r.fields).sort((a, b) => a.offset - b.offset);
         expect(marked.reduce((at, f) => (f.offset === at ? at + f.length : -1), 0)).toBe(data.length);
         const readme = r.fields[1].children!.find((f) => f.name === 'README.TXT')!;
-        expect(readme.children!.find((f) => f.name === 'Group')!.note).toBe('DOCS');
+        expect(readme.children!.find((f) => f.name === 'Group')!.value).toBe('0: DOCS');
         expect(r.preview?.kind === 'table' && r.preview.rows.map((row) => [row.group, row.cells.file, row.cells.group, row.cells.size])).toEqual([
             ['DATA.Z', 'README.TXT', 'DOCS', '1000'],
             ['DATA.Z', 'NOTES.TXT', 'DOCS', '16'],

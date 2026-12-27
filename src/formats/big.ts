@@ -1,4 +1,6 @@
 import { bytesLabel, field } from '../core/bytes';
+import { FieldReader, n } from '../core/field-reader';
+import { Listed } from '../core/listed';
 import { refPackHeader } from '../core/refpack';
 import type { Entry, Field, FormatParser } from '../core/types';
 import { bigLayout, type BigRecord } from './big-layout';
@@ -6,7 +8,8 @@ import { bigLayout, type BigRecord } from './big-layout';
 /**
  * EA's BIG archives: Command & Conquer Generals and Zero Hour (BIGF), Red Alert 3 and the other SAGE games (BIG4). A
  * 16-byte header, a record for each file (offset, size, path), then the files. See big-layout.ts for the layout, as the
- * Reverse Engineering Wiki has it (https://rewiki.miraheze.org/wiki/EA_BIG_BIGF_Archive).
+ * Reverse Engineering Wiki has it (https://rewiki.miraheze.org/wiki/EA_BIG_BIGF_Archive), whose names for the fields the
+ * Structure view uses.
  *
  * What the game reads, from EA's released Generals source (Win32BIGFileSystem.cpp and ArchiveFile.cpp, GPL 3): the
  * signature, the count and the records; not the header's end. A path listed twice is the last one's: each replaces the
@@ -15,7 +18,6 @@ import { bigLayout, type BigRecord } from './big-layout';
  * (the 8-byte marks, and "Buy ERTS" in Red Alert 3's world builder archives) was found in the games' own archives.
  */
 
-const MOST_FIELDS = 2000;
 const KINDS = { BIGF: 'BIGF: Generals and Zero Hour', BIG4: 'BIG4: Red Alert 3 and later SAGE games' };
 /** What Red Alert 3's world builder archives (WBData.big and others) leave between files: these 8 letters, then zeros. */
 const TOOL_TAG = 'Buy ERTS';
@@ -88,10 +90,11 @@ const parser: FormatParser = {
                         r.offset - covered,
                         zeros ? bytesLabel(bytes.length) : `“${printable(bytes.subarray(0, 24))}”${bytes.length > 24 ? '…' : ''}`,
                         zeros
-                            ? 'Zeros, to start the next file on a round offset.'
+                            ? 'Zeros, to start the next file at a round place.'
                             : tag
                               ? 'Left by the tool that built Red Alert 3’s world builder archives; the game doesn’t read it.'
-                              : 'Not part of any file.'
+                              : 'Not part of any file: nothing in the archive points to it.',
+                        zeros ? 'padding' : undefined
                     )
                 );
             }
@@ -108,24 +111,31 @@ const parser: FormatParser = {
         });
         const packed = entries.filter((e) => e.format === 'refpack').length;
 
-        const recordFields: Field[] = records.slice(0, MOST_FIELDS).map((r) => ({
-            name: r.path,
-            offset: r.at,
-            length: r.end - r.at,
-            value: bytesLabel(r.size),
-            children: [
-                field('Offset', r.at, 4, r.offset.toLocaleString('en-US'), 'Where the file starts, big-endian.'),
-                field('Size', r.at + 4, 4, bytesLabel(r.size), 'Big-endian.'),
-                field('Path', r.at + 8, r.end - r.at - 8, r.path, 'Folders split by backslashes; ends in a NUL.'),
-            ],
-        }));
-        if (records.length > MOST_FIELDS)
-            recordFields.push(field(`${(records.length - MOST_FIELDS).toLocaleString('en-US')} more`, records[MOST_FIELDS].at, recordsEnd - records[MOST_FIELDS].at, 'not listed one by one'));
+        const recordFields = new Listed('More files', 'file record');
+        for (const r of records)
+            recordFields.add(field(r.path, r.at, r.end - r.at, bytesLabel(r.size), 'Where one file is, how big it is, and its name.', 'file record'), () => {
+                const q = new FieldReader(data, r.at);
+                q.big('Place', 'file offset', 4, { note: 'Where the file starts, in bytes from the archive’s start. Big-endian.' });
+                q.big('Size', 'file size', 4, { note: 'How many bytes the file takes. Big-endian.', show: bytesLabel });
+                q.push(field('Name', q.at, r.end - q.at, r.path, 'The file’s name and the folders it’s in, with “\\” between them. Ends in a zero.', 'file name, null terminator', r.path));
+                return q.fields;
+            });
         const tool = headerEnd > recordsEnd && headerEnd <= firstFile ? data.subarray(recordsEnd, headerEnd) : null;
-        const fileFields: Field[] = sorted.slice(0, MOST_FIELDS).map((r) => field(r.path, r.offset, Math.min(r.size, data.length - r.offset), bytesLabel(r.size)));
-        const between = [...fileFields, ...gaps].sort((a, b) => a.offset - b.offset).slice(0, MOST_FIELDS);
+        const fileFields = sorted.slice(0, 5_000).map((r) => field(r.path, r.offset, Math.min(r.size, data.length - r.offset), bytesLabel(r.size), 'The file, as it’s stored.', 'file data'));
+        const between = [...fileFields, ...gaps].sort((a, b) => a.offset - b.offset).slice(0, 5_000);
+        const last = between.at(-1);
+        if (last && last.offset + last.length < end)
+            between.push(field('More files', last.offset + last.length, end - last.offset - last.length, '', 'More of the same: an archive this big has more than are shown one by one.', 'file data'));
         const filesStart = afterHeader;
 
+        const header = new FieldReader(data, 0);
+        header.fixed('Signature', 'signature', 4, 'What kind of archive it is: “BIGF” for Generals, “BIG4” for Red Alert 3 and later.');
+        header.u32('Archive’s size', 'archive size', {
+            note: 'How big the archive is. Little-endian, unlike every other number here. The game reads it, but goes by its list of files.',
+            show: bytesLabel,
+        });
+        header.big('Files', 'number of files', 4, { note: 'How many files the list has. Big-endian.' });
+        header.big('End of the list', 'header size', 4, { note: 'Where the list of files, and the tool’s mark after it, end. Big-endian. The game doesn’t read it.' });
         return {
             title: `EA BIG archive (${signature})`,
             summary: [
@@ -135,18 +145,11 @@ const parser: FormatParser = {
                 ...(tool ? ([['Made with', `a tool that marks its archives “${printable(tool.subarray(0, 4))}”`]] as [string, string][]) : []),
             ],
             fields: [
+                { ...field('Header', 0, 16, `${n(count)} files`, 'What kind of archive it is, and how much it holds.', 'header'), children: header.fields },
                 {
-                    name: 'Header',
-                    offset: 0,
-                    length: 16,
-                    children: [
-                        field('Signature', 0, 4, signature),
-                        field('Archive size', 4, 4, bytesLabel(archiveSize), 'Little-endian, unlike every other number here. The game reads it, but goes by its records.'),
-                        field('Files', 8, 4, count.toLocaleString('en-US')),
-                        field('Header end', 12, 4, headerEnd.toLocaleString('en-US'), 'Where the records and the tool’s mark end. The game doesn’t read it.'),
-                    ],
+                    ...field('List of files', 16, recordsEnd - 16, `${n(count)} files`, 'Where every file is, and its name. The game reads this once, then goes straight to any file.', 'file records'),
+                    children: recordFields.fields,
                 },
-                { name: 'Records', offset: 16, length: recordsEnd - 16, value: `${count.toLocaleString('en-US')} files`, children: recordFields },
                 ...(tool
                     ? [
                           field(
@@ -154,11 +157,15 @@ const parser: FormatParser = {
                               recordsEnd,
                               tool.length,
                               `“${printable(tool)}”`,
-                              'What the tool that built the archive writes after the records (EA’s, as “L231” or “L280” and four more bytes). The game doesn’t read it.'
+                              'What the tool that built the archive writes after the list (EA’s, as “L231” or “L280” and four more bytes). The game doesn’t read it.',
+                              'directory name',
+                              printable(tool)
                           ),
                       ]
                     : []),
-                ...(sorted.length ? [{ name: 'Files', offset: filesStart, length: end - filesStart, value: `${sorted.length.toLocaleString('en-US')} with data`, children: between }] : []),
+                ...(sorted.length
+                    ? [{ ...field('Files', filesStart, end - filesStart, `${n(sorted.length)} with data`, 'The files themselves, one after another.', 'file data'), children: between }]
+                    : []),
             ],
             entries,
             // Past the last file is nothing the archive lists; the usual checks look at it.

@@ -1,5 +1,6 @@
 import { bytesLabel, field, fileTime, hex } from '../core/bytes';
 import { crc32 } from '../core/crc32';
+import { dosAttributes, dosDate, dosTime, WINDOWS_ATTRIBUTES } from '../core/dos-fields';
 import { type BitPart, FieldReader, glimpse, h, n, plural, quoted, type Shown } from '../core/field-reader';
 import type { Field } from '../core/types';
 import { dosText } from './westwood/dune2-text';
@@ -92,9 +93,6 @@ const VERSIONS: Record<number, string> = {
     63: 'LZMA, PPMd, Blowfish, Twofish',
 };
 const version = (v: number) => `${Math.floor((v & 255) / 10)}.${(v & 255) % 10}`;
-
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const pad = (v: number) => String(v).padStart(2, '0');
 
 /** Unix permissions as `ls` writes them: "-rwxr-xr-x". */
 const KINDS: Record<number, [letter: string, words: string]> = {
@@ -243,34 +241,8 @@ function common(r: ZipReader, inDirectory: boolean): void {
         return set.join(', ') || 'None that matter to a reader';
     });
     r.u16('Compression', 'compression method', { note: 'How the data is packed. Stored means it isn’t.', show: (v) => methodName(v) });
-    r.bits(
-        'Time',
-        'last mod file time',
-        2,
-        [
-            [11, 5, 'Hour', 'bits 11 to 15', 'From 0 to 23.'],
-            [5, 6, 'Minute', 'bits 5 to 10', 'From 0 to 59.'],
-            [0, 5, 'Second', 'bits 0 to 4', 'Kept in steps of 2 seconds.', (v) => String(v * 2)],
-        ],
-        'When the file was last changed, as MS-DOS keeps it: local time, wherever that was, in steps of 2 seconds.',
-        (v) => `${pad(v >>> 11)}:${pad((v >>> 5) & 63)}:${pad((v & 31) * 2)}`
-    );
-    r.bits(
-        'Date',
-        'last mod file date',
-        2,
-        [
-            [9, 7, 'Year', 'bits 9 to 15', 'Counted from 1980.', (v) => String(1980 + v)],
-            [5, 4, 'Month', 'bits 5 to 8', 'From 1 to 12.'],
-            [0, 5, 'Day', 'bits 0 to 4', 'From 1 to 31.'],
-        ],
-        'The day it was last changed, as MS-DOS keeps it: from 1980 to 2107.',
-        (v) => {
-            const [year, month, day] = [1980 + (v >>> 9), (v >>> 5) & 15, v & 31];
-            const real = month >= 1 && month <= 12 && day >= 1;
-            return `${year}-${pad(month)}-${pad(day)}${real ? ` (${WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()]})` : ''}`;
-        }
-    );
+    dosTime(r, 'last mod file time');
+    dosDate(r, 'last mod file date');
     const later = !inDirectory && !!(flags & 8);
     r.u32('CRC-32', 'crc-32', {
         note: 'A checksum of the file unpacked, to tell whether it came out right.',
@@ -345,15 +317,7 @@ export function centralHeader(data: Uint8Array, at: number, end: number): Field[
         'Attributes',
         'external file attributes',
         4,
-        [
-            [0, 1, 'Read-only', 'FILE_ATTRIBUTE_READONLY', 'Not to be changed.'],
-            [1, 1, 'Hidden', 'FILE_ATTRIBUTE_HIDDEN', 'Left out when files are listed.'],
-            [2, 1, 'System', 'FILE_ATTRIBUTE_SYSTEM', 'Part of the system itself.'],
-            [3, 1, 'Volume label', 'bit 3', 'Not a file, but a disk’s name.'],
-            [4, 1, 'Folder', 'FILE_ATTRIBUTE_DIRECTORY', 'A folder, not a file.'],
-            [5, 1, 'To be backed up', 'FILE_ATTRIBUTE_ARCHIVE', 'Changed since the last backup.'],
-            ...(unix ? modeParts(16) : []),
-        ],
+        [...dosAttributes(WINDOWS_ATTRIBUTES), ...(unix ? modeParts(16) : [])],
         unix
             ? 'What the file is and who can use it: Unix’s mode in the top 16 bits, and MS-DOS’s attributes in the lowest 8.'
             : 'The file’s attributes, as the system it was made on keeps them: MS-DOS’s and Windows’ are in the lowest 8 bits.',

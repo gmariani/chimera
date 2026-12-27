@@ -1,8 +1,12 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import type { Entry, Field, FormatParser } from '../../core/types';
 import { pakLayout } from './pak-layout';
 
-/** Westwood PAK archives; the layout, and what makes bytes one, are in pak-layout.ts (which the sniffers use without loading this). */
+/**
+ * Westwood PAK archives; the layout, and what makes bytes one, are in pak-layout.ts (which the sniffers use without
+ * loading this). The Structure view's names for the fields are the ModdingWiki's.
+ */
 const GAMES = { 1: 'Eye of the Beholder', 2: 'Dune II, Legend of Kyrandia', 3: 'Legend of Kyrandia 2 and 3, Lands of Lore' };
 
 const parser: FormatParser = {
@@ -33,21 +37,36 @@ const parser: FormatParser = {
         if (empty) warnings.push(`${empty} file${empty === 1 ? ' is' : 's are'} empty (0 bytes).`);
 
         const headerFields: Field[] = header.map((e, i) => {
-            if (e.kind === 'zero') return field('End of the list', e.at, 4, '0');
+            if (e.kind === 'zero') return field('End of the list', e.at, 4, '0', 'A place of 0, where the next file’s would be: there are no more.', 'end of header flag', 0);
             const isEnd = e.kind === 'end';
             const garbage = isEnd && badEnd !== null;
             const endNote = garbage
-                ? `Where the last file ends, but this is past the archive or before that file: it's garbage, as in about half of Eye of the Beholder's own archives. The game never reads it (EOB.EXE has a table of every file's size), so the last file is taken to run to the end of the archive.`
-                : 'Where the last file ends.';
+                ? `Where the last file ends, but this is past the archive or before that file: it’s garbage, as in about half of Eye of the Beholder’s own archives. The game never reads it (EOB.EXE has a table of every file’s size), so the last file is taken to run to the end of the archive.`
+                : 'Where the last file ends, in bytes from the archive’s start. That’s how its size is known.';
+            const r = new FieldReader(data, e.at);
+            r.u32(isEnd ? 'Files’ end' : 'Place', 'Offset', { note: isEnd ? endNote : 'Where the file starts, in bytes from the archive’s start. It ends where the next one starts.' });
+            if (e.length > 4)
+                r.push(
+                    field(
+                        'Name',
+                        r.at,
+                        e.length - 4,
+                        e.name || '(empty)',
+                        isEnd ? 'Empty: this isn’t a file.' : 'The file’s name, at most 8 letters, a dot and 3 more. Ends in a zero.',
+                        'Filename',
+                        e.name
+                    )
+                );
             return {
-                name: isEnd ? 'End marker' : `Entry ${i + 1}`,
-                offset: e.at,
-                length: e.length,
-                value: garbage ? `${e.offset.toLocaleString('en-US')}: garbage, not used` : isEnd ? `the last file ends at ${e.offset.toLocaleString('en-US')}` : e.name,
-                children: [
-                    field('Offset', e.at, 4, e.offset, isEnd ? endNote : 'Where the file starts.'),
-                    ...(e.length > 4 ? [field('Name', e.at + 4, e.length - 4, isEnd ? '(empty)' : JSON.stringify(e.name), 'NUL-terminated.')] : []),
-                ],
+                ...field(
+                    isEnd ? 'End marker' : `Entry ${i + 1}`,
+                    e.at,
+                    e.length,
+                    garbage ? `${e.offset.toLocaleString('en-US')}: garbage, not used` : isEnd ? `The last file ends at ${e.offset.toLocaleString('en-US')}` : e.name,
+                    isEnd ? 'Says where the last file ends.' : 'Where one file starts, and its name.',
+                    'File Entry'
+                ),
+                children: r.fields,
             };
         });
 
@@ -59,8 +78,21 @@ const parser: FormatParser = {
                 ['Header', bytesLabel(headerEnd)],
             ],
             fields: [
-                { name: 'Header', offset: 0, length: headerEnd, value: `${entries.length} file${entries.length === 1 ? '' : 's'}`, children: headerFields },
-                { name: 'Files', offset: headerEnd, length: end - headerEnd, value: bytesLabel(end - headerEnd), children: entries.map((e) => field(e.label, e.offset, e.size, bytesLabel(e.size))) },
+                {
+                    ...field(
+                        'Header',
+                        0,
+                        headerEnd,
+                        `${entries.length} file${entries.length === 1 ? '' : 's'}`,
+                        'Every file’s place and name, one after another. It has no signature and no count: a program reads on until the list ends.',
+                        'File Entry[]'
+                    ),
+                    children: headerFields,
+                },
+                {
+                    ...field('Files', headerEnd, end - headerEnd, bytesLabel(end - headerEnd), 'The files themselves, one after another, not packed.'),
+                    children: entries.map((e) => field(e.label, e.offset, e.size, bytesLabel(e.size), 'The file, as it is.')),
+                },
             ],
             entries,
             // Past the last file is nothing the archive lists (only versions 1 and 3 can have that); the usual checks look at it.

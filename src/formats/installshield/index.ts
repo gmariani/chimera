@@ -1,6 +1,9 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { dosAttributes, dosDate as dateField, dosTime as timeField } from '../../core/dos-fields';
 import { explode } from '../../core/explode';
+import { FieldReader, n, plural } from '../../core/field-reader';
 import { Budget, checkCount } from '../../core/limits';
+import { Listed } from '../../core/listed';
 import type { Entry, Field, FormatParser } from '../../core/types';
 import { sniffInstallShieldZ } from './sniff';
 
@@ -15,7 +18,7 @@ import { sniffInstallShieldZ } from './sniff';
  * InstallShield never published the format. This follows unshieldv3 (Wolfgang Frisch, from Veit Kannegieser's "stix"):
  * https://github.com/wfr/unshieldv3. What it leaves unnamed is read from Counterstrike's nine archives: the files'
  * data always starts at the byte the header gives at 0x21 (255), and the 32 bits after a file's date are 0x20 or 0,
- * as DOS's file attributes are.
+ * as DOS's file attributes are. The fields' terms are unshieldv3's names; the ones it calls u1 to u6 are its own unknowns.
  */
 
 const HEADER = 59;
@@ -31,20 +34,21 @@ function dosDate(v: number): string {
     return `${1980 + (d >> 9)}-${pad((d >> 5) & 15)}-${pad(d & 31)} ${pad(t >> 11)}:${pad((t >> 5) & 63)}:${pad((t & 31) * 2)}`;
 }
 
-/** DOS's file attributes, in words. */
-function attributes(v: number): string {
-    const names = [
-        [1, 'read-only'],
-        [2, 'hidden'],
-        [4, 'system'],
-        [0x20, 'archive'],
-    ] as const;
-    const set = names.filter(([bit]) => v & bit).map(([, name]) => name);
-    const other = v & ~0x27;
-    return [...set, ...(other ? [`0x${other.toString(16)}`] : [])].join(', ') || 'none';
-}
+/** A date and time in 4 bytes, the date first. */
+const dateAndTime = (r: FieldReader, name: string, note: string) =>
+    r.group(
+        name,
+        'datetime',
+        () => {
+            const v = r.u32At(r.at);
+            dateField(r, 'low 16 bits');
+            timeField(r, 'high 16 bits');
+            return dosDate(v);
+        },
+        note
+    );
 
-interface Listed {
+interface ArchivedFile {
     name: string;
     path: string;
     directory: number;
@@ -84,38 +88,32 @@ const parser: FormatParser = {
         checkCount(dirCount, DIRECTORY, dirsSize, 'Directories');
         checkCount(fileCount, FILE + 1, filesSize, 'Files');
 
-        const header: Field = {
-            name: 'Header',
-            offset: 0,
-            length: HEADER,
-            value: `${fileCount.toLocaleString('en-US')} file${fileCount === 1 ? '' : 's'}`,
-            children: [
-                field('Signature', 0, 4, '13 5D 65 8C'),
-                field('Signature', 4, 4, '3A 01 02 00', 'The same in every InstallShield 3 archive.'),
-                field('Not known', 8, 2, u16(8)),
-                field('Spans disks', 10, 2, spans, spans ? 'This archive is one of a set, one a disk.' : 'No: it’s whole.'),
-                field('Files', 12, 2, fileCount),
-                field('Made', 14, 4, dosDate(date)),
-                field('Archive size', 18, 4, bytesLabel(archiveSize)),
-                field('Unpacked size', 22, 4, bytesLabel(unpackedSize), 'All its files, unpacked.'),
-                field('Not known', 26, 4, u32(26)),
-                field('Disks', 30, 1, disks, 'In a set, on the first disk only.'),
-                field('Disk', 31, 1, disk, 'Which of the set this is, from 1.'),
-                field('Not known', 32, 1, u8(32)),
-                field('Data starts', 33, 4, dataStart, 'Where the first file’s data is.'),
-                field('Split file ends', 37, 4, u32(37), 'In a set, where a file carried over from the disk before ends.'),
-                field('Directory table at', 41, 4, dirsAt),
-                field('Directory table size', 45, 4, bytesLabel(dirsSize)),
-                field('Directories', 49, 2, dirCount),
-                field('File table at', 51, 4, filesAt),
-                field('File table size', 55, 4, bytesLabel(filesSize)),
-            ],
-        };
-        const fields: Field[] = [header];
+        const r = new FieldReader(data, 0);
+        r.push(field('Signature', 0, 4, '13 5D 65 8C', 'What makes it an InstallShield 3 archive.', 'signature1'));
+        r.push(field('Second signature', 4, 4, '3A 01 02 00', 'The same in every InstallShield 3 archive.', 'signature2'));
+        r.at = 8;
+        r.u16('Not known', 'u1', { note: 'What it’s for isn’t known.' });
+        r.yes('One of a set', 'is_multivolume', 2, 'Whether it goes on in more archives, one per disk.');
+        r.u16('Files', 'file_count', { note: 'How many files it holds.' });
+        dateAndTime(r, 'Made', 'When the archive was made.');
+        r.u32('Archive’s size', 'compressed_size', { note: 'How big this file is.', show: bytesLabel });
+        r.u32('Unpacked size', 'uncompressed_size', { note: 'How big all its files are together, unpacked.', show: bytesLabel });
+        r.u32('Not known', 'u2', { note: 'What it’s for isn’t known.' });
+        r.u8('Disks in the set', 'volume_total', { note: 'Given on the first disk only: 0 on the others.' });
+        r.u8('Disk’s number', 'volume_number', { note: 'Which of the set this is, from 1.' });
+        r.u8('Not known', 'u3', { note: 'What it’s for isn’t known.' });
+        r.u32('Files’ data starts at', 'split_begin_address', { note: 'Where the first file’s data is, in bytes from the archive’s start.' });
+        r.u32('Split file ends at', 'split_end_address', { note: 'In a set: where a file carried over from the disk before ends.' });
+        r.u32('Directory table at', 'toc_address', { note: 'Where the list of folders is, in bytes from the archive’s start.' });
+        r.u32('Directory table’s size', 'u4', { note: 'How many bytes the list of folders takes.', show: bytesLabel });
+        r.u16('Directories', 'dir_count', { note: 'How many folders it has, the top one included.' });
+        r.u32('File table at', 'u5', { note: 'Where the list of files is: right after the folders.' });
+        r.u32('File table’s size', 'u6', { note: 'How many bytes the list of files takes.', show: bytesLabel });
+        const fields: Field[] = [{ ...field('Header', 0, HEADER, plural(fileCount, 'file'), 'What’s in the archive, and where its two lists are.', 'Header'), children: r.fields }];
 
         // The directories.
         const dirs: { name: string; files: number }[] = [];
-        const dirFields: Field[] = [];
+        const dirFields = new Listed('More directories', 'Directory');
         let at = dirsAt;
         const dirsEnd = dirsAt + dirsSize;
         for (let i = 0; i < dirCount; i++) {
@@ -132,31 +130,30 @@ const parser: FormatParser = {
             }
             const name = latin1(at + 6, length);
             dirs.push({ name, files });
-            dirFields.push({
-                name: name || '(top)',
-                offset: at,
-                length: size,
-                value: `${files} file${files === 1 ? '' : 's'}`,
-                children: [
-                    field('Files', at, 2, files),
-                    field('Entry size', at + 2, 2, size),
-                    field('Name length', at + 4, 2, length),
-                    ...(length ? [field('Name', at + 6, length, name || '(none)', name ? undefined : 'Empty: the files go where the installer is told.')] : []),
-                    ...(size > DIRECTORY + length ? [field('Not known', at + 6 + length, size - DIRECTORY - length, bytesLabel(size - DIRECTORY - length), 'Zeros in every archive seen.')] : []),
-                ],
+            const from = at;
+            dirFields.add(field(name || '(top)', from, size, plural(files, 'file'), 'A folder, and how many of the files listed next are in it.', 'Directory'), () => {
+                const q = new FieldReader(data, from);
+                q.u16('Files', 'file_count', { note: 'How many files it has: they’re listed folder by folder.' });
+                q.u16('Entry’s size', 'chunk_size', { note: 'Where the next folder’s entry starts.', show: bytesLabel });
+                q.u16('Name’s size', 'length of name', { note: 'How many bytes the name takes. None: the files go where the installer is told.', show: bytesLabel });
+                if (length) q.push(field('Name', q.at, length, name, 'The folder, under the one the installer unpacks to.', 'name', name));
+                q.at += length;
+                q.bytes('Not known', undefined, from + size - q.at, 'Zeros in every archive seen.');
+                return q.fields;
             });
             at += size;
         }
-        fields.push({ name: 'Directory table', offset: dirsAt, length: dirsSize, value: `${dirs.length} director${dirs.length === 1 ? 'y' : 'ies'}`, children: dirFields });
+        if (at < dirsEnd) dirFields.fields.push(field('Not known', at, dirsEnd - at, bytesLabel(dirsEnd - at), 'After the last folder, or what can’t be read of them.'));
+        fields.push({ ...field('Directory table', dirsAt, dirsSize, `${n(dirs.length)} director${dirs.length === 1 ? 'y' : 'ies'}`, 'The folders its files go in.'), children: dirFields.fields });
         if (at < dirsEnd) warnings.push(`The directory table has ${bytesLabel(dirsEnd - at)} after its last directory.`);
         if (filesAt !== dirsEnd) warnings.push(`The file table is said to be at ${filesAt.toLocaleString('en-US')}, but the directory table ends at ${dirsEnd.toLocaleString('en-US')}.`);
-        const listedCount = dirs.reduce((n, d) => n + d.files, 0);
+        const listedCount = dirs.reduce((sum, d) => sum + d.files, 0);
         if (listedCount !== fileCount)
             warnings.push(`The directories list ${listedCount.toLocaleString('en-US')} files between them, but the header says there are ${fileCount.toLocaleString('en-US')}.`);
 
         // The files, directory by directory.
-        const listed: Listed[] = [];
-        const fileFields: Field[] = [];
+        const listed: ArchivedFile[] = [];
+        const fileFields = new Listed('More files', 'File');
         const filesEnd = filesAt + filesSize;
         const dirOf = dirs.flatMap((d, i) => Array<number>(d.files).fill(i));
         at = filesAt;
@@ -166,8 +163,8 @@ const parser: FormatParser = {
                 break;
             }
             const directory = u16(at + 1);
-            const [size, packed, offset, when, attrs, entry] = [u32(at + 3), u32(at + 7), u32(at + 11), u32(at + 15), u32(at + 19), u16(at + 23)];
-            const [flags, split, firstDisk, lastDisk, length] = [u8(at + 25), u8(at + 26), u8(at + 28), u8(at), u8(at + 29)];
+            const [size, packed, offset, entry] = [u32(at + 3), u32(at + 7), u32(at + 11), u16(at + 23)];
+            const [flags, split, length] = [u8(at + 25), u8(at + 26), u8(at + 29)];
             if (entry < FILE + length || at + entry > filesEnd) {
                 warnings.push(`File ${i + 1}'s entry is said to be ${entry} bytes, which ${entry < FILE + length ? `doesn't hold its ${length}-character name` : 'runs past the end of the table'}.`);
                 break;
@@ -181,37 +178,44 @@ const parser: FormatParser = {
             if (/[\\/]|^\.\.?$/.test(name) || !name)
                 warnings.push(`File ${i + 1}'s name, "${name}", ${name ? 'isn’t a plain file name: saved as it says, it could land outside the folder it’s saved to' : 'is empty'}.`);
             listed.push({ name, path, directory, size, packed, at: offset, flags, split, entry: i });
-            if (fileFields.length < 5000)
-                fileFields.push({
-                    name: path,
-                    offset: at,
-                    length: entry,
-                    value: bytesLabel(size),
-                    children: [
-                        field('Last disk', at, 1, lastDisk),
-                        field('Directory', at + 1, 2, directory, folder === undefined ? undefined : folder || '(the top)'),
-                        field('Size', at + 3, 4, bytesLabel(size), 'Unpacked.'),
-                        field('Packed size', at + 7, 4, bytesLabel(packed)),
-                        field('At', at + 11, 4, offset),
-                        field('Date', at + 15, 4, dosDate(when)),
-                        field('Attributes', at + 19, 4, attributes(attrs), 'As DOS keeps them.'),
-                        field('Entry size', at + 23, 2, entry),
-                        field('Flags', at + 25, 1, `0x${flags.toString(16).padStart(2, '0')}`, flags & STORED ? 'Stored as it is (0x10), not packed.' : 'Packed with implode.'),
-                        field('Split', at + 26, 1, split, split ? 'It carries on into the next disk’s archive.' : 'No: it’s whole here.'),
-                        field('Not known', at + 27, 1, u8(at + 27)),
-                        field('First disk', at + 28, 1, firstDisk),
-                        field('Name length', at + 29, 1, length),
-                        ...(length ? [field('Name', at + FILE, length, name)] : []),
-                        ...(entry > FILE + length
-                            ? [field('Not known', at + FILE + length, entry - FILE - length, bytesLabel(entry - FILE - length), 'Zeros, or numbers that may be a program’s version.')]
-                            : []),
+            const from = at;
+            fileFields.add(field(path, from, entry, bytesLabel(size), 'A file: where its data is, and how it’s packed.', 'File'), () => {
+                const q = new FieldReader(data, from);
+                q.u8('Last disk', 'volume_end', { note: 'In a set: the disk its data ends on.' });
+                q.u16('Directory', 'index', { note: 'Which folder of the list above it’s in, from 0.', show: (v) => (dirs[v] ? `${v}: ${dirs[v].name || '(top)'}` : n(v)) });
+                q.u32('Size', 'uncompressed_size', { note: 'How big it is once unpacked.', show: bytesLabel });
+                q.u32('Packed size', 'compressed_size', { note: 'How many bytes it takes here.', show: bytesLabel });
+                q.u32('Starts at', 'offset', { note: 'Where its data is, in bytes from the archive’s start.' });
+                dateAndTime(q, 'Changed', 'When the file was last changed.');
+                q.bits('Attributes', 'u2', 4, dosAttributes([0, 1, 2, 3, 4, 5].map((bit) => `bit ${bit}`)), 'As MS-DOS keeps them.');
+                q.u16('Entry’s size', 'chunk_size', { note: 'Where the next file’s entry starts.', show: bytesLabel });
+                q.bits(
+                    'Flags',
+                    'attrib',
+                    1,
+                    [
+                        [0, 1, 'Read-only', 'READONLY'],
+                        [1, 1, 'Hidden', 'HIDDEN'],
+                        [2, 1, 'System', 'SYSTEM'],
+                        [4, 1, 'Stored as it is', 'UNCOMPRESSED', 'Not packed: its data here is the file itself.'],
+                        [5, 1, 'To be backed up', 'ARCHIVE'],
                     ],
-                });
+                    flags & STORED ? 'Stored as it is, not packed.' : 'Packed with PKWARE’s implode, as no bit says it isn’t.'
+                );
+                q.yes('Goes on', 'is_split', 1, 'Whether the rest of it is in the next disk’s archive.');
+                q.u8('Not known', 'u3', { note: 'What it’s for isn’t known.' });
+                q.u8('First disk', 'volume_start', { note: 'In a set: the disk its data starts on.' });
+                q.u8('Name’s size', 'length of name', { note: 'How many bytes the name takes.', show: bytesLabel });
+                if (length) q.push(field('Name', q.at, length, name, 'The file’s name, without its folder.', 'name', name));
+                q.at += length;
+                q.bytes('Not known', undefined, from + entry - q.at, 'Zeros, or numbers that may be a program’s version.');
+                return q.fields;
+            });
             at += entry;
         }
-        fields.push({ name: 'File table', offset: filesAt, length: filesSize, value: `${listed.length.toLocaleString('en-US')} file${listed.length === 1 ? '' : 's'}`, children: fileFields });
+        if (at < filesEnd) fileFields.fields.push(field('Not known', at, filesEnd - at, bytesLabel(filesEnd - at), 'After the last file, or what can’t be read of them.'));
+        fields.push({ ...field('File table', filesAt, filesSize, plural(listed.length, 'file'), 'Every file, folder by folder.'), children: fileFields.fields });
         if (at < filesEnd) warnings.push(`The file table has ${bytesLabel(filesEnd - at)} after its last file.`);
-        if (fileFields.length < listed.length) warnings.push('The first 5,000 files are listed in the structure.');
 
         // Each file's data: unpacked, and where it lies, to find overlaps and bytes nothing points to.
         const entries: Entry[] = [];
@@ -257,14 +261,16 @@ const parser: FormatParser = {
 
         // The header's padding, the files' data in order, and the gaps between.
         const spansData = listed.filter((f) => f.at + f.packed <= data.length).sort((a, b) => a.at - b.at);
-        const dataFields: Field[] = [];
+        const dataFields = new Listed('More files');
         const dataFrom = Math.max(HEADER, Math.min(spansData[0]?.at ?? dirsAt, dirsAt));
         let stray = 0;
         const gap = (from: number, to: number, what: string) => {
             if (to <= from) return;
             const zeros = data.subarray(from, to).every((v) => v === 0);
             if (!zeros) stray += to - from;
-            (from < dataFrom ? fields : dataFields).push(field(zeros ? 'Padding' : 'Not pointed to', from, to - from, bytesLabel(to - from), zeros ? what : undefined));
+            const f = field(zeros ? 'Padding' : 'Not pointed to', from, to - from, bytesLabel(to - from), zeros ? what : 'No file in the list has its data here.');
+            if (from < dataFrom) fields.push(f);
+            else dataFields.add(f, () => []);
         };
         gap(HEADER, dataFrom, 'Zeros, to where the files’ data starts.');
         if (spansData.length && spansData[0].at !== dataStart)
@@ -273,21 +279,25 @@ const parser: FormatParser = {
         for (const f of spansData) {
             if (f.at < covered) warnings.push(`${f.path}'s data overlaps the file before it.`);
             else gap(covered, f.at, 'Zeros between files.');
-            if (f.at >= HEADER) dataFields.push(field(f.path, f.at, f.packed, bytesLabel(f.packed), f.flags & STORED ? 'Stored as it is.' : `Packed; ${bytesLabel(f.size)} unpacked.`));
+            if (f.at >= HEADER)
+                dataFields.add(
+                    field(
+                        f.path,
+                        f.at,
+                        f.packed,
+                        bytesLabel(f.packed),
+                        f.flags & STORED ? 'The file, stored as it is.' : `The file, packed with PKWARE’s implode: ${bytesLabel(f.size)} once unpacked.`
+                    ),
+                    () => []
+                );
             else warnings.push(`${f.path}'s data is said to start at ${f.at}, inside the header.`);
             covered = Math.max(covered, f.at + f.packed);
         }
         if (covered > dirsAt) warnings.push('The files’ data runs into the directory table.');
         else gap(covered, dirsAt, 'Zeros before the directory table.');
         if (stray) warnings.push(`${bytesLabel(stray)} between the files aren't part of any of them.`);
-        if (dataFields.length)
-            fields.push({
-                name: 'File data',
-                offset: dataFrom,
-                length: Math.min(covered, dirsAt) - dataFrom,
-                value: bytesLabel(Math.min(covered, dirsAt) - dataFrom),
-                children: dataFields.slice(0, 5000),
-            });
+        const dataSize = Math.min(covered, dirsAt) - dataFrom;
+        if (dataFields.fields.length) fields.push({ ...field('File data', dataFrom, dataSize, bytesLabel(dataSize), 'The files themselves, one after another.'), children: dataFields.fields });
         fields.sort((a, b) => a.offset - b.offset);
 
         const end = Math.max(dirsEnd, filesEnd);

@@ -1,10 +1,12 @@
 import { aesCbcDecrypt } from '../../core/aes';
-import { bytesLabel, field, hex } from '../../core/bytes';
+import { bytesLabel, field, fillGaps, hex } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import { Budget, MAX_BYTES, TooBig } from '../../core/limits';
+import { Listed } from '../../core/listed';
 import { minOf } from '../../core/math';
 import { md5 } from '../../core/md5';
 import { crc32 } from '../../core/crc32';
-import type { Entry, Field, FormatParser, Overlay } from '../../core/types';
+import type { Entry, FormatParser, Overlay } from '../../core/types';
 
 /**
  * Petroglyph's MEG archives (Star Wars: Empire at War, Grey Goo, the Command
@@ -24,7 +26,7 @@ import type { Entry, Field, FormatParser, Overlay } from '../../core/types';
  * names come out as names is the archive's.
  *
  * As Mike Lankamp's MEG documentation, kept by GlyphX Tools (https://github.com/GlyphXTools/GlyphXTools.github.io,
- * file-formats/meg-format.md, MIT), describes it, with its encryption as GlyphX Tools' Mega File Editor
+ * file-formats/meg-format.md, MIT), describes it (the Structure view's names for the fields are its), with its encryption as GlyphX Tools' Mega File Editor
  * (https://github.com/GlyphXTools/meg-editor, MegaFile.cs and EncryptionKeys.cs, MIT) reads and writes it: the keys,
  * and that each part starts the cipher afresh. Version 1's layout is also checked against the Reverse Engineering
  * Wiki's page (https://rewiki.miraheze.org/wiki/Petroglyph_MEG). Which games use which version is from the petro_meg
@@ -106,16 +108,23 @@ const parser: FormatParser = {
         if (l.names > 1_000_000 || l.files > 1_000_000) throw new Error('The name or file count is far too big for a MEG.');
         const overlays: Overlay[] = [];
 
-        const headerFields: Field[] = [];
-        if (l.version > 1)
-            headerFields.push(
-                field('Signature', 0, 4, l.encrypted ? 'FF FF FF 8F (encrypted)' : 'FF FF FF FF', l.encrypted ? '0x8FFFFFFF: the tables and files are encrypted.' : undefined),
-                field('Version', 4, 4, '0.99 (as a float)', 'The same in versions 2 and 3.'),
-                field('Data start', 8, 4, l.dataStart!, "Where the first file's data is.")
-            );
-        const counts = l.version === 1 ? 0 : 12;
-        headerFields.push(field('Name count', counts, 4, l.names), field('File count', counts + 4, 4, l.files));
-        if (l.version === 3) headerFields.push(field('Name table size', 20, 4, bytesLabel(l.namesSize!), l.encrypted ? 'As encrypted: a whole number of 16-byte blocks.' : undefined));
+        const h = new FieldReader(data, 0);
+        const headerFields = h.fields;
+        if (l.version > 1) {
+            if (l.version === 3)
+                h.pick('Encrypted', 'flags', 4, { 0xffffffff: 'No', [ENCRYPTED]: 'Yes' }, 'Whether the names, records and files are encrypted: 0x8FFFFFFF when they are, 0xFFFFFFFF when not.');
+            else h.u32('Mark', 'id1', { note: 'Always 0xFFFFFFFF. Version 1 has how many names there are here, which is never so many.', hex: true });
+            h.u32('Version', l.version === 3 ? 'id' : 'id2', {
+                note: 'Always 0.99, as a floating-point number, in versions 2 and 3 alike. What it means isn’t known.',
+                show: (v) => (v === VERSION_FLOAT ? '0.99' : hex(v)),
+            });
+            h.u32('Data’s place', 'dataStart', { note: 'Where the first file’s data is, in bytes from the archive’s start.' });
+        }
+        h.u32('Names', 'numFilenames', { note: 'How many names the list of names has.' });
+        h.u32('Files', 'numFiles', { note: 'How many files the archive has: one for each name.' });
+        if (l.version === 3)
+            h.u32('Names’ size', 'filenamesSize', { note: `How many bytes the list of names takes${l.encrypted ? ', encrypted: a whole number of 16-byte blocks' : ''}.`, show: bytesLabel });
+        const HEADER_NOTE = 'What kind of archive it is, and how many files it has.';
 
         // The name table: as it is, or decrypted with whichever known key makes names of it.
         let key: Key | null = null;
@@ -143,9 +152,16 @@ const parser: FormatParser = {
                         ['Files', String(l.files)],
                     ],
                     fields: [
-                        { name: 'Header', offset: 0, length: 24, children: headerFields },
-                        field('Encrypted name table', 24, size, bytesLabel(size)),
-                        field('Encrypted records and files', 24 + size, data.length - 24 - size, bytesLabel(data.length - 24 - size)),
+                        { ...field('Header', 0, 24, `${l.files.toLocaleString('en-US')} files`, HEADER_NOTE, 'Header'), children: headerFields },
+                        field('Encrypted name table', 24, size, bytesLabel(size), 'The names of the files, encrypted with a key that isn’t known here.', 'Filename Table'),
+                        field(
+                            'Encrypted records and files',
+                            24 + size,
+                            data.length - 24 - size,
+                            bytesLabel(data.length - 24 - size),
+                            'Where each file is, then the files, encrypted with the same key.',
+                            'File Table, file data'
+                        ),
                     ],
                     warnings: [...warnings, `It’s encrypted with a key that isn’t any of the games’ known here (${KEYS.map((k) => k.game).join(', ')}): its names, records and files can’t be read.`],
                 };
@@ -154,22 +170,24 @@ const parser: FormatParser = {
         }
         const read = readNames(nameBytes, l.names, false)!;
         const names = read.names;
-        const nameFields: Field[] = read.places.slice(0, 5000).map(([at, length], i) => {
-            const offset = l.header + at;
-            return {
-                name: `${i}`,
-                offset,
-                length,
-                value: names[i],
-                children: [field('Length', offset, 2, length - 2), field('Name', offset + 2, length - 2, names[i])],
-            };
-        });
+        const nameFields = new Listed('More names', 'Filename Table record', { fields: 20_000, files: 5_000 });
+        read.places.forEach(([at, length], i) =>
+            nameFields.add(
+                field(`Name ${i.toLocaleString('en-US')}`, l.header + at, length, names[i], 'One file’s name. The records say which is theirs by its number, from 0.', 'Filename Table record'),
+                () => {
+                    const q = new FieldReader(nameBytes, at, l.header);
+                    q.u16('Length', 'length', { note: 'How many letters the name has.' });
+                    q.push(field('Name', l.header + at + 2, length - 2, names[i], 'The file’s name and the folders it’s in, in capitals, with “\\” between them.', 'name', names[i]));
+                    return q.fields;
+                }
+            )
+        );
         if (read.names.length < l.names) warnings.push(`The name table ends after ${read.names.length.toLocaleString('en-US')} of its ${l.names.toLocaleString('en-US')} names.`);
         const namesEnd = l.encrypted ? 24 + l.namesSize! : l.header + read.end;
 
         // The file records: in an encrypted archive, flags then 32 encrypted bytes; otherwise 20 bytes as they are.
         const entries: Entry[] = [];
-        const recordFields: Field[] = [];
+        const recordFields = new Listed('More records', 'File Table record', { fields: 20_000, files: 5_000 });
         const budget = new Budget('Its files, decrypted');
         let overBudget = false;
         let encrypted = 0;
@@ -194,18 +212,25 @@ const parser: FormatParser = {
             const [crc, index, size, start, nameIndex] =
                 l.version === 3 ? [b32(0), b32(4), b32(8), b32(12), body.length >= 18 ? bv.getUint16(16, true) : 0] : [b32(0), b32(4), b32(8), b32(12), b32(16)];
             const path = names[nameIndex] ?? `file ${i}`;
-            const at = l.version === 3 ? r + 2 : r;
-            const note = flags === 1 && key ? 'Decrypted.' : undefined;
-            const children: Field[] = [
-                ...(l.version === 3 ? [field('Flags', r, 2, flags === 1 ? '1 (encrypted)' : flags)] : []),
-                field('CRC', at, 4, hex(crc), 'CRC-32 of the name: the records are sorted by it, so the game finds a file by searching for its name’s CRC.'),
-                field('Index', at + 4, 4, index, note),
-                field('Size', at + 8, 4, bytesLabel(size), note),
-                field('Start', at + 12, 4, start, note),
-                field('Name index', at + 16, l.version === 3 ? 2 : 4, nameIndex, note),
-                ...(recordLength === ENCRYPTED_RECORD ? [field('Padding', r + 20, 14, undefined, 'The encrypted record is a whole number of 16-byte blocks.')] : []),
-            ];
-            if (recordFields.length < 5000) recordFields.push({ name: path.split('\\').pop()!, offset: r, length: recordLength, value: bytesLabel(size), children });
+            const from = r;
+            recordFields.add(field(path.split('\\').pop()!, r, recordLength, bytesLabel(size), 'Which file it is, how big, and where its data is.', 'File Table record'), () => {
+                const first = new FieldReader(data, from);
+                if (l.version === 3)
+                    first.u16('Encrypted', 'flags', { note: 'Whether the rest of the record is encrypted: 1 when it is.', show: (v) => (v === 1 ? 'Yes' : v ? `Unknown (${v})` : 'No') });
+                const q = new FieldReader(body, 0, first.at);
+                q.u32('Name’s CRC-32', 'crc', {
+                    note: 'A checksum of the file’s name. The records are sorted by it: the game works out the checksum of the name it wants, and looks for that.',
+                    hex: true,
+                });
+                q.u32('Place in the list', 'index', { note: 'Which record this is, from 0.' });
+                q.u32('Size', 'size', { note: 'How many bytes the file takes.', show: bytesLabel });
+                q.u32('Data’s place', 'start', { note: 'Where the file’s data starts, in bytes from the archive’s start.' });
+                const named = { note: 'Which of the names is this file’s, counting from 0.', show: (v: number) => `${v.toLocaleString('en-US')}${names[v] ? ` (${names[v]})` : ''}` };
+                if (l.version === 3) q.u16('Name', 'name', named);
+                else q.u32('Name', 'name', named);
+                if (recordLength === ENCRYPTED_RECORD) q.bytes('Padding', '(padding)', 14, 'Fills the record out to 32 bytes, as it’s encrypted 16 at a time.');
+                return [...first.fields, ...q.fields];
+            });
             records.push({ crc, index, nameIndex, start, size });
             r += recordLength;
 
@@ -241,7 +266,6 @@ const parser: FormatParser = {
             });
         }
         if (encrypted) warnings.push(`${encrypted} file${encrypted === 1 ? ' is' : 's are'} encrypted, and won't open as what they are.`);
-        if (names.length > 5000 || l.files > 5000) warnings.push('The first 5,000 names and records are listed.');
 
         const recordsEnd = r;
 
@@ -300,6 +324,26 @@ const parser: FormatParser = {
         if (l.dataStart !== undefined && spans.length && l.dataStart > spans[0].start)
             warnings.push(`Its header says the data starts at ${n(l.dataStart)}, after the first file’s, at ${n(spans[0].start)}.`);
         const dataStart = entries.length ? minOf(entries.map((e) => e.offset)) : recordsEnd;
+        // Each file where it lies, and what's between them.
+        const placed = () => {
+            const files = entries
+                .filter((e) => e.size && e.offset >= dataStart)
+                .sort((a, b) => a.offset - b.offset)
+                .slice(0, 5_000)
+                .map((e) => {
+                    const folder = e.meta!.Folder;
+                    return field(
+                        e.label,
+                        e.offset,
+                        Math.min(key ? padded(e.size) : e.size, data.length - e.offset),
+                        bytesLabel(e.size),
+                        `The file, as it’s stored${folder ? `. It goes in ${folder}` : ''}.`
+                    );
+                });
+            const all = entries.length > 5_000 ? files.at(-1)!.offset + files.at(-1)!.length : data.length;
+            const out = fillGaps(data, files, dataStart, all, 'Not any file’s').map((f) => (f.note ? f : { ...f, note: 'Between files: no record points here, so the game never reads it.' }));
+            return all < data.length ? [...out, field('More files', all, data.length - all, '', 'More of the same: an archive this big has more than are shown one by one.')] : out;
+        };
         const total = entries.reduce((n, e) => n + e.size, 0);
         const folders = new Set(entries.map((e) => e.meta!.Folder));
         return {
@@ -312,24 +356,46 @@ const parser: FormatParser = {
                 ['Data', bytesLabel(total)],
             ],
             fields: [
-                { name: 'Header', offset: 0, length: l.header, children: headerFields },
+                { ...field('Header', 0, l.header, `${n(l.files)} files`, HEADER_NOTE, 'Header'), children: headerFields },
                 {
-                    name: 'File names',
-                    offset: l.header,
-                    length: namesEnd - l.header,
-                    value: `${names.length} names${key ? ', encrypted' : ''}`,
-                    note: key ? `Encrypted as one block; shown decrypted, with ${whose(key.game)} key.` : undefined,
-                    children: nameFields,
+                    ...field(
+                        'File names',
+                        l.header,
+                        namesEnd - l.header,
+                        `${n(names.length)} names${key ? ', encrypted' : ''}`,
+                        `The names of all the files.${key ? ` Encrypted as one block with AES, and shown decrypted, with ${whose(key.game)} key.` : ''}`,
+                        'Filename Table'
+                    ),
+                    children:
+                        l.encrypted && l.header + read.end < namesEnd
+                            ? [
+                                  ...nameFields.fields,
+                                  field(
+                                      'Padding',
+                                      l.header + read.end,
+                                      namesEnd - l.header - read.end,
+                                      bytesLabel(namesEnd - l.header - read.end),
+                                      'Fills out the last 16 bytes, as AES encrypts 16 at a time.'
+                                  ),
+                              ]
+                            : nameFields.fields,
                 },
-                { name: 'File records', offset: namesEnd, length: recordsEnd - namesEnd, value: `${l.files} records`, children: recordFields },
-                ...(dataStart > recordsEnd ? [field('Padding', recordsEnd, dataStart - recordsEnd)] : []),
-                field(
-                    'File data',
-                    dataStart,
-                    data.length - dataStart,
-                    bytesLabel(data.length - dataStart),
-                    key ? 'Each file encrypted on its own, padded to a whole number of 16-byte blocks.' : undefined
-                ),
+                {
+                    ...field('File records', namesEnd, recordsEnd - namesEnd, `${n(records.length)} records`, 'Where each file is, sorted by the checksums of their names.', 'File Table'),
+                    children: recordFields.fields,
+                },
+                ...(dataStart > recordsEnd ? [field('Padding', recordsEnd, dataStart - recordsEnd, bytesLabel(dataStart - recordsEnd), 'Not used: the first file starts after it.')] : []),
+                {
+                    ...field(
+                        'File data',
+                        dataStart,
+                        data.length - dataStart,
+                        bytesLabel(data.length - dataStart),
+                        `The files themselves.${key ? ' Each is encrypted on its own, and filled out to a multiple of 16 bytes.' : ' They’re not packed.'}`,
+                        'file data'
+                    ),
+                    children: placed(),
+                },
             ],
             entries,
             ...(overlays.length ? { overlays } : {}),

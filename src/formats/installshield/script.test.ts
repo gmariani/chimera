@@ -52,7 +52,7 @@ describe('InstallShield scripts', () => {
             ['The script’s functions', 'Function 1', 'own', 'parameters: number'],
             ['Imported from DLLs', 'USER.ShowWindow', 'returns bool', 'parameters: hwnd'],
         ]);
-        expect(r.fields.map((f) => f.name)).toEqual(['Header', 'Labels', 'String variables', 'Number variables', 'Structures', 'Functions', 'Not known', 'Code', 'Compiler', 'Compiler length']);
+        expect(r.fields.map((f) => f.name)).toEqual(['Header', 'Labels', 'String variables', 'Number variables', 'Structures', 'Functions', 'Not known', 'Code', 'Compiler', 'Compiler’s size']);
         const sizes = r.fields[2].children!.find((f) => f.name === 'Sizes')!.children!;
         expect(sizes.map((f) => [f.name, f.value])).toEqual([
             ['SRCDIR', '512'],

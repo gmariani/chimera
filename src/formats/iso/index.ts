@@ -1,6 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser } from '../../core/types';
+import { bootCatalog, descriptorField, directoryField, extendedAttributes, pathTableField, pathTablePlaces, platformName, type RecordContext, systemArea, systemUseEntries } from './fields';
 import {
     be32,
     both16,
@@ -16,11 +17,11 @@ import {
     recordName,
     rockRidgeName,
     SECTOR,
+    rootSkip,
     suspSkip,
     systemUseAreas,
     SYSTEM_AREA,
     volumeDate,
-    type Descriptor,
     type DirectoryRecord,
 } from './layout';
 
@@ -28,22 +29,14 @@ import {
  * Disc images in ISO 9660 (.iso): CDs and DVDs, games' install discs among them. Every volume descriptor, the path
  * tables, every directory and file; Joliet's long names (Windows'), and Rock Ridge's (Unix'); El Torito's boot images.
  * The files are listed by the longest names the disc has: Rock Ridge's, then Joliet's, then ISO 9660's own. See
- * layout.ts for the layout and where it's from. A disc with UDF beside ISO 9660 (most DVDs) is read by its ISO 9660
+ * layout.ts for the layout and where it's from, and fields.ts for its structures' fields. A disc with UDF beside ISO 9660 (most DVDs) is read by its ISO 9660
  * side: UDF's own structures aren't.
  */
 
-const MOST_FIELDS = 2000;
+/** Files, directories and what's between them, listed one by one at most. */
+const MOST_FIELDS = 4000;
 /** Directories deeper than this are left out: ISO 9660 allows 8, and Rock Ridge far more, but not this. */
 const MOST_DEPTH = 64;
-const VOLUME_KINDS: Record<number, string> = { 0: 'Boot record', 1: 'Primary volume descriptor', 2: 'Supplementary volume descriptor', 3: 'Volume partition descriptor', 255: 'Terminator' };
-const PLATFORMS: Record<number, string> = { 0: 'x86 (BIOS)', 1: 'PowerPC', 2: 'Mac', 0xef: 'EFI' };
-const MEDIA: Record<number, { name: string; size?: number }> = {
-    0: { name: 'no emulation' },
-    1: { name: '1.2 MB floppy', size: 1_228_800 },
-    2: { name: '1.44 MB floppy', size: 1_474_560 },
-    3: { name: '2.88 MB floppy', size: 2_949_120 },
-    4: { name: 'hard disk' },
-};
 
 interface Item {
     path: string;
@@ -57,6 +50,8 @@ interface Tree {
     items: Item[];
     /** The directories' own records (their extents), for the path tables to be checked against. */
     directories: { path: string; extent: number; size: number; depth: number }[];
+    /** Where extended attribute records are, before what they're about. */
+    extended: { path: string; at: number; size: number }[];
     problems: string[];
     mismatched: number;
     /** Rock Ridge's continuation areas, which the records point to. */
@@ -72,8 +67,9 @@ function walk(data: Uint8Array, root: DirectoryRecord, block: number, joliet: bo
     const problems: string[] = [];
     let mismatched = 0;
     const continuations: Tree['continuations'] = [];
+    const extended: Tree['extended'] = [];
     const seen = new Set<number>();
-    const queue = [{ path: '', extent: root.extent, size: root.size, depth: 0 }];
+    const queue = [{ path: '', extent: root.start, size: root.size, depth: 0 }];
     let deep = 0;
     while (queue.length) {
         const dir = queue.shift()!;
@@ -101,7 +97,7 @@ function walk(data: Uint8Array, root: DirectoryRecord, block: number, joliet: bo
             const raw = recordName(r.rawName, joliet);
             if (raw === '.' || raw === '..') {
                 // The "." record's continuation areas (the root's holds Rock Ridge's ER entry) are the file system's too.
-                if (rockRidge !== null && raw === '.') continuations.push(...systemUseAreas(data, r.systemUse, dir.path ? rockRidge : 0, block).continuations);
+                if (rockRidge !== null && raw === '.') continuations.push(...systemUseAreas(data, r.systemUse, dir.path ? rockRidge : rootSkip(r.systemUse), block).continuations);
                 continue;
             }
             let name = plainName(raw);
@@ -111,18 +107,19 @@ function walk(data: Uint8Array, root: DirectoryRecord, block: number, joliet: bo
                 name = rockRidgeName(use.areas) ?? name;
             }
             const path = dir.path ? `${dir.path}/${name}` : name;
+            if (r.extendedLength) extended.push({ path, at: r.extent * block, size: r.extendedLength * block });
             if (r.flags & FLAG.directory) {
                 if (dir.depth + 1 > MOST_DEPTH) deep++;
-                else if (seen.has(r.extent)) problems.push(`${path} is a directory already listed elsewhere (sector ${r.extent.toLocaleString('en-US')}): a loop, or two names for one directory.`);
-                else queue.push({ path, extent: r.extent, size: r.size, depth: dir.depth + 1 });
-                items.push({ path, record: r, pieces: [{ extent: r.extent, size: r.size }], directory: true });
+                else if (seen.has(r.start)) problems.push(`${path} is a directory already listed elsewhere (sector ${r.start.toLocaleString('en-US')}): a loop, or two names for one directory.`);
+                else queue.push({ path, extent: r.start, size: r.size, depth: dir.depth + 1 });
+                items.push({ path, record: r, pieces: [{ extent: r.start, size: r.size }], directory: true });
                 continue;
             }
             // A file in pieces: each record but the last says more follow, under the same name.
-            if (pending && pending.path === path) pending.pieces.push({ extent: r.extent, size: r.size });
+            if (pending && pending.path === path) pending.pieces.push({ extent: r.start, size: r.size });
             else {
                 if (pending) items.push(pending);
-                pending = { path, record: r, pieces: [{ extent: r.extent, size: r.size }], directory: false };
+                pending = { path, record: r, pieces: [{ extent: r.start, size: r.size }], directory: false };
             }
             if (!(r.flags & FLAG.multiExtent)) {
                 items.push(pending);
@@ -135,7 +132,7 @@ function walk(data: Uint8Array, root: DirectoryRecord, block: number, joliet: bo
         }
     }
     if (deep) problems.push(`${deep.toLocaleString('en-US')} director${deep === 1 ? 'y is' : 'ies are'} nested more than ${MOST_DEPTH} deep, and left out.`);
-    return { items, directories, problems, mismatched, continuations };
+    return { items, directories, problems, mismatched, continuations, extended };
 }
 
 const parser: FormatParser = {
@@ -154,7 +151,7 @@ const parser: FormatParser = {
         const root = directoryRecord(data, p + 156, p + 190);
         if (!root) throw new Error('This isn’t an ISO 9660 disc image the app can read: its primary volume descriptor’s root directory record is damaged.');
         // Rock Ridge (or another SUSP extension): the root's "." record starts its system use area with SP.
-        const rootDot = directoryRecord(data, root.extent * block, root.extent * block + SECTOR);
+        const rootDot = directoryRecord(data, root.start * block, root.start * block + SECTOR);
         const rockRidge = rootDot ? suspSkip(rootDot.systemUse) : null;
         const primaryTree = walk(data, root, block, false, rockRidge);
         const jolietDescriptor = list.filter((d) => d.type === 2 && d.joliet).sort((a, b) => b.joliet! - a.joliet!)[0];
@@ -188,7 +185,7 @@ const parser: FormatParser = {
             warnings.push('The two path tables, little- and big-endian, don’t list the same directories.');
         if (lTable) {
             const inTree = new Set(primaryTree.directories.map((d) => d.extent));
-            const inTable = new Set(lTable.map((r) => r.extent));
+            const inTable = new Set(lTable.map((r) => r.extent + r.extendedLength));
             const missing = [...inTree].filter((e) => !inTable.has(e)).length;
             const extra = [...inTable].filter((e) => !inTree.has(e)).length;
             if (missing || extra)
@@ -199,9 +196,9 @@ const parser: FormatParser = {
 
         // El Torito: the boot catalog, and each boot image as a file.
         const boot = list.find((d) => d.type === 0 && String.fromCharCode(...data.subarray(d.at + 7, d.at + 30)) === 'EL TORITO SPECIFICATION');
-        const bootFields: Field[] = [];
         const bootEntries: Entry[] = [];
         let bootPlatform: string | null = null;
+        let bootField: Field | null = null;
         if (boot) {
             const catalog = le32(data, boot.at + 0x47) * SECTOR;
             if (catalog + 64 > data.length) warnings.push('The boot catalog is past the end of the image.');
@@ -210,34 +207,23 @@ const parser: FormatParser = {
                 for (let i = 0; i < 32; i += 2) sum = (sum + le16(data, catalog + i)) & 0xffff;
                 if (data[catalog] !== 1 || data[catalog + 30] !== 0x55 || data[catalog + 31] !== 0xaa) warnings.push('The boot catalog doesn’t start with its validation entry (01 … 55 AA).');
                 else if (sum) warnings.push('The boot catalog’s validation entry doesn’t add up to 0, as its checksum is meant to make it: a BIOS refuses it.');
-                bootPlatform = PLATFORMS[data[catalog + 1]] ?? `platform ${data[catalog + 1]}`;
-                bootFields.push(field('Validation entry', catalog, 32, bootPlatform, 'The platform, a maker’s name, and a checksum that makes the entry add up to 0, ending 55 AA.'));
-                // The default entry, then sections (0x90, 0x91 for the last), each followed by its entries.
-                const bootEntry = (at: number, label: string) => {
-                    const bootable = data[at] === 0x88;
-                    const media = MEDIA[data[at + 1] & 15] ?? { name: `media ${data[at + 1] & 15}` };
-                    const [sectors, rba] = [le16(data, at + 6), le32(data, at + 8)];
-                    const size = media.size ?? sectors * 512;
-                    const from = rba * SECTOR;
-                    bootFields.push(field(label, at, 32, `${bootable ? 'bootable' : 'not bootable'}, ${media.name}, sector ${rba.toLocaleString('en-US')}`, `Loads ${bytesLabel(size)} from there.`));
-                    if (from + size > data.length) warnings.push(`${label}’s boot image is past the end of the image.`);
+                bootPlatform = platformName(data[catalog + 1]);
+                const read = bootCatalog(data, catalog, Math.min(data.length, catalog + 4 * SECTOR));
+                for (const image of read.images) {
+                    if (image.at + image.size > data.length) warnings.push(`${image.label}’s boot image is past the end of the image.`);
                     else {
-                        const name = `[BOOT]/${label.replace(/\s+/g, '-')}-${media.name.replace(/[^\w.]+/g, '-')}.img`;
-                        bootEntries.push({ name, label: name, offset: from, size, data: data.subarray(from, from + size), meta: { Boot: bootPlatform ?? '' } });
+                        const name = `[BOOT]/${image.label.replace(/\s+/g, '-')}-${image.media.replace(/[^\w.]+/g, '-')}.img`;
+                        bootEntries.push({ name, label: name, offset: image.at, size: image.size, data: data.subarray(image.at, image.at + image.size), meta: { Boot: bootPlatform } });
                     }
-                };
-                bootEntry(catalog + 32, 'Default entry');
-                let at = catalog + 64;
-                for (let section = 1; section <= 32 && at + 32 <= Math.min(data.length, catalog + 4 * SECTOR); section++) {
-                    const kind = data[at];
-                    if (kind !== 0x90 && kind !== 0x91) break;
-                    const count = le16(data, at + 2);
-                    const platform = PLATFORMS[data[at + 1]] ?? `platform ${data[at + 1]}`;
-                    bootFields.push(field(`Section ${section}`, at, 32, `${count} entr${count === 1 ? 'y' : 'ies'}, ${platform}`, kind === 0x91 ? 'The last section.' : undefined));
-                    at += 32;
-                    for (let e = 0; e < count && e < 64 && at + 32 <= data.length; e++, at += 32) bootEntry(at, `Section ${section} entry ${e + 1}`);
-                    if (kind === 0x91) break;
                 }
+                const length = Math.min(Math.ceil((read.end - catalog) / SECTOR) * SECTOR, data.length - catalog);
+                bootField = {
+                    ...field('Boot catalog', catalog, length, bootPlatform, 'What a computer can start from on this disc, in entries of 32 bytes.', 'Boot Catalog'),
+                    children: [
+                        ...read.fields,
+                        ...(read.end < catalog + length ? [field('Rest of the catalog', read.end, catalog + length - read.end, bytesLabel(catalog + length - read.end), 'No more entries.')] : []),
+                    ],
+                };
             }
         }
 
@@ -313,13 +299,11 @@ const parser: FormatParser = {
             for (const d of t.directories) mark(d.extent * block, d.size);
             for (const i of t.items) for (const piece of i.pieces) mark(piece.extent * block, piece.size);
             for (const c of t.continuations) mark(c.at, c.length);
+            for (const x of t.extended) mark(x.at, x.size);
         }
-        for (const d of list.filter((d) => d.type === 1 || d.type === 2)) {
-            const size = both32(data, d.at + 132).value;
-            for (const o of [140, 144]) if (le32(data, d.at + o)) mark(le32(data, d.at + o) * block, size);
-            for (const o of [148, 152]) if (be32(data, d.at + o)) mark(be32(data, d.at + o) * block, size);
-        }
-        if (boot) mark(le32(data, boot.at + 0x47) * SECTOR, SECTOR);
+        const volumes = list.filter((d) => d.type === 1 || d.type === 2);
+        for (const d of volumes) for (const t of pathTablePlaces(data, d, block)) mark(t.at, both32(data, d.at + 132).value);
+        if (bootField) mark(bootField.offset, bootField.length);
         for (const e of bootEntries) mark(e.offset, e.size);
         let unaccounted = 0;
         if (!udf.length)
@@ -333,37 +317,109 @@ const parser: FormatParser = {
                 `${bytesLabel(unaccounted)} of the volume is in sectors no file, directory or table uses, and isn’t zeros: data hidden on the disc, or left over from what was there before.`
             );
 
-        // The fields: the system area, the descriptors, the tables, then directories and files in the order they lie.
-        const system = data.subarray(0, SYSTEM_AREA * SECTOR);
-        const mbr = system[510] === 0x55 && system[511] === 0xaa;
-        const fields: Field[] = [
-            field(
-                'System area',
-                0,
-                SYSTEM_AREA * SECTOR,
-                system.every((b) => !b) ? 'zeros' : mbr ? 'a boot sector (MBR)' : 'data',
-                mbr ? 'A hybrid image: a PC can boot it from a USB stick too, from this boot sector.' : 'Sectors 0 to 15, left to the system that uses the disc.'
-            ),
-            ...list.map((d) => descriptorField(data, d, block)),
-        ];
+        // The fields: the system area, the descriptors, then everything on the disc in the order it lies. Directories,
+        // with their records, and path tables come first at the room there is for fields.
+        const last = Math.min(volumeEnd, data.length);
         const items: Field[] = [];
-        const tables = [
-            ['Path table (little-endian)', le32(data, p + 140)],
-            ['Path table (big-endian)', be32(data, p + 148)],
-        ] as const;
-        for (const [name, at] of tables)
-            if (at && at * block + tableSize <= data.length) items.push(field(name, at * block, tableSize, `${(lTable?.length ?? 0).toLocaleString('en-US')} directories`));
-        if (boot) items.push({ name: 'Boot catalog', offset: le32(data, boot.at + 0x47) * SECTOR, length: SECTOR, value: bootPlatform ?? '', children: bootFields.length ? bootFields : undefined });
-        for (const d of shown.directories) items.push(field(`Directory ${d.path || '/'}`, d.extent * block, d.size, bytesLabel(d.size)));
-        for (const e of entries) items.push(field(e.name!, e.offset, e.size, bytesLabel(e.size)));
-        for (const e of bootEntries) items.push(field(e.name!, e.offset, e.size, bytesLabel(e.size)));
-        items.sort((a, b) => a.offset - b.offset || b.length - a.length);
-        const listed = items.filter((f) => f.offset >= (SYSTEM_AREA + list.length) * SECTOR && f.offset + f.length <= data.length);
-        fields.push(...listed.slice(0, MOST_FIELDS));
-        if (listed.length > MOST_FIELDS) {
-            const from = listed[MOST_FIELDS].offset;
-            fields.push(field(`${(listed.length - MOST_FIELDS).toLocaleString('en-US')} more directories and files`, from, Math.min(volumeEnd, data.length) - from, 'not listed one by one'));
+        const taken = new Set<string>();
+        const add = (f: Field) => {
+            const key = `${f.offset}:${f.length}`;
+            if (!f.length || f.offset >= last || taken.has(key)) return;
+            taken.add(key);
+            items.push(f);
+        };
+        let room = { fields: 24_000, files: 8_000 };
+        const trees = [
+            { tree: primaryTree, kind: jolietTree ? ' (ISO 9660’s names)' : '', context: { block, joliet: false, skip: rockRidge } },
+            ...(jolietTree ? [{ tree: jolietTree, kind: ' (Joliet’s names)', context: { block, joliet: true, skip: null } }] : []),
+        ] satisfies { tree: Tree; kind: string; context: RecordContext }[];
+        for (const { tree, kind, context } of trees)
+            for (const d of tree.directories.slice(0, MOST_FIELDS)) {
+                if (d.extent * block >= last) continue;
+                const read = directoryField(data, d, context, kind, room);
+                room = read.spare;
+                add(read.field);
+            }
+        room = { fields: 8_000, files: 4_000 };
+        for (const d of volumes) {
+            const size = both32(data, d.at + 132).value;
+            const kind = d.type === 1 ? '' : d.joliet ? ', Joliet’s' : ', supplementary';
+            for (const t of pathTablePlaces(data, d, block)) {
+                if (t.at + size > data.length) continue;
+                const records = pathTable(data, t.at, size, t.bigEndian, Math.floor(size / 8) + 1);
+                const name = `Path table (${t.bigEndian ? 'big-endian' : 'little-endian'}${kind}${t.spare ? ', spare copy' : ''})`;
+                const read = pathTableField(name, t.at, size, records, { block, joliet: !!d.joliet, skip: null }, t.bigEndian, room, data);
+                room = read.spare;
+                add(read.field);
+            }
         }
+        if (bootField) add(bootField);
+        const itemsOf = [...shown.items, ...(shown === primaryTree ? [] : primaryTree.items)].filter((i) => !i.directory);
+        for (const item of itemsOf)
+            for (const [i, piece] of item.pieces.entries())
+                add(
+                    field(
+                        item.pieces.length > 1 ? `${item.path} (part ${i + 1})` : item.path,
+                        piece.extent * block,
+                        Math.max(0, Math.min(piece.size, data.length - piece.extent * block)),
+                        bytesLabel(piece.size),
+                        item.pieces.length > 1 ? 'A part of the file: it’s recorded in several.' : 'The file, as it’s stored.',
+                        'File Section'
+                    )
+                );
+        for (const e of bootEntries) add(field(e.name!, e.offset, e.size, bytesLabel(e.size), 'What the computer loads and runs when it starts from the disc.'));
+        for (const t of [primaryTree, jolietTree]) {
+            for (const x of t?.extended ?? []) if (items.length < 4 * MOST_FIELDS && x.at + x.size <= data.length) add(extendedAttributes(data, x.at, x.size, x.path));
+            for (const c of t?.continuations.slice(0, MOST_FIELDS) ?? [])
+                add({
+                    ...field('Rock Ridge’s entries, going on', c.at, c.length, bytesLabel(c.length), 'The rest of the entries of a record that had no more room.', 'Continuation Area'),
+                    children: systemUseEntries(data, c.at, c.at + c.length, block),
+                });
+        }
+        items.sort((a, b) => a.offset - b.offset || b.length - a.length);
+
+        const fields: Field[] = [systemArea(data), ...list.map((d) => descriptorField(data, d))];
+        const heads = fields.length;
+        let covered = (SYSTEM_AREA + list.length) * SECTOR;
+        let over: Field | null = null;
+        const gap = (to: number) => {
+            if (to <= covered) return;
+            // The end of the sector the last thing ended in is said by itself.
+            const sector = Math.ceil(covered / SECTOR) * SECTOR;
+            if (sector < to && sector > covered && data.subarray(covered, sector).every((b) => !b)) {
+                fields.push(field('Rest of the sector', covered, sector - covered, 'Zeros', 'What’s next starts in a sector of its own.'));
+                covered = sector;
+            }
+            const zeros = data.subarray(covered, to).every((b) => !b);
+            const slack = covered % SECTOR !== 0;
+            const [name, note] = zeros
+                ? slack
+                    ? ['Rest of the sector', 'What’s next starts in a sector of its own.']
+                    : ['Empty', 'Sectors nothing uses.']
+                : udf.length
+                  ? ['Not part of ISO 9660’s side', 'UDF’s structures are in here: this app doesn’t read them.']
+                  : ['Not part of any file', 'Nothing on the disc points here.'];
+            fields.push(field(name, covered, to - covered, zeros ? 'Zeros' : bytesLabel(to - covered), note));
+        };
+        for (const f of items) {
+            if (fields.length - heads >= MOST_FIELDS) {
+                fields.push(field('More directories and files', covered, last - covered, '', 'More of the same: a disc this big has more than are shown one by one.'));
+                covered = last;
+                break;
+            }
+            const end = f.offset + f.length;
+            // What's wholly inside a file is shown inside it.
+            if (over && end <= covered && f.offset >= over.offset && (!over.children || over.term === 'File Section')) {
+                (over.children ??= []).push(f);
+                continue;
+            }
+            if (f.offset < covered && end <= covered) continue;
+            gap(f.offset);
+            fields.push(f);
+            over = f;
+            covered = Math.max(covered, end);
+        }
+        gap(last);
 
         const files = entries.length;
         const folders = shown.directories.length - 1;
@@ -390,74 +446,5 @@ const parser: FormatParser = {
         };
     },
 };
-
-/** A volume descriptor's sector as fields: the primary and supplementary ones named in full. */
-function descriptorField(data: Uint8Array, d: Descriptor, block: number): Field {
-    const at = d.at;
-    if (d.udf)
-        return field(
-            `UDF: ${d.udf}`,
-            at,
-            SECTOR,
-            { BEA01: 'start', NSR02: 'UDF 1.0x–1.50', NSR03: 'UDF 2.00 and later', TEA01: 'end' }[d.udf] ?? d.udf,
-            'UDF’s volume recognition sequence: the disc has UDF beside ISO 9660 (ECMA-167).'
-        );
-    const kind = d.type === 2 && d.joliet ? `Supplementary volume descriptor (Joliet, level ${d.joliet})` : (VOLUME_KINDS[d.type] ?? `Descriptor of type ${d.type}`);
-    const head = [field('Type', at, 1, d.type), field('Identifier', at + 1, 5, 'CD001'), field('Version', at + 6, 1, d.version)];
-    if (d.type === 0) {
-        const system = String.fromCharCode(...data.subarray(at + 7, at + 39)).replace(/\0+$/, '');
-        return {
-            name: kind,
-            offset: at,
-            length: SECTOR,
-            value: system,
-            children: [
-                ...head,
-                field('Boot system', at + 7, 32, system),
-                ...(system === 'EL TORITO SPECIFICATION' ? [field('Boot catalog', at + 0x47, 4, `sector ${le32(data, at + 0x47).toLocaleString('en-US')}`)] : []),
-            ],
-        };
-    }
-    if (d.type !== 1 && d.type !== 2) return { name: kind, offset: at, length: SECTOR, children: head };
-    const joliet = !!d.joliet;
-    const text = (o: number, n: number) => (joliet ? recordName(data.subarray(at + o, at + o + n), true) : String.fromCharCode(...data.subarray(at + o, at + o + n))).replace(/[\0 ]+$/, '');
-    const num = (o: number) => both32(data, at + o).value.toLocaleString('en-US');
-    const date = (o: number, name: string) => field(name, at + o, 17, volumeDate(data, at + o) ?? 'not given');
-    return {
-        name: kind,
-        offset: at,
-        length: SECTOR,
-        value: text(40, 32) || '(no name)',
-        children: [
-            ...head,
-            field('System', at + 8, 32, text(8, 32), 'The system that may use sectors 0 to 15.'),
-            field('Volume', at + 40, 32, text(40, 32)),
-            field('Volume size', at + 80, 8, `${num(80)} blocks`, 'Both ways: little-endian, then big-endian, as every number here.'),
-            ...(d.type === 2 ? [field('Escape sequences', at + 88, 32, joliet ? `Joliet, level ${d.joliet}` : 'none', 'Which character set the names are in.')] : []),
-            field('Volume set size', at + 120, 4, both16(data, at + 120).value),
-            field('Volume number', at + 124, 4, both16(data, at + 124).value),
-            field('Block size', at + 128, 4, block),
-            field('Path table size', at + 132, 8, `${num(132)} bytes`),
-            field('Path table (L)', at + 140, 4, `sector ${le32(data, at + 140).toLocaleString('en-US')}`),
-            field('Optional path table (L)', at + 144, 4, le32(data, at + 144) ? `sector ${le32(data, at + 144).toLocaleString('en-US')}` : 'none'),
-            field('Path table (M)', at + 148, 4, `sector ${be32(data, at + 148).toLocaleString('en-US')}`),
-            field('Optional path table (M)', at + 152, 4, be32(data, at + 152) ? `sector ${be32(data, at + 152).toLocaleString('en-US')}` : 'none'),
-            field('Root directory', at + 156, 34, `sector ${both32(data, at + 158).value.toLocaleString('en-US')}`),
-            field('Volume set', at + 190, 128, text(190, 128)),
-            field('Publisher', at + 318, 128, text(318, 128)),
-            field('Data preparer', at + 446, 128, text(446, 128)),
-            field('Application', at + 574, 128, text(574, 128)),
-            field('Copyright file', at + 702, 37, text(702, 37)),
-            field('Abstract file', at + 739, 37, text(739, 37)),
-            field('Bibliographic file', at + 776, 37, text(776, 37)),
-            date(813, 'Created'),
-            date(830, 'Modified'),
-            date(847, 'Expires'),
-            date(864, 'Effective'),
-            field('File structure version', at + 881, 1, data[at + 881]),
-            field('Application use', at + 883, 512, data.subarray(at + 883, at + 1395).every((b) => !b || b === 0x20) ? 'empty' : 'used'),
-        ],
-    };
-}
 
 export default parser;

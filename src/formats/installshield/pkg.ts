@@ -1,5 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n as num, plural } from '../../core/field-reader';
 import { checkCount } from '../../core/limits';
+import { Listed } from '../../core/listed';
 import type { Companion, Field, FormatParser, ParseContext, TableRow } from '../../core/types';
 import { Links } from '../links';
 import { PKG_HEADER, sniffInstallShieldPkg } from './sniff';
@@ -23,6 +25,7 @@ import { type ArchiveFile, archiveTables } from './tables';
  *
  * Each block is a copy of its archive's own tables (the groups are its directories), so when the archive is open too,
  * the two are compared: a file one has and the other doesn't, in another directory, or of another size, is said.
+ * No specification names its parts, so its fields have no terms.
  */
 
 /** The bytes in a group entry around its name: its length, and the zero after it. */
@@ -117,18 +120,21 @@ const parser: FormatParser = {
         const warnings: string[] = [];
         const listAt = u32(2);
 
-        const fields: Field[] = [
-            {
-                name: 'Header',
-                offset: 0,
-                length: PKG_HEADER,
-                children: [
-                    field('Signature', 0, 2, '4A A3'),
-                    field('Disks’ lists at', 2, 4, listAt.toLocaleString('en-US'), 'Where the lists of what’s on each disk are, after the blocks.'),
-                    field('Not known', 6, 4, u32(6), '2 in every list seen.'),
-                ],
-            },
-        ];
+        const head = new FieldReader(data, 0);
+        head.push(field('Signature', 0, 2, '4A A3', 'What makes it an InstallShield 3 package list.'));
+        head.at = 2;
+        head.u32('Disks’ lists at', undefined, { note: 'Where the lists of what’s on each disk are, in bytes from the start: after the blocks.' });
+        head.u32('Not known', undefined, { note: '2 in every list seen.' });
+        const fields: Field[] = [{ ...field('Header', 0, PKG_HEADER, undefined, 'Where to find the rest.'), children: head.fields }];
+        /** What's left for all the lists' fields together. */
+        let left = { fields: 20_000, files: 6_000 };
+        /** A length and a name after it, then a zero when `zero`. */
+        const nameFields = (q: FieldReader, size: 1 | 2, length: number, zero: boolean) => {
+            q[size === 1 ? 'u8' : 'u16']('Name’s size', undefined, { note: 'How many bytes the name takes.', show: bytesLabel });
+            if (length) q.push(field('Name', q.at, length, latin1(q.at, length), 'As it’s written, with no path.', undefined, latin1(q.at, length)));
+            q.at += length;
+            if (zero) q.u8('End', undefined, { note: 'A zero after the name.' });
+        };
 
         // What's on each disk, at the end: read first, to name each block for its archive.
         const archives: { name: string; block: number }[] = [];
@@ -144,7 +150,11 @@ const parser: FormatParser = {
             if (at > listAt && (zero !== 0 || disk <= lastDisk || count === 0 || count * ENTRY > room)) break;
             checkCount(count, ENTRY, room, `Disk ${disk}'s entries`);
             const start = at;
-            const children: Field[] = [field('Not known', at, 2, zero, '0 in every list seen.'), field('Disk', at + 2, 2, disk), field('Entries', at + 4, 2, count)];
+            const top = new FieldReader(data, at);
+            top.u16('Not known', undefined, { note: '0 in every list seen.' });
+            top.u16('Disk', undefined, { note: 'Which disk this list is of.' });
+            top.u16('Entries', undefined, { note: 'How many files are on it.' });
+            const children = new Listed('More entries', undefined, left);
             at += 6;
             for (let i = 0; i < count; i++) {
                 const length = at + 2 <= data.length ? u16(at) : 0;
@@ -154,30 +164,34 @@ const parser: FormatParser = {
                     break;
                 }
                 const name = latin1(at + 2, length);
-                const [kind, other, value] = [data[at + 2 + length], data[at + 3 + length], u32(at + 4 + length)];
+                const [kind, value] = [data[at + 2 + length], u32(at + 4 + length)];
                 if (kind === ARCHIVE) archives.push({ name, block: value });
                 else if (kind === COPIED) copied.push({ name, size: value, disk });
                 else warnings.push(`${name || `Disk ${disk}'s entry ${i + 1}`} is of kind ${kind}, which isn't one known: 1 is an archive and 2 a file copied as it is.`);
-                children.push({
-                    name: name || '(no name)',
-                    offset: at,
-                    length: ENTRY + length,
-                    value: kind === ARCHIVE ? `block at ${value.toLocaleString('en-US')}` : kind === COPIED ? bytesLabel(value) : `kind ${kind}`,
-                    children: [
-                        field('Name length', at, 2, length),
-                        ...(length ? [field('Name', at + 2, length, name)] : []),
-                        field('Kind', at + 2 + length, 1, kind, kind === ARCHIVE ? 'An archive, its files listed in a block.' : kind === COPIED ? 'A file copied as it is.' : 'Not one known.'),
-                        field('Not known', at + 3 + length, 1, other, '1 for archives and 0 for files copied as they are, in every list seen.'),
-                        kind === ARCHIVE
-                            ? field('Block at', at + 4 + length, 4, value.toLocaleString('en-US'), 'Where this archive’s groups and files are listed.')
-                            : kind === COPIED
-                              ? field('Size', at + 4 + length, 4, bytesLabel(value))
-                              : field('Not known', at + 4 + length, 4, value),
-                    ],
-                });
+                const from = at;
+                children.add(
+                    field(
+                        name || '(no name)',
+                        from,
+                        ENTRY + length,
+                        kind === ARCHIVE ? `Block at ${num(value)}` : kind === COPIED ? bytesLabel(value) : `Kind ${kind}`,
+                        kind === ARCHIVE ? 'An archive on this disk.' : kind === COPIED ? 'A file on this disk that isn’t in an archive.' : 'Not a kind known.'
+                    ),
+                    () => {
+                        const q = new FieldReader(data, from);
+                        nameFields(q, 2, length, false);
+                        q.pick('Kind', undefined, 1, { [ARCHIVE]: 'An archive', [COPIED]: 'A file copied as it is' }, 'An archive’s files are listed in a block above.');
+                        q.u8('Not known', undefined, { note: '1 for archives and 0 for files copied as they are, in every list seen.' });
+                        if (kind === ARCHIVE) q.u32('Block at', undefined, { note: 'Where this archive’s groups and files are listed, in bytes from the start.' });
+                        else if (kind === COPIED) q.u32('Size', undefined, { note: 'How big the file is.', show: bytesLabel });
+                        else q.u32('Not known', undefined, { note: 'What it’s for isn’t known.' });
+                        return q.fields;
+                    }
+                );
                 at += ENTRY + length;
             }
-            fields.push({ name: `Disk ${disk}`, offset: start, length: at - start, value: `${count} entr${count === 1 ? 'y' : 'ies'}`, children });
+            left = children.spare;
+            fields.push({ ...field(`Disk ${disk}`, start, at - start, plural(count, 'entry'), 'What’s on one of the install’s disks.'), children: [...top.fields, ...children.fields] });
             lastDisk = disk;
             diskCount++;
         }
@@ -193,7 +207,7 @@ const parser: FormatParser = {
             const title = archive ? `${archive}'s block` : `The block at ${start.toLocaleString('en-US')}`;
             if (at + 4 > listAt) {
                 warnings.push(`${bytesLabel(listAt - at)} before the disks' lists are too few to be another block.`);
-                fields.push(field('Not known', at, listAt - at, bytesLabel(listAt - at)));
+                fields.push(field('Not known', at, listAt - at, bytesLabel(listAt - at), 'Too few bytes to be a block.'));
                 break;
             }
             const length = u32(at);
@@ -203,16 +217,18 @@ const parser: FormatParser = {
                 blockEnd = listAt;
             }
             const block: Block = { at: start, groups: [], files: [] };
-            const children: Field[] = [field('Length', at, 4, bytesLabel(length), 'Of the rest of the block.')];
+            const top = new FieldReader(data, at);
+            top.u32('Size', undefined, { note: 'How big the rest of the block is.', show: bytesLabel });
+            const children = new Listed('More of the block', undefined, left);
             at += 4;
             /** Reads a count, then each entry until the count or the block runs out; false when it ran out. */
-            const list = (what: string, size: number, read: (i: number) => number | null): boolean => {
+            const list = (what: string, about: string, size: number, read: (i: number) => number | null): boolean => {
                 if (at + 2 > blockEnd) {
                     warnings.push(`${title} ends before it says how many ${what} it has.`);
                     return false;
                 }
                 const n = u16(at);
-                children.push(field(what[0].toUpperCase() + what.slice(1), at, 2, n));
+                children.add(field(what[0].toUpperCase() + what.slice(1), at, 2, num(n), about, undefined, n), () => []);
                 at += 2;
                 for (let i = 0; i < n; i++) {
                     const used = at + size <= blockEnd ? read(i) : null;
@@ -226,55 +242,55 @@ const parser: FormatParser = {
             };
             const ended = (name: string, zeroAt: number) => {
                 if (data[zeroAt] !== 0) warnings.push(`In ${title.replace(/^The/, 'the')}, ${name} isn't followed by the zero that ends every other name.`);
-                return field('End', zeroAt, 1, data[zeroAt], 'The zero after the name.');
             };
             const whole =
-                list('groups', GROUP, () => {
+                list('groups', 'How many groups the archive’s files are in: its folders.', GROUP, () => {
                     const n = u16(at);
                     if (at + 2 + n + 1 > blockEnd) return null;
                     const name = latin1(at + 2, n);
                     block.groups.push(name);
-                    children.push({
-                        name: `Group: ${name}`,
-                        offset: at,
-                        length: GROUP + n,
-                        children: [field('Name length', at, 2, n), ...(n ? [field('Name', at + 2, n, name)] : []), ended(`the group "${name}"`, at + 2 + n)],
+                    ended(`the group "${name}"`, at + 2 + n);
+                    const from = at;
+                    children.add(field(`Group: ${name || '(top)'}`, from, GROUP + n, `Number ${block.groups.length - 1}`, 'A folder of the archive; the files below give it by its number.'), () => {
+                        const q = new FieldReader(data, from);
+                        nameFields(q, 2, n, true);
+                        return q.fields;
                     });
                     return GROUP + n;
                 }) &&
-                list('files', FILE, () => {
+                list('files', 'How many files it holds.', FILE, () => {
                     const [group, size, n] = [u16(at), u32(at + 2), data[at + 6]];
                     if (at + FILE + n > blockEnd) return null;
                     const name = latin1(at + 7, n);
                     block.files.push({ name, group, size });
                     const groupName = block.groups[group];
                     if (groupName === undefined) warnings.push(`${name} is said to be in group ${group}, but ${title.replace(/^The/, 'the')} has only ${block.groups.length}.`);
-                    children.push({
-                        name,
-                        offset: at,
-                        length: FILE + n,
-                        value: bytesLabel(size),
-                        children: [
-                            field('Group', at, 2, group, groupName),
-                            field('Size', at + 2, 4, bytesLabel(size), 'What the installer counts for it: its size unpacked in some lists, packed in others.'),
-                            field('Name length', at + 6, 1, n),
-                            ...(n ? [field('Name', at + 7, n, name)] : []),
-                            ended(name, at + 7 + n),
-                        ],
+                    ended(name, at + 7 + n);
+                    const from = at;
+                    children.add(field(name, from, FILE + n, bytesLabel(size), 'A file in the archive.'), () => {
+                        const q = new FieldReader(data, from);
+                        q.u16('Group', undefined, {
+                            note: 'Which of the groups above it’s in, from 0.',
+                            show: (v) => (block.groups[v] === undefined ? num(v) : `${v}: ${block.groups[v] || '(top)'}`),
+                        });
+                        q.u32('Size', undefined, { note: 'What the installer counts for it: its size unpacked in some lists, packed in others.', show: bytesLabel });
+                        nameFields(q, 1, n, true);
+                        return q.fields;
                     });
                     return FILE + n;
                 });
             if (at < blockEnd) {
                 if (whole) warnings.push(`${title} has ${bytesLabel(blockEnd - at)} after its last file.`);
-                children.push(field(whole ? 'Not known' : 'Not read', at, blockEnd - at, bytesLabel(blockEnd - at), whole ? undefined : 'After where the block stops making sense.'));
+                children.add(
+                    field(whole ? 'Not known' : 'Not read', at, blockEnd - at, bytesLabel(blockEnd - at), whole ? 'After the last file.' : 'After where the block stops making sense.'),
+                    () => []
+                );
             }
             const total = block.files.reduce((n, f) => n + f.size, 0);
+            left = children.spare;
             fields.push({
-                name: archive ? `Block: ${archive}` : 'Block',
-                offset: start,
-                length: blockEnd - start,
-                value: `${block.files.length.toLocaleString('en-US')} file${block.files.length === 1 ? '' : 's'}, ${bytesLabel(total)}`,
-                children,
+                ...field(archive ? `Block: ${archive}` : 'Block', start, blockEnd - start, `${plural(block.files.length, 'file')}, ${bytesLabel(total)}`, 'What one of the install’s archives holds.'),
+                children: [...top.fields, ...children.fields],
             });
             blocks.push(block);
             // Past what was read, so a block cut short leaves its rest unread, not read again as another.

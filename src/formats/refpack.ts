@@ -1,7 +1,8 @@
 import { bytesLabel, field } from '../core/bytes';
+import { FieldReader } from '../core/field-reader';
 import { refPackHeader, unRefPack } from '../core/refpack';
 import { sniffRefPack, wrapping } from './refpack-sniff';
-import type { Field, FormatParser } from '../core/types';
+import type { FormatParser } from '../core/types';
 import { detect, extensionOf } from './index';
 
 /**
@@ -11,7 +12,7 @@ import { detect, extensionOf } from './index';
  * (CompressionManager.cpp, GPL 3).
  */
 
-const KINDS: Record<number, string> = { 0x10fb: '3-byte size', 0x11fb: '3-byte sizes, packed then unpacked', 0x90fb: '4-byte size', 0x91fb: '4-byte sizes, packed then unpacked' };
+const KINDS: Record<number, string> = { 0x10fb: '3-byte size', 0x11fb: 'Two 3-byte sizes, packed then unpacked', 0x90fb: '4-byte size', 0x91fb: 'Two 4-byte sizes, packed then unpacked' };
 
 const parser: FormatParser = {
     parse(data, context) {
@@ -39,11 +40,22 @@ const parser: FormatParser = {
         const base = context.name?.split(/[\\/]/).at(-1);
         const inner = detect(result.data, base ?? null);
         const name = base ?? `unpacked.${inner.id === 'raw' ? 'bin' : extensionOf(inner)}`;
-        const headerFields: Field[] = [
-            field('Kind', w.start, 2, `${((header.type >> 8) & 0xff).toString(16).toUpperCase()} FB`, KINDS[header.type]),
-            ...(header.packed !== null ? [field('Packed size', w.start + 2, (header.start - w.start - 2) / 2, bytesLabel(header.packed))] : []),
-            field('Size', header.packed !== null ? w.start + 2 + (header.start - w.start - 2) / 2 : w.start + 2, header.type & 0x8000 ? 4 : 3, bytesLabel(header.size), 'Unpacked, big-endian.'),
+        const wrap = new FieldReader(data, 0);
+        if (w.ear) {
+            wrap.push(field('Mark', 0, 4, 'EAR', 'Always “EAR” and a zero: Generals’ mark for a file packed with RefPack.'));
+            wrap.at = 4;
+            wrap.u32('Size', undefined, { note: 'How big the file is unpacked. Little-endian, unlike the packed data’s own.', show: bytesLabel });
+        }
+        const r = new FieldReader(data, w.start);
+        const width = header.type & 0x8000 ? 4 : 3;
+        const kind = r.push(field('Kind', w.start, 2, KINDS[header.type], 'What the header has: 0x10FB, and two bits that change it.', 'type', `0x${header.type.toString(16).toUpperCase()}`));
+        kind.children = [
+            field('Sizes in 4 bytes', w.start, 1, header.type & 0x8000 ? 'Yes' : 'No', 'For files of 16 MB and more. The sizes are in 3 bytes otherwise.', 'bit 15', header.type >>> 15),
+            field('Packed size given', w.start, 1, header.type & 0x100 ? 'Yes' : 'No', 'Whether the packed size comes before the unpacked one.', 'bit 8', (header.type >>> 8) & 1),
         ];
+        r.at += 2;
+        if (header.packed !== null) r.big('Packed size', undefined, width, { note: 'How many bytes the packed data takes. Big-endian.', show: bytesLabel });
+        r.big('Size', 'ulen', width, { note: 'How big the file is unpacked. Big-endian.', show: bytesLabel });
         return {
             title: w.ear ? 'RefPack-packed file (Generals’ “EAR”)' : 'RefPack-packed file (EA)',
             summary: [
@@ -52,18 +64,15 @@ const parser: FormatParser = {
                 ['Holds', inner.id === 'raw' ? 'Unrecognized data' : inner.name],
             ],
             fields: [
-                ...(w.ear
-                    ? [
-                          {
-                              name: 'Wrapping',
-                              offset: 0,
-                              length: 8,
-                              children: [field('Tag', 0, 4, 'EAR', 'Generals’ mark for RefPack.'), field('Unpacked size', 4, 4, bytesLabel(view.getUint32(4, true)), 'Little-endian.')],
-                          },
-                      ]
-                    : []),
-                { name: 'Header', offset: w.start, length: header.start - w.start, children: headerFields },
-                field('Packed data', header.start, result.read - header.start, bytesLabel(result.read - header.start), `Commands, to ${bytesLabel(result.data.length)}.`),
+                ...(w.ear ? [{ ...field('Wrapping', 0, 8, 'EAR', 'What Generals puts before a packed file, so it can tell one.'), children: wrap.fields }] : []),
+                { ...field('Header', w.start, header.start - w.start, bytesLabel(header.size), 'How the data is packed, and how big it is unpacked.'), children: r.fields },
+                field(
+                    'Packed data',
+                    header.start,
+                    result.read - header.start,
+                    bytesLabel(result.read - header.start),
+                    'Commands, one after another: each gives a few bytes as they are, then says to copy some from what’s already unpacked. The last one ends the file.'
+                ),
             ],
             entries: [{ name, label: name, offset: header.start, size: result.data.length, data: result.data, meta: { Packed: bytesLabel(result.read - header.start) } }],
             // Past the end command is nothing the stream has; the usual checks look at it.

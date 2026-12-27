@@ -1,4 +1,7 @@
 import { Bytes, bytesLabel, dosDateTime, field, fillGaps } from '../../core/bytes';
+import { dosAttributes, dosDate, dosTime } from '../../core/dos-fields';
+import { type BitPart, FieldReader, h, n, plural } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Entry, Field, FormatParser, TableRow } from '../../core/types';
 import { runProgram, type ProgramRun } from './program';
 import { sniffRtPatch } from './sniff';
@@ -17,7 +20,7 @@ import { sniffRtPatch } from './sniff';
  * 2026, MIT: https://github.com/bwrsandman/rtptool, https://github.com/kr4uzi/rtptool), checked against Counterstrike's
  * CSTRIKE.RTP, which is format 0x012C: its record kinds are numbered as the fork found them in 3.20 (2 adds, 3 deletes,
  * 4 changes), it has no filename after the record word though bit 2 is set, and its programs and files are stored as
- * they are. Later patches (3.00 on: Battlefield 2's) are laid out differently, and only their header is read.
+ * they are. The fields' terms are SPEC.md's names, where it has one. Later patches (3.00 on: Battlefield 2's) are laid out differently, and only their header is read.
  */
 
 interface Version {
@@ -44,10 +47,10 @@ interface FileRecord {
 }
 
 const KINDS: Record<number, string> = { 1: 'End', 2: 'Add a file', 3: 'Delete a file', 4: 'Change a file', 5: 'History of a file (later versions)' };
-const ATTRIBUTES = ['read-only', 'hidden', 'system', 'volume', 'folder', 'archive'];
+const KIND_NOTES: Record<number, string> = { 2: 'A new file, carried whole.', 3: 'A file to be removed.', 4: 'A file to be changed, and the steps that make the new one from the old.' };
 
-const attributesOf = (a: number) => ATTRIBUTES.filter((_, i) => a & (1 << i)).join(', ') || 'none';
-const n = (v: number) => v.toLocaleString('en-US');
+const FILE_ATTRIBUTES = dosAttributes([0, 1, 2, 3, 4, 5].map((bit) => `bit ${bit}`));
+const OPTIONS: BitPart[] = [[6, 2, 'Has a seek', 'bits 6 and 7', 'When either is set, a number of that name comes in each record.', (v) => (v ? 'Yes' : 'No')]];
 
 /**
  * RTPatch's checksum of a file: from 0, for each byte, XOR it in and rotate the whole left by 8, within `bits` bits.
@@ -72,21 +75,26 @@ const parser: FormatParser = {
         const fields: Field[] = [];
         const version = b.u16(2);
         const flags = b.u16(4);
-        const head: Field[] = [
-            field('Signature', 0, 2, '"K*"'),
-            field('Version', 2, 2, `0x${version.toString(16).padStart(4, '0').toUpperCase()}`),
-            field('Flags', 4, 2, `0x${flags.toString(16).padStart(4, '0').toUpperCase()}`, '0x8000: more flags follow; 0x0200: a list of folders follows the header.'),
-        ];
-        let p = 6;
+        const r = new FieldReader(data, 0);
+        r.push(field('Signature', 0, 2, '“K*”', 'What makes it an RTPatch patch.', 'magic'));
+        r.at = 2;
+        r.u16('Version', 'version', { hex: true, note: 'The format’s version: 0x012C in Counterstrike’s patch, 0x0300 and more in later ones, which are laid out differently.' });
+        r.bits(
+            'Flags',
+            'flags',
+            2,
+            [
+                [9, 1, 'Has a list of folders', 'high byte, bit 1', 'It follows the header.'],
+                [15, 1, 'Has more flags', 'bit 15', 'They come next.'],
+            ],
+            'What else the header has.'
+        );
         let extra = 0;
-        if (flags & 0x8000) {
-            extra = b.u32(p);
-            head.push(field('More flags', p, 4, `0x${extra.toString(16).padStart(8, '0').toUpperCase()}`, '0x10000: its entries carry more (later versions).'));
-            p += 4;
-        }
+        if (flags & 0x8000) extra = r.bits('More flags', 'ext_type_flags', 4, [[16, 1, 'Longer entries', 'bit 16', 'Its entries carry more, as later versions’ do.']], 'For the whole patch.');
+        let p = r.at;
         const later = version >= 0x0300;
         if (later || extra & 0x10000) {
-            fields.push({ name: 'Header', offset: 0, length: p, children: head });
+            fields.push({ ...field('Header', 0, p, h(version, 4), 'Which version of the format it is, and what holds for every record.', 'File header'), children: r.fields });
             warnings.push(
                 `It’s RTPatch’s format 0x${version.toString(16).toUpperCase()}${later ? '' : ' with longer entries'}, laid out differently from the patches this reader was made from: only its header is read.`
             );
@@ -97,26 +105,19 @@ const parser: FormatParser = {
                 warnings,
             };
         }
-        const options = b.u16(p);
-        const largest = b.u32(p + 2);
-        head.push(
-            field('Options', p, 2, `0x${options.toString(16).padStart(4, '0').toUpperCase()}`, 'The options of a record that doesn’t give its own.'),
-            field('Largest file', p + 2, 4, bytesLabel(largest), 'In Counterstrike’s patch, the size of the biggest file it holds or makes.'),
-            field('Not known', p + 6, 4, b.u32(p + 6)),
-            field('Attributes', p + 10, 2, attributesOf(b.u16(p + 10)), 'For a record that doesn’t give its own.'),
-            field('Reserved', p + 12, 2, b.u16(p + 12))
-        );
-        p += 14;
-        const command = b.u16(p);
-        head.push(field('Command flags', p, 2, `0x${command.toString(16).padStart(4, '0').toUpperCase()}`, '4: a long follows.'));
-        p += 2;
-        if (command & 4) {
-            head.push(field('Combine', p, 4, b.u32(p)));
-            p += 4;
-        }
-        head.push(field('Reserved', p, 4, b.u32(p)));
-        p += 4;
-        fields.push({ name: 'Header', offset: 0, length: p, children: head });
+        const options = r.bits('Options', 'option_flags', 2, OPTIONS, 'What holds for a record that doesn’t say otherwise.');
+        const largest = r.u32('Largest file', 'patch_total_size', {
+            note: 'In Counterstrike’s patch, the size of the biggest file it holds or makes; rtptool takes it for the patch’s whole size.',
+            show: bytesLabel,
+        });
+        r.u32('Not known', 'reserved_a', { note: 'What it’s for isn’t known.' });
+        r.bits('Attributes', 'default_attrs', 2, FILE_ATTRIBUTES, 'What a file gets when its record doesn’t say.');
+        r.u16('Reserved', 'reserved_b', { note: 'Not used, as far as is known.' });
+        const command = r.bits('Command flags', 'cmd_flags', 2, [[2, 1, 'Has a number for combining', 'bit 2', 'It comes next.']], 'What it was made with.');
+        if (command & 4) r.u32('Combined patch’s number', 'combine_mode_id', { note: 'Not yet understood.' });
+        r.u32('Reserved', 'reserved_c', { note: 'Not used, as far as is known.' });
+        p = r.at;
+        fields.push({ ...field('Header', 0, p, h(version, 4), 'Which version of the format it is, and what holds for every record.', 'File header'), children: r.fields });
 
         /** A string: its length (0xFF: a 2-byte length follows), the NUL at its end counted. */
         const string = (at: number): { text: string; next: number } | null => {
@@ -143,7 +144,7 @@ const parser: FormatParser = {
 
         if (flags & 0x0200) {
             const count = b.u16(p);
-            const children: Field[] = [field('Folders', p, 2, count)];
+            const children = new Listed('More folders', 'lp_string');
             let q = p + 2;
             for (let i = 0; i < count; i++) {
                 const s = string(q);
@@ -152,43 +153,46 @@ const parser: FormatParser = {
                     q = data.length;
                     break;
                 }
-                children.push(field(`Folder ${i}`, q, s.next - q, JSON.stringify(s.text)));
+                children.add(field(`Folder ${i}`, q, s.next - q, s.text || '(empty)', 'Its size in the first byte, its text, and a zero.', 'lp_string', s.text), () => []);
                 q = s.next;
             }
-            fields.push({ name: 'Folders', offset: p, length: q - p, value: `${n(count)}`, children });
+            fields.push({
+                ...field('Folders', p, q - p, plural(count, 'folder'), 'The folders its files are in.', 'Directory table'),
+                children: [field('Folders', p, 2, n(count), 'How many there are.', 'n_dirs', count), ...children.fields],
+            });
             p = q;
         }
 
         /** A 34-byte entry: a version of a file. */
-        const entryAt = (at: number, what: string): { v: Version; field: Field } => {
+        const entryAt = (at: number, what: string): { v: Version; whole: Field; parts: () => Field[] } => {
             const name = new TextDecoder('windows-1252').decode(data.subarray(at, at + 13)).replace(/\0.*$/s, '');
             const size = b.u32(at + 16);
             const v: Version = { name, attributes: b.u16(at + 14), size, date: dosDateTime(b.u16(at + 20), b.u16(at + 22)), sums: [b.u32(at + 26) & 0x7fffffff, b.u32(at + 30) & 0x3fffffff] };
             if (data[at + 24] !== size % 31 || data[at + 25] !== size % 30) warnings.push(`The entry for ${what} ${name} says it’s ${bytesLabel(size)}, but its check bytes are for another size.`);
-            return {
-                v,
-                field: {
-                    name: `${what[0].toUpperCase()}${what.slice(1)} ${name}`,
-                    offset: at,
-                    length: 34,
-                    value: `${bytesLabel(size)}, ${v.date}`,
-                    children: [
-                        field('Name', at, 13, JSON.stringify(name)),
-                        field('Not known', at + 13, 1, data[at + 13]),
-                        field('Attributes', at + 14, 2, attributesOf(v.attributes)),
-                        field('Size', at + 16, 4, bytesLabel(size)),
-                        field('Date', at + 20, 4, v.date),
-                        field('Size mod 31 and 30', at + 24, 2, `${data[at + 24]}, ${data[at + 25]}`, 'A quick check of the size.'),
-                        field(
-                            'Checksums',
-                            at + 26,
-                            8,
-                            `0x${v.sums[0].toString(16).toUpperCase()}, 0x${v.sums[1].toString(16).toUpperCase()}`,
-                            'Each byte XORed in and the whole rotated left by 8, in 31 bits and in 30.'
-                        ),
-                    ],
-                },
+            const whole = field(
+                `${what[0].toUpperCase()}${what.slice(1)} ${name}`,
+                at,
+                34,
+                `${bytesLabel(size)}, ${v.date}`,
+                what === 'old' ? 'The file as it must be before the patch.' : 'The file as the patch leaves it.',
+                'Entry descriptor'
+            );
+            const parts = () => {
+                const q = new FieldReader(data, at);
+                q.push(field('Name', at, 13, name, 'In DOS’s 8.3 form, zeros after it.', 'short (8.3) name', name));
+                q.at += 13;
+                q.u8('Not known', undefined, { note: 'What it’s for isn’t known.' });
+                q.bits('Attributes', 'attribute flags', 2, FILE_ATTRIBUTES, 'As MS-DOS keeps them.');
+                q.u32('Size', 'file size', { note: 'How big the file is.', show: bytesLabel });
+                dosDate(q, undefined);
+                dosTime(q, undefined);
+                q.u8('Size’s first check', 'b0', { note: 'What’s left of the size divided by 31: a quick check of it.' });
+                q.u8('Size’s second check', 'b1', { note: 'What’s left of the size divided by 30.' });
+                q.u32('First checksum', 'w1', { hex: true, note: 'Of the file’s bytes: each XORed in, and the whole rotated left by 8, in 31 bits.' });
+                q.u32('Second checksum', 'w2', { hex: true, note: 'The same in 30 bits: both must match for a file to be the right one.' });
+                return q.fields;
             };
+            return { v, whole, parts };
         };
 
         /** What's wrong with a record's sizes, and its file made or its program checked. */
@@ -235,13 +239,19 @@ const parser: FormatParser = {
         };
 
         const records: FileRecord[] = [];
+        const recordFields = new Listed('More records', 'File record');
+        const recordField = (type: number, name: string, at: number, children: Field[]) =>
+            recordFields.add(field(`${KINDS[type]}: ${name}`, at, p - at, undefined, KIND_NOTES[type], 'File record'), () => children);
+        /** What's left for all the records' lists of versions together. */
+        let left = { fields: 20_000, files: 6_000 };
         let end = -1;
+        let ended: Field | null = null;
         while (p + 2 <= data.length) {
             const at = p;
             const word = b.u16(p);
             const type = word >> 12;
             if (type === 1) {
-                fields.push(field('End', p, 2, '0x1000'));
+                ended = field('End', p, 2, 'No more records', 'The record that ends the patch.', 'EOF record', h(word, 4));
                 end = p + 2;
                 break;
             }
@@ -249,74 +259,86 @@ const parser: FormatParser = {
                 warnings.push(`It has a record of a kind this reader doesn’t know (${type}${KINDS[type] ? `: ${KINDS[type].toLowerCase()}` : ''}) at ${n(p)}: what’s after it isn’t read.`);
                 break;
             }
-            const children: Field[] = [field('Kind and flags', p, 2, `0x${word.toString(16).padStart(4, '0').toUpperCase()}: ${KINDS[type].toLowerCase()}`)];
+            const q = new FieldReader(data, p);
+            q.bits(
+                'Kind and flags',
+                'rec_hdr',
+                2,
+                [
+                    [12, 4, 'Kind', 'record type', 'What’s done to the file.', KINDS],
+                    [1, 1, 'Has options', 'bit 1', 'They come next, in place of the header’s.'],
+                    [2, 1, 'Not known', 'bit 2', 'rtptool has it bring a file name, but no name follows it in Counterstrike’s patch.'],
+                    [7, 1, 'Has a disk', 'bit 7', 'For a patch on several.'],
+                    [8, 1, 'Has attributes', 'bit 8', 'They come in place of the header’s.'],
+                    [9, 1, 'Has paths', 'bit 9', 'The old file’s and the new one’s.'],
+                ],
+                'What the record does, and what it has besides.',
+                () => KINDS[type]
+            );
+            const children = q.fields;
+            /** A number of any size, as a field. */
+            const number = (name: string, term: string, note: string): number => {
+                const v = vli(p);
+                children.push(field(name, p, v.next - p, n(v.value), `${note} A small number takes one byte, a bigger one more.`, term, v.value));
+                p = v.next;
+                return v.value;
+            };
             p += 2;
             // As rtptool reads them; none of them are in Counterstrike's patch. Its bit 2 brings no name, whatever rtptool says.
             let recordOptions = options;
             if (word & 0x0002) {
                 recordOptions = b.u16(p);
-                children.push(field('Options', p, 2, `0x${recordOptions.toString(16).padStart(4, '0').toUpperCase()}`));
+                q.at = p;
+                q.bits('Options', 'option_flags', 2, OPTIONS, 'In place of the header’s.');
                 p += 2;
             }
-            if (recordOptions & 0x00c0) {
-                const v = vli(p);
-                children.push(field('Seek', p, v.next - p, v.value));
-                p = v.next;
-            }
-            if (word & 0x0080) {
-                const v = vli(p);
-                children.push(field('Disk', p, v.next - p, v.value));
-                p = v.next;
-            }
+            if (recordOptions & 0x00c0) number('Seek', 'seek', 'Not yet understood.');
+            if (word & 0x0080) number('Disk', 'disk-set', 'Which of the patch’s disks.');
             if (word & 0x0100) {
-                children.push(field('Attributes', p, 2, attributesOf(b.u16(p))));
+                q.at = p;
+                q.bits('Attributes', 'attribute override', 2, FILE_ATTRIBUTES, 'What the file gets.');
                 p += 2;
             }
             if (word & 0x0200) {
-                for (const which of ['Old path', 'New path']) {
+                for (const [which, term] of [
+                    ['Old path', 'source-path'],
+                    ['New path', 'dest-path'],
+                ]) {
                     const s = string(p);
                     if (!s) break;
-                    children.push(field(which, p, s.next - p, JSON.stringify(s.text)));
+                    children.push(field(which, p, s.next - p, s.text || '(empty)', 'Its size in the first byte, its text, and a zero.', term, s.text));
                     p = s.next;
                 }
             }
-            children.push(field('Not known', p, 10, [...data.subarray(p, p + 10)].every((v) => !v) ? 'zeros' : 'not zeros'));
+            children.push(field('Not known', p, 10, [...data.subarray(p, p + 10)].every((v) => !v) ? 'Zeros' : 'Not zeros', 'Zeros in every patch seen.', 'fixed metadata block'));
             p += 10;
 
             const record: FileRecord = { kind: type === 2 ? 'add' : type === 3 ? 'delete' : 'change', name: '', old: [], new: [] };
             if (type === 4) {
-                const modFlags = b.u16(p);
-                children.push(
-                    field(
-                        'Change flags',
-                        p,
-                        2,
-                        `0x${modFlags.toString(16).padStart(4, '0').toUpperCase()}`,
-                        'Not yet understood: 9 or 0xD in Counterstrike’s patch (0xD where the old file is read-only).'
-                    )
-                );
+                q.at = p;
+                q.u16('Change’s flags', 'file_mod_flags', { hex: true, note: 'Not yet understood: 9 or 0xD in Counterstrike’s patch (0xD where the old file is read-only).' });
                 p += 2;
             }
             const counts: [number, number] = [0, 0];
-            for (const [i, what] of [
-                [0, 'Old versions'],
-                [1, 'New versions'],
+            for (const [i, what, term, note] of [
+                [0, 'Old versions', 'src_count', 'How many versions of the old file it knows.'],
+                [1, 'New versions', 'dst_count', 'How many versions of the new file it makes.'],
             ] as const) {
                 if ((type === 2 && i === 0) || (type === 3 && i === 1)) continue;
-                const v = vli(p);
-                counts[i] = v.value;
-                children.push(field(what, p, v.next - p, v.value));
-                p = v.next;
+                counts[i] = number(what, term, note);
             }
             if (type !== 3) {
                 record.payload = { at: 0, unpacked: b.u32(p), stored: b.u32(p + 4) };
-                children.push(field(type === 2 ? 'File size' : 'Program size', p, 4, bytesLabel(record.payload.unpacked)), field('Stored size', p + 4, 4, bytesLabel(record.payload.stored)));
+                q.at = p;
+                q.u32(type === 2 ? 'File’s size' : 'Steps’ size', 'reserved', { note: 'How big what it holds is, once unpacked. rtptool’s specification calls it reserved.', show: bytesLabel });
+                q.u32('Stored size', 'payload_len', { note: 'How many bytes that takes here: fewer when it’s compressed.', show: bytesLabel });
                 p += 8;
             }
             if (counts.some((c) => c < 0 || c * 34 > data.length - p)) {
                 warnings.push(`A record at ${n(at)} says it has ${n(Math.max(...counts))} versions of its file, more than fit in what’s left: what’s after it isn’t read.`);
                 break;
             }
+            const versions = new Listed('More versions', 'Entry descriptor', left);
             for (const [i, what] of [
                 [0, 'old'],
                 [1, 'new'],
@@ -324,30 +346,43 @@ const parser: FormatParser = {
                 for (let k = 0; k < counts[i]; k++) {
                     const e = entryAt(p, what);
                     (i ? record.new : record.old).push(e.v);
-                    children.push(e.field);
+                    versions.add(e.whole, e.parts);
                     p += 34;
                 }
+            left = versions.spare;
+            children.push(...versions.fields);
             record.name = (record.new[0] ?? record.old[0])?.name ?? '';
             if (record.payload) {
                 const { stored, unpacked } = record.payload;
                 if (stored > data.length - p) {
                     warnings.push(`What it holds for ${record.name || 'a file'} (${bytesLabel(stored)}) runs past the end of the patch: it’s been cut short.`);
-                    children.push(field('Cut short', p, data.length - p, bytesLabel(data.length - p)));
+                    children.push(field('Cut short', p, data.length - p, bytesLabel(data.length - p), 'What’s there of it.'));
                     p = data.length;
-                    fields.push({ name: `${KINDS[type]}: ${record.name}`, offset: at, length: p - at, children });
+                    recordField(type, record.name, at, children);
                     records.push(record);
                     break;
                 }
                 record.payload.at = p;
                 const packed = stored !== unpacked;
-                children.push(field(type === 2 ? 'The file' : 'Its program', p, stored, packed ? `compressed, ${bytesLabel(unpacked)} unpacked: not unpacked here` : 'stored as it is'));
+                children.push(
+                    field(
+                        type === 2 ? 'The file' : 'The steps',
+                        p,
+                        stored,
+                        packed ? `compressed, ${bytesLabel(unpacked)} unpacked: not unpacked here` : 'stored as it is',
+                        type === 2 ? 'The new file.' : 'A small program: which runs of the old file to copy, what to put between them, and which numbers to change.',
+                        type === 2 ? undefined : 'opcode stream'
+                    )
+                );
                 p += stored;
             }
-            fields.push({ name: `${KINDS[type]}: ${record.name}`, offset: at, length: p - at, children });
+            recordField(type, record.name, at, children);
             records.push(record);
             check(record);
         }
         if (end < 0 && !warnings.some((w) => w.includes('isn’t read') || w.includes('cut short'))) warnings.push('It has no end record: it’s been cut short.');
+
+        fields.push(...recordFields.fields, ...(ended ? [ended] : []));
 
         // What it does, file by file.
         const rows: TableRow[] = records.map((r) => {

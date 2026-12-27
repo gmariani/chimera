@@ -160,9 +160,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     iso: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'every descriptor, both path tables, every directory and file, Joliet’s and Rock Ridge’s names, El Torito’s boot images',
-        missing: 'UDF’s own structures (a DVD is read by its ISO 9660 side), and raw CD images (.bin, 2,352-byte sectors)',
-        against: 'isoinfo and 7-Zip, on images genisoimage made and on a PlayStation 2 disc',
+        reads: 'every descriptor, both path tables, every directory and file, Joliet’s names, Rock Ridge’s names, owners, permissions and links, extended attributes, CD-ROM XA’s attributes, El Torito’s boot catalog and images',
+        missing: 'UDF’s own structures (a DVD is read by its ISO 9660 side), files compressed with zisofs, and raw CD images (.bin, 2,352-byte sectors)',
+        against: 'isoinfo and 7-Zip, on images genisoimage and xorriso made and on two PlayStation discs',
     },
     big: { depth: 'thorough', checked: 'real files', reads: 'the header, every record, the tool’s mark and the gaps', against: 'Generals’ 18 archives and Red Alert 3’s 43' },
     refpack: {

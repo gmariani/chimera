@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Field, Parsed } from '../core/types';
+import { allFields as all, expectTiled as tiles, fieldAt as at, says } from '../testing/fields.test-util';
 import { type ZipFile, zipArchive, zipExtra, zipExtrasSample, zipSample } from '../testing/samples';
 import zip from './zip';
 
@@ -9,31 +10,6 @@ const u16 = (v: number) => [v & 255, (v >>> 8) & 255];
 const u32 = (v: number) => [...u16(v & 0xffff), ...u16(v >>> 16)];
 const base64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
-/** The field at a path of names, from the top. */
-function at(fields: Field[], ...path: string[]): Field {
-    let list = fields;
-    let found: Field | undefined;
-    for (const name of path) {
-        found = list.find((f) => f.name === name);
-        if (!found) throw new Error(`No ${name} among ${list.map((f) => f.name).join(', ')}`);
-        list = found.children ?? [];
-    }
-    return found!;
-}
-/** What the fields in one say, by name. */
-const says = (f: Field) => Object.fromEntries((f.children ?? []).map((c) => [c.name, c.value]));
-/** Every field's parts fill it, one after another; the parts of a number's bits are all at its bytes. */
-function tiles(fields: Field[], from: number, to: number): void {
-    let p = from;
-    for (const f of fields) {
-        expect([f.name, f.offset]).toEqual([f.name, p]);
-        p = f.offset + f.length;
-        const bits = f.children?.length && f.children.every((c) => c.offset === f.offset && c.length === f.length);
-        if (f.children?.length && !bits) tiles(f.children, f.offset, p);
-    }
-    expect(p).toBe(to);
-}
-const all = (fields: Field[]): Field[] => fields.flatMap((f) => [f, ...all(f.children ?? [])]);
 /** The extra field an archive of one file has, read from its own header (or the directory). */
 function extra(bytes: number[], name: string, where: 'extra' | 'directoryExtra' = 'extra'): Field {
     const data = zipArchive([{ name: 'a.txt', data: text('First.\n'), [where]: bytes }]);
