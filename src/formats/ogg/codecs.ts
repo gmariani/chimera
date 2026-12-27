@@ -2,6 +2,9 @@ import { bytesLabel, field, hex } from '../../core/bytes';
 import { FieldReader, bitsOf, glimpse, h, n, plural, quoted, textOf } from '../../core/field-reader';
 import type { BitPart } from '../../core/field-reader';
 import type { Field } from '../../core/types';
+import { ilog, PackedBits } from './bits';
+import { theoraSetup } from './theora-setup';
+import { vorbisSetup } from './vorbis-setup';
 
 /**
  * What the packets of an Ogg stream hold, by codec: Vorbis, Opus, FLAC, Speex and Theora. Each stream starts with header
@@ -41,6 +44,8 @@ export interface Codec {
     heads: PacketSaid[];
     /** Any other packet, from the bytes at its start. */
     data: (start: Uint8Array) => PacketSaid;
+    /** Vorbis: how many samples a packet's block has, 0 when it isn't known. */
+    block?: (start: Uint8Array) => number;
 }
 
 type Warn = (message: string) => void;
@@ -165,7 +170,40 @@ function headStart(r: FieldReader, codec: 'vorbis' | 'theora', words: Record<num
     r.fixed('Codec', undefined, 6, 'Every header packet names its codec.');
 }
 
-function vorbis(packets: Uint8Array[], warn: Warn): Codec {
+/** The bits a Vorbis packet starts with: its mode, and for a long block what its neighbors are (section 4.3.1). */
+function vorbisStart(b: PackedBits, modes: boolean[], sizes: [short: number, long: number]): number {
+    if (!modes.length || b.left < 1 + ilog(modes.length - 1)) return 0;
+    if (b.number('Packet type', 'packet_type', 1, 'Always 0, for sound.', (v) => (v ? 'Not sound' : 'Sound'))) return 0;
+    // With one mode there's nothing to say, so it takes no bits.
+    const mode =
+        modes.length > 1
+            ? b.number('Mode', 'mode_number', ilog(modes.length - 1), 'Which entry in the setup header’s list of modes the block uses. Each file has its own list.', (v) =>
+                  v < modes.length ? `${v} (${modes[v] ? 'long' : 'short'} blocks)` : `${v} (not in the list)`
+              )
+            : 0;
+    if (mode >= modes.length) return 0;
+    const size = sizes[modes[mode] ? 1 : 0];
+    if (modes[mode] && b.left >= 2) {
+        const words = (v: number) => (v ? 'Long' : 'Short');
+        b.number('Block before', 'previous_window_flag', 1, 'A long block fades in faster after a short one.', words);
+        b.number('Block after', 'next_window_flag', 1, 'It fades out faster before a short one.', words);
+    }
+    return size;
+}
+
+function vorbisPacket(start: Uint8Array, modes: boolean[], sizes: [short: number, long: number]): PacketSaid {
+    const said: PacketSaid = { name: 'Sound', value: '', note: 'One block of packed sound: its loudness over the range of pitches, then the detail. Half of it overlaps the block before.', parts: [] };
+    const b = new PackedBits(start, 0, true);
+    const size = vorbisStart(b, modes, sizes);
+    if (!size) return start.length ? said : { ...said, value: 'Empty' };
+    const value = `${size === sizes[1] ? 'Long' : 'Short'} block of ${n(size)} samples`;
+    const r = new FieldReader(start, (b.at + 7) >> 3);
+    r.push({ ...field('Block start', 0, r.at, value, 'What kind of block it is. The sound starts at the next bit, in the same byte.'), children: b.fields });
+    rest(r, 'Packed sound', 'For each channel its curve of loudness, then the detail, in the setup header’s codes.');
+    return { ...said, value, parts: r.fields };
+}
+
+function vorbis(packets: Uint8Array[], warn: Warn, detail: boolean): Codec {
     const types = { 1: 'Identification', 3: 'Comments', 5: 'Setup' };
     const [first, second, third] = packets;
     const r = new FieldReader(first, 0);
@@ -210,6 +248,8 @@ function vorbis(packets: Uint8Array[], warn: Warn): Codec {
     ];
 
     let tags: [string, string][] = [];
+    let modes: boolean[] = [];
+    const sizes: [number, number] = [2 ** (blocks & 15), 2 ** (blocks >> 4)];
     if (second?.[0] === 3 && starts(second, 'vorbis', 1)) {
         const c = new FieldReader(second, 0);
         headStart(c, 'vorbis', types);
@@ -221,20 +261,15 @@ function vorbis(packets: Uint8Array[], warn: Warn): Codec {
         if (third?.[0] === 5 && starts(third, 'vorbis', 1)) {
             const s = new FieldReader(third, 0);
             headStart(s, 'vorbis', types);
-            let books = 0;
-            if (s.at < third.length) {
-                books =
-                    s.u8('Codebooks', 'vorbis_codebook_count', {
-                        note: 'How many tables of codes there are, each short codes for the values that come up often. It’s stored less 1.',
-                        show: (v) => n(v + 1),
-                    }) + 1;
-                rest(s, 'Codebooks and settings', 'The tables themselves, then how to rebuild the sound from the codes. The packing is bit by bit, so its parts don’t start on whole bytes.');
-            }
+            const setup = vorbisSetup(third, s.at * 8, channels, warn, !detail);
+            modes = setup.modes;
+            s.fields.push(...setup.fields);
+            if (!detail) rest(s, 'Codebooks and settings', 'Its parts aren’t shown: the file has too many streams to show them all.');
             heads.push({
                 name: 'Setup',
                 term: 'setup header',
-                value: plural(books, 'codebook'),
-                note: 'The tables the sound was packed with. Vorbis has none of its own, so every file carries them.',
+                value: plural(setup.books, 'codebook'),
+                note: 'The tables the sound was packed with. Vorbis has none of its own, so every file carries them. They’re packed bit by bit, so neighbors can share a byte.',
                 parts: s.fields,
             });
         }
@@ -250,7 +285,8 @@ function vorbis(packets: Uint8Array[], warn: Warn): Codec {
         size: '',
         tags,
         heads,
-        data: plain('Sound', 'One block of packed sound: its volume over the range of pitches, then the detail.'),
+        data: (start) => vorbisPacket(start, modes, sizes),
+        block: (start) => rate && vorbisStart(new PackedBits(start, 0, true, true), modes, sizes),
     };
 }
 
@@ -716,7 +752,7 @@ function theoraFrame(start: Uint8Array): PacketSaid {
     return { name: 'Frame', value: kind((first >> 6) & 1), note: 'One frame of the video.', parts: r.fields };
 }
 
-function theora(packets: Uint8Array[], warn: Warn): Codec {
+function theora(packets: Uint8Array[], warn: Warn, detail: boolean): Codec {
     const types = { 0x80: 'Identification', 0x81: 'Comments', 0x82: 'Setup' };
     const [first, second, third] = packets;
     const r = new FieldReader(first, 0);
@@ -790,21 +826,28 @@ function theora(packets: Uint8Array[], warn: Warn): Codec {
         if (third?.[0] === 0x82 && starts(third, 'theora', 1)) {
             const s = new FieldReader(third, 0);
             headStart(s, 'theora', types);
-            rest(s, 'Tables', 'How much to smooth the edges between blocks, how coarsely to store detail at each quality, and the short codes for common values. The packing is bit by bit.');
-            heads.push({ name: 'Setup', term: 'setup header', value: bytesLabel(third.length), note: 'The tables the video was packed with.', parts: s.fields });
+            if (detail) s.fields.push(...theoraSetup(third, s.at * 8, warn, false));
+            else rest(s, 'Tables', 'Their parts aren’t shown: the file has too many streams to show them all.');
+            heads.push({
+                name: 'Setup',
+                term: 'setup header',
+                value: bytesLabel(third.length),
+                note: 'The tables the video was packed with. They’re packed bit by bit, so neighbors can share a byte.',
+                parts: s.fields,
+            });
         }
     }
     return { name: 'Theora', kind: 'video', rate, channels: 0, bits: 0, skip: 0, shift: (settings >> 5) & 31, size, tags, heads, data: theoraFrame };
 }
 
-/** Works out a stream's codec from its first packets, which start with its name. */
-export function identify(packets: Uint8Array[], warn: Warn): Codec {
+/** Works out a stream's codec from its first packets, which start with its name; `detail` breaks out its tables too. */
+export function identify(packets: Uint8Array[], warn: Warn, detail: boolean): Codec {
     const first = packets[0] ?? new Uint8Array();
-    if (first[0] === 1 && starts(first, 'vorbis', 1)) return vorbis(packets, warn);
+    if (first[0] === 1 && starts(first, 'vorbis', 1)) return vorbis(packets, warn, detail);
     if (starts(first, 'OpusHead')) return opus(packets, warn);
     if (first[0] === 0x7f && starts(first, 'FLAC', 1)) return flac(packets, warn);
     if (starts(first, 'Speex   ')) return speex(packets, warn);
-    if (first[0] === 0x80 && starts(first, 'theora', 1)) return theora(packets, warn);
+    if (first[0] === 0x80 && starts(first, 'theora', 1)) return theora(packets, warn, detail);
     // Ogg Skeleton (https://wiki.xiph.org/Ogg_Skeleton_3): a stream that only describes the others.
     const skeleton = starts(first, 'fishead\0');
     return {

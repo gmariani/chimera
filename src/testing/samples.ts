@@ -16,6 +16,7 @@ import { dune2Compress, lcwLiterals, lcwRuns, lzw, rle } from '../formats/westwo
 import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
+import { vorbisSetupPacket } from '../formats/ogg/setup.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
 export interface Sample {
@@ -1653,6 +1654,30 @@ export function aviVideo(): Uint8Array {
     return bytes(text('RIFF'), u32(body.length), body);
 }
 
+/** A CRC with its top bit first, starting at 0, as Ogg (32 bits) and FLAC (8 and 16) use. */
+const topCrc = (data: number[], width: number, polynomial: number) => {
+    let r = 0;
+    for (const byte of data)
+        for (let bit = 7; bit >= 0; bit--) {
+            const top = ((r >>> (width - 1)) ^ (byte >> bit)) & 1;
+            r = (r << 1) ^ (top ? polynomial : 0);
+            if (width < 32) r &= 2 ** width - 1;
+        }
+    return r >>> 0;
+};
+
+/** Writes the pages of one Ogg stream, whose serial number is `serial`, counting them. */
+function oggPages(serial: number) {
+    let sequence = 0;
+    /** A page of whole packets; `open` leaves the last one to go on in the next page. */
+    return (flags: number, position: number, packets: number[][], open = false) => {
+        const lengths = packets.flatMap((p, i) => [...new Array(Math.floor(p.length / 255)).fill(255), ...(open && i === packets.length - 1 ? [] : [p.length % 255])]);
+        const before = [...text('OggS'), 0, flags, ...(position < 0 ? new Array(8).fill(255) : [...u32(position), ...u32(0)]), ...u32(serial), ...u32(sequence++)];
+        const after = [lengths.length, ...lengths, ...packets.flat()];
+        return [...before, ...u32(topCrc([...before, 0, 0, 0, 0, ...after], 32, 0x04c11db7)), ...after];
+    };
+}
+
 /** The half second of sound in the Ogg sample: 440 Hz at 8,000 samples per second, 8 bits, signed. */
 export const OGG_TONE = Array.from({ length: 4000 }, (_, i) => Math.round(60 * Math.sin((2 * Math.PI * 440 * i) / 8000)));
 
@@ -1661,25 +1686,7 @@ export const OGG_TONE = Array.from({ length: 4000 }, (_, i) => Math.round(60 * M
  * 2,000 samples stored as they are ("verbatim"), so nothing is needed to compress them.
  */
 export function oggFlac(): Uint8Array {
-    /** A CRC with its top bit first, starting at 0, as Ogg (32 bits) and FLAC (8 and 16) use. */
-    const crc = (data: number[], width: number, polynomial: number) => {
-        let r = 0;
-        for (const byte of data)
-            for (let bit = 7; bit >= 0; bit--) {
-                const top = ((r >>> (width - 1)) ^ (byte >> bit)) & 1;
-                r = (r << 1) ^ (top ? polynomial : 0);
-                if (width < 32) r &= 2 ** width - 1;
-            }
-        return r >>> 0;
-    };
-    let sequence = 0;
-    /** A page of whole packets; `open` leaves the last one to go on in the next page. */
-    const page = (flags: number, position: number, packets: number[][], open = false) => {
-        const lengths = packets.flatMap((p, i) => [...new Array(Math.floor(p.length / 255)).fill(255), ...(open && i === packets.length - 1 ? [] : [p.length % 255])]);
-        const before = [...text('OggS'), 0, flags, ...(position < 0 ? new Array(8).fill(255) : [...u32(position), ...u32(0)]), ...u32(0x1234), ...u32(sequence++)];
-        const after = [lengths.length, ...lengths, ...packets.flat()];
-        return [...before, ...u32(crc([...before, 0, 0, 0, 0, ...after], 32, 0x04c11db7)), ...after];
-    };
+    const page = oggPages(0x1234);
     const block = (type: number, data: number[]) => [type, ...be32(data.length).slice(1), ...data];
     const size = 2000;
     // The rate takes 20 bits, the channels less 1 3 bits, the bits less 1 5 bits, and the samples 36.
@@ -1690,8 +1697,8 @@ export function oggFlac(): Uint8Array {
     const frames = [0, 1].map((k) => {
         // One block size; the size is given below (7), 8,000 Hz (4); mono, 8 bits (1); the frame's number and its size less 1.
         const header = [0xff, 0xf8, 0x74, 0x02, k, ...u16be(size - 1)];
-        const body = [...header, crc(header, 8, 0x07), 0x02, ...OGG_TONE.slice(k * size, (k + 1) * size).map((v) => v & 255)];
-        return [...body, ...u16be(crc(body, 16, 0x8005))];
+        const body = [...header, topCrc(header, 8, 0x07), 0x02, ...OGG_TONE.slice(k * size, (k + 1) * size).map((v) => v & 255)];
+        return [...body, ...u16be(topCrc(body, 16, 0x8005))];
     });
     return bytes(
         page(2, 0, [[0x7f, ...text('FLAC'), 1, 0, ...u16be(1), ...text('fLaC'), ...block(0, information)]]),
@@ -1700,6 +1707,26 @@ export function oggFlac(): Uint8Array {
         page(0, size, [frames[0]]),
         page(4, size * 2, [frames[1]])
     );
+}
+
+/**
+ * Vorbis sound in Ogg: half a second of silence, stereo at 48,000 Hz, in short and long blocks. The setup is the smallest
+ * that has a bit of everything; a silent block says so in one bit for each channel, so it takes a byte.
+ */
+export function oggVorbis(): Uint8Array {
+    const page = oggPages(0x5678);
+    // Blocks of 256 and 2,048 samples (powers 8 and 11).
+    const identification = [1, ...text('vorbis'), ...u32(0), 2, ...u32(48000), ...u32(0), ...u32(0), ...u32(0), 0xb8, 1];
+    const string = (s: string) => [...u32(s.length), ...text(s)];
+    const comments = [3, ...text('vorbis'), ...string('.chimera'), ...u32(1), ...string('TITLE=Silence'), 1];
+    // From its lowest bit: 0 for sound, the mode, and for a long block whether the one before and the one after are long.
+    const [short, afterShort, long, beforeShort] = [0b0000, 0b1010, 0b1110, 0b0110];
+    const one = [short, afterShort, ...new Array(10).fill(long), beforeShort, short];
+    const two = [afterShort, ...new Array(11).fill(long)];
+    const packets = (blocks: number[]) => blocks.map((b) => [b]);
+    // Each adds a quarter of itself and of the one before: 12,416 samples by the end of the first page of sound. The last
+    // page's position cuts the rest to half a second.
+    return bytes(page(2, 0, [identification]), page(0, 0, [comments, vorbisSetupPacket()]), page(0, 12416, packets(one)), page(4, 24000, packets(two)));
 }
 
 /**
@@ -5731,6 +5758,12 @@ export function samples(): Sample[] {
         },
         { name: 'cursor.ani', format: 'ani', about: 'Animated cursor: two frames (an arrow, a fading disc) in three steps of their own times and order, with a title', data: animatedCursor() },
         { name: 'video.avi', format: 'avi', about: 'AVI video: Microsoft RLE frames, one drawn over the last, a palette change, an empty frame, 8-bit sound, an index', data: aviVideo() },
+        {
+            name: 'silence.ogg',
+            format: 'ogg',
+            about: 'Ogg with Vorbis sound: half a second of silence in short and long blocks, with the smallest setup that has a bit of everything',
+            data: oggVorbis(),
+        },
         { name: 'tone.ogg', format: 'ogg', about: 'Ogg with FLAC sound: half a second of 440 Hz in two uncompressed frames, with tags that run over two pages', data: oggFlac() },
         { name: 'bitmap-rle8.bmp', format: 'bmp', about: 'Windows bitmap, run-length compressed (RLE8): the test card in runs and stretches of colors as they are', data: rleBitmap(8) },
         { name: 'bitmap-rle4.bmp', format: 'bmp', about: 'Windows bitmap, run-length compressed (RLE4): the test card, two colors to a byte', data: rleBitmap(4) },

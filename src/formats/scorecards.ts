@@ -454,8 +454,8 @@ export const SCORECARDS: Record<string, Scorecard> = {
     ogg: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'every page and packet; Vorbis, Opus, FLAC, Speex and Theora headers and tags',
-        missing: 'Speex and Theora are described, not played; Vorbis’s and Theora’s tables are left whole',
+        reads: 'every page and packet; Vorbis, Opus, FLAC, Speex and Theora headers, tags and tables',
+        missing: 'Speex and Theora are described, not played',
         against: 'FFmpeg',
     },
     pcx: { depth: 'partial', checked: 'real files', reads: '256-color and 24-bit pictures', missing: '1-, 2- and 4-bit pictures; the rows aren’t marked one by one', against: games },

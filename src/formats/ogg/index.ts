@@ -21,6 +21,8 @@ import type { Codec, PacketSaid } from './codecs';
 const MAX_PAGES = 3000;
 /** Streams whose headers are read, at most: a file built to have a page of each could have millions. */
 const MAX_STREAMS = 1000;
+/** Streams whose tables are broken out: each can have thousands of fields. */
+const MAX_DETAILED = 4;
 /** Enough packets to reach every codec's identification, tags and setup. */
 const HEADER_PACKETS = 3;
 /** FLAC can have more: one for each metadata block. */
@@ -196,6 +198,24 @@ function pieceField(data: Uint8Array, piece: Piece, codec: Codec): Field {
     };
 }
 
+/** Each stream's last packet and its block's size, for Vorbis. */
+type LastBlocks = Map<Stream, { packet: number; size: number }>;
+
+/** A Vorbis packet's field, with how much sound it adds: a quarter of its block and of the one before's, where they overlap. */
+function withSamples(data: Uint8Array, piece: Piece, codec: Codec, stream: Stream, last: LastBlocks, f: Field): Field {
+    if (!codec.block || piece.from || piece.packet < codec.heads.length) return f;
+    const size = codec.block(data.subarray(piece.offset, piece.offset + piece.length));
+    if (!size) return f;
+    const before = last.get(stream);
+    last.set(stream, { packet: piece.packet, size });
+    if (piece.packet === codec.heads.length) f.facts = [['Adds', 'Nothing yet: a block only plays where it overlaps the next']];
+    else if (before?.packet === piece.packet - 1) {
+        const samples = (before.size + size) / 4;
+        f.facts = [['Adds', `${n(samples)} samples, ${((samples * 1000) / codec.rate).toFixed(1)} ms`]];
+    }
+    return f;
+}
+
 /** What a page holds, in a few words. */
 function pageSays(page: Page, codec: Codec, streams: number, granule: number): string {
     const heads = page.pieces.filter((p) => p.packet >= 0 && p.packet < codec.heads.length).map((p) => `${codec.heads[p.packet].name.toLowerCase()}${p.from || !p.ends ? ' (part)' : ''}`);
@@ -315,7 +335,7 @@ const parser: FormatParser = {
             if (stream.open && stream.heading) stream.head.push(stream.open);
             return {
                 stream,
-                codec: identify(i < MAX_STREAMS ? stream.head.map((packet) => joined(data, packet)) : [], (message) => warnings.length < 100 && warnings.push(message)),
+                codec: identify(i < MAX_STREAMS ? stream.head.map((packet) => joined(data, packet)) : [], (message) => warnings.length < 100 && warnings.push(message), i < MAX_DETAILED),
             };
         });
         const codecs = new Map(all.map(({ stream, codec }) => [stream, codec]));
@@ -337,6 +357,7 @@ const parser: FormatParser = {
 
         const budget = new Budget();
         let number = 0;
+        const lastBlock: LastBlocks = new Map();
         const fields = listed.map((item): Field => {
             if (!('stream' in item)) return item;
             const codec = codecs.get(item.stream)!;
@@ -351,7 +372,7 @@ const parser: FormatParser = {
                     'page'
                 ),
             };
-            if (budget.open) page.children = [pageHeader(data, item, codec), ...item.pieces.map((p) => pieceField(data, p, codec))];
+            if (budget.open) page.children = [pageHeader(data, item, codec), ...item.pieces.map((p) => withSamples(data, p, codec, item.stream, lastBlock, pieceField(data, p, codec)))];
             else page.note += ' Its parts aren’t shown: there are too many to show them all.';
             budget.take(page);
             return page;

@@ -6,6 +6,7 @@ import avi from './avi';
 import { FORMATS } from './index';
 import midi from './midi/midi';
 import ogg, { pageCrc } from './ogg/index';
+import { theoraSetupPacket } from './ogg/setup.test-util';
 import voc from './voc';
 import wav from './wav';
 
@@ -28,8 +29,9 @@ describe('The fields of sound, music and animation', () => {
     )('%s: fill it, each with a note', async (name, s) => {
         const parser = await FORMATS.find((f) => f.id === s.format)!.load();
         const r = (await parser.parse(s.data, context(name))) as Parsed;
-        // An icon's PNG has bits in both bytes of its zlib header, which overlap by design: only their notes are checked.
-        const tiles = (fields: Field[]): Field[] => fields.map(({ children, ...f }) => (children && f.name !== 'zlib header' ? { ...f, children: tiles(children) } : f));
+        // An icon's PNG has bits in both bytes of its zlib header, which overlap by design, as Vorbis's setup does (ogg.test.ts checks that one): only
+        // their notes are checked.
+        const tiles = (fields: Field[]): Field[] => fields.map(({ children, ...f }) => (children && f.name !== 'zlib header' && f.term !== 'setup header' ? { ...f, children: tiles(children) } : f));
         expectTiled(tiles(r.fields), 0, r.end ?? s.data.length);
         expect(
             allFields(r.fields)
@@ -229,10 +231,10 @@ describe('Ogg', () => {
     ];
 
     it('reads Theora: the picture’s size, its rate, and which frames are key frames', () => {
-        const data = file(theora(), [0x81, ...text('theora'), ...tags()], [0x82, ...text('theora'), 1, 2], [0x20, 1], [0x60, 1], []);
+        const data = file(theora(), [0x81, ...text('theora'), ...tags()], theoraSetupPacket().slice(0, 200), [0x20, 1], [0x60, 1], []);
         const r = parse(data);
-        expect(r.warnings).toEqual([]);
-        expectTiled(r.fields, 0, data.length);
+        // The setup is cut short here, to fit one segment: ogg.test.ts has whole ones.
+        expect(r.warnings).toEqual(['The setup header ends before its tables do: players refuse it.']);
         expect(r.summary).toEqual(expect.arrayContaining([['Video', '60 × 40, 25 frames per second']]));
         expect(says(fieldAt(r.fields, 'Page 1', 'Identification header'))).toMatchObject({ 'Frame width': '4 blocks (64 pixels)', 'Picture bottom': '4 pixels', 'Quality and pixels': 'Quality 32' });
         const at = fieldAt(r.fields, 'Page 2');
