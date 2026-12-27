@@ -13,6 +13,8 @@ import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
 import { refPack } from '../core/refpack.test-util.ts';
 import { dune2Compress, lcwLiterals, lcwRuns, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
+import { MIS } from '../formats/dune2000/mission-sniff.ts';
+import { AT, BUILDING_SIZE, TEMPLATES_SIZE, UNIT_SIZE } from '../formats/dune2000/templates-layout.ts';
 import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
@@ -4274,7 +4276,102 @@ export function dune2000Armour(): Uint8Array {
     return bytes(...warheads, ...warheadNames, ...armourNames, [2, 2]);
 }
 
-/** BUILEXP.BIN: building 0 blows up twice, the rest not at all. */
+const putText = (out: Uint8Array, at: number, s: string) => out.set(text(s), at);
+const putInt = (out: Uint8Array, at: number, v: number) => new DataView(out.buffer).setInt32(at, v, true);
+
+/** A Templates.bin of 2 units, 2 buildings, 1 weapon and 1 explosion, in 2 unit and 2 building groups. */
+export function dune2000Templates(change?: (t: Uint8Array) => void): Uint8Array {
+    const t = new Uint8Array(TEMPLATES_SIZE);
+    for (const [i, name, group] of [
+        [0, 'LIGHT INF', 0],
+        [1, 'TRIKE', 1],
+    ] as const) {
+        const b = AT.units + i * UNIT_SIZE;
+        t.set([0xff, group], b);
+        putInt(t, b + 4, 100 * (i + 1));
+        t[b + 12] = 0;
+        t[b + 13] = 0xff;
+        putInt(t, b + 28, 50 * (i + 1));
+        putText(t, AT.unitNames + i * 450, name);
+        putText(t, AT.unitGroupNames + i * 50, ['LIGHT_INF', 'TRIKE'][i]);
+    }
+    for (const [i, name] of [
+        [0, 'ATREIDES WIND TRAP'],
+        [1, 'ATREIDES BARRACKS'],
+    ] as const) {
+        const b = AT.buildings + i * BUILDING_SIZE;
+        t[b + 4] = 1;
+        t[b + 12] = 0xff;
+        t[b + 13] = 0xff;
+        putInt(t, b + 60, i ? 30 : -200);
+        t[b + 136] = i;
+        putText(t, AT.buildingNames + i * 450, name);
+        putText(t, AT.buildingGroupNames + i * 50, ['WIND_TRAP', 'BARRACKS'][i]);
+    }
+    putInt(t, AT.weapons + 4, 20);
+    putText(t, AT.weaponNames, 'LMG');
+    putText(t, AT.explosionNames, 'EX_SMALL');
+    t[AT.unitCount] = 2;
+    t[AT.buildingCount] = 2;
+    putInt(t, AT.weaponCount, 1);
+    t[AT.explosionCount] = 1;
+    t[AT.unitGroupCount] = 2;
+    t[AT.buildingGroupCount] = 2;
+    change?.(t);
+    return t;
+}
+
+/** A mission: Atreides (no AI) against the Harkonnen (AI), a timer condition, and a message event when it holds. */
+export function dune2000Script(change?: (m: Uint8Array) => void): Uint8Array {
+    const m = dune2000Mission('BLOXBGBS');
+    putText(m, MIS.tileAttributes, 'TILEATR3');
+    m.set([3, 2], MIS.tech);
+    putInt(m, MIS.money, 5000);
+    m.set([0, 1, 2, 3, 4, 5, 6, 7], MIS.houses);
+    m[MIS.ai + 7608 + 1] = 1;
+    for (let s = 0; s < 8; s++) for (let t = 0; t < 8; t++) m[MIS.allegiance + s * 8 + t] = s === t ? 0 : 1;
+    // Condition 0: a timer, = (2) 100 ticks.
+    const c = MIS.conditions;
+    m[c + 25] = 3;
+    m[c + 27] = 2;
+    putInt(m, c, 100);
+    // Event 0: Show Message, text 2 of TEXT.UIB (“Returning to game menu”), when condition 0.
+    const e = MIS.events;
+    m[e + 12] = 1;
+    m[e + 13] = 17;
+    putInt(m, e + 8, 500);
+    m[e + 19] = 0;
+    putInt(m, e + 47 + 21, 2);
+    m[MIS.counts] = 1;
+    m[MIS.counts + 1] = 1;
+    putInt(m, MIS.timeLimit, -1);
+    change?.(m);
+    return m;
+}
+
+/** VARS.BIN: 25 ticks to unload each load of spice, worth 100 credits; the rest 0. */
+export function dune2000Vars(): Uint8Array {
+    const out = new Uint8Array(80);
+    putInt(out, 0, 25);
+    putInt(out, 4, 100);
+    return out;
+}
+
+/** TECHPOS.BIN: one unit to start with (template 0, 0 and 1 for the three houses) at (2, -2); the rest unused. */
+export function dune2000Techpos(): Uint8Array {
+    const out = new Uint8Array(500).fill(0xff);
+    out.set([0, 0, 1, 2, 0xfe], 0);
+    return out;
+}
+
+/** COLOURS.BIN: 16 shades for each of the 8 houses, from bright to dark. */
+export function dune2000HouseColors(): Uint8Array {
+    const parts = [0b001, 0b100, 0b010, 0b101, 0b111, 0b110, 0b011, 0b101];
+    const shade = (h: number, s: number) => [2, 1, 0].reduce((v, bit) => (v << 5) | (parts[h] & (1 << bit) ? 31 - s : 0), 0);
+    return Uint8Array.from({ length: 256 }, (_, i) => (shade(i >> 5, (i >> 1) & 15) >> (i & 1 ? 8 : 0)) & 255);
+}
+
+/** BUILEXP.BIN: building 0 smokes and burns from two places, the rest not at all. */
 export function dune2000BuildingExplosions(): Uint8Array {
     const out = new Uint8Array(3300);
     out.set([2, 0, 16, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0], 0);
@@ -5929,7 +6026,12 @@ export function samples(): Sample[] {
         { name: 'tiledata-dune2000.bin', format: 'tiledata-d2k', about: 'Dune 2000 TILEDATA.BIN: a wall, light infantry, a sandworm and a misc object', data: dune2000TileData() },
         { name: 'speed-dune2000.bin', format: 'speed-d2k', about: 'Dune 2000 SPEED.BIN: 8 grounds slowing infantry, tracked and wheeled units, not aircraft', data: dune2000Speed() },
         { name: 'armour-dune2000.bin', format: 'armour-d2k', about: 'Dune 2000 ARMOUR.BIN: 2 warheads against 2 armor types', data: dune2000Armour() },
-        { name: 'builexp-dune2000.bin', format: 'builexp-d2k', about: 'Dune 2000 BUILEXP.BIN: building 0 blows up twice', data: dune2000BuildingExplosions() },
+        { name: 'templates-dune2000.bin', format: 'templates-d2k', about: 'Dune 2000 Templates.bin: two units, two buildings, a weapon and an explosion', data: dune2000Templates() },
+        { name: 'mission-dune2000.mis', format: 'mission-d2k', about: 'Dune 2000 mission: Atreides against Harkonnen, and a message after 100 ticks', data: dune2000Script() },
+        { name: 'vars.bin', format: 'vars-d2k', about: 'Dune 2000 VARS.BIN: spice worth 100 a load', data: dune2000Vars() },
+        { name: 'techpos.bin', format: 'techpos-d2k', about: 'Dune 2000 TECHPOS.BIN: one unit to start with', data: dune2000Techpos() },
+        { name: 'colours.bin', format: 'house-colors-d2k', about: 'Dune 2000 COLOURS.BIN: 16 shades for each house', data: dune2000HouseColors() },
+        { name: 'builexp-dune2000.bin', format: 'builexp-d2k', about: 'Dune 2000 BUILEXP.BIN: building 0 smokes and burns from two places', data: dune2000BuildingExplosions() },
         { name: 'circles-dune2000.bin', format: 'circles-d2k', about: 'Dune 2000 CIRCLES.BIN: sight circles of radius 0 to 7', data: dune2000Circles() },
         { name: 'shading-dune2000.res', format: 'shading-d2k', about: 'Dune 2000 PALETTE.RES’s layout: three tables, the first changing nothing', data: dune2000ShadingTables() },
         { name: 'font-palette-dune2000.fpl', format: 'fpl-d2k', about: 'Dune 2000 FONTCOL.FPL: see-through, black, then reds', data: dune2000FontPalette() },

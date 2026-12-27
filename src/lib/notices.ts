@@ -18,6 +18,7 @@ const sources = import.meta.glob<string>(
         '../formats/rtpatch/program.ts',
         '../formats/dune2000/mission-kinds.ts',
         '../formats/dune2000/mission-ai.ts',
+        '../formats/dune2000/templates-lists.ts',
     ],
     { query: '?raw', import: 'default', eager: true }
 );

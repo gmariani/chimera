@@ -26,6 +26,9 @@ function role(t: number): string {
     return 'past the game’s 577';
 }
 
+const sentence = (s: string) => s[0].toUpperCase() + s.slice(1);
+const TABLE_NOTE = 'A byte for each of the palette’s 256 colors, in order: the number of the color to draw in its place.';
+
 const parser: FormatParser = {
     parse(data, context) {
         if (data.length < 256 || data.length % 256) throw new Error(`This isn’t Dune 2000’s PALETTE.RES: it’s ${data.length.toLocaleString('en-US')} bytes, not a whole number of 256-byte tables.`);
@@ -36,25 +39,21 @@ const parser: FormatParser = {
         if (context.find) links.push({ name: 'PALETTE.BIN', role: 'The game’s palette', source: paletteFile?.source });
         const warnings: string[] = [];
         const fields: Field[] = [];
-        const groups: [number, number, string][] = [
-            [0, 32, 'Fading toward black'],
-            [32, 64, 'Fading toward white'],
-            [64, 320, 'Blending with each color'],
-            [320, 576, 'Adding each color'],
-            [576, 577, 'Halving'],
+        const groups: [number, number, string, string][] = [
+            [0, 32, 'Fading toward black', 'Each table is a step darker than the last, for shadows and for fading out.'],
+            [32, 64, 'Fading toward white', 'Each table is a step lighter than the last.'],
+            [64, 320, 'Blending with each color', 'A table for each color of the palette: what every color looks like seen half through that one.'],
+            [320, 576, 'Adding each color', 'A table for each color of the palette: what every color turns into with that one’s light added to it.'],
+            [576, 577, 'Halving', 'Every color at half its brightness.'],
+            [577, Infinity, 'More tables', 'Past the 577 in the game’s own file.'],
         ];
-        for (const [from, to, name] of groups) {
+        for (const [from, to, name, note] of groups) {
             if (from >= count) break;
             const end = Math.min(to, count);
-            fields.push({
-                name,
-                offset: from * 256,
-                length: (end - from) * 256,
-                value: `tables ${from}–${end - 1}`,
-                children: Array.from({ length: end - from }, (_, k) => field(`Table ${from + k}`, (from + k) * 256, 256, role(from + k))),
-            });
+            // Named one by one as far as the game's own go; what's past them isn't known, and could be millions.
+            const children = from < 577 ? Array.from({ length: end - from }, (_, k) => field(`Table ${from + k}`, (from + k) * 256, 256, sentence(role(from + k)), TABLE_NOTE)) : undefined;
+            fields.push({ ...field(name, from * 256, (end - from) * 256, end - from === 1 ? `Table ${from}` : `Tables ${from}–${end - 1}`, note), children });
         }
-        if (count > 577) fields.push(field('More tables', 577 * 256, (count - 577) * 256, `${count - 577} tables`));
         return {
             title: 'Shading tables (Dune 2000 PALETTE.RES)',
             summary: [['Tables', `${count.toLocaleString('en-US')}, each a color for each of the 256${count === 577 ? '' : ': the game’s has 577, and what each does is known only for those'}`]],

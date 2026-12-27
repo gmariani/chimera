@@ -1,5 +1,6 @@
 import { field } from '../../core/bytes';
-import type { Field, FormatParser } from '../../core/types';
+import { FieldReader, glimpse, textOf } from '../../core/field-reader';
+import type { FormatParser } from '../../core/types';
 import { SHIFT, wordFilterLines } from './word-filter-sniff';
 
 /**
@@ -15,14 +16,34 @@ const parser: FormatParser = {
     parse(data) {
         const lines = wordFilterLines(data);
         if (!lines) throw new Error('This isn’t Dune 2000’s word filter: shifted back by 10, its bytes aren’t lines of letters, spaces and symbols.');
-        const fields: Field[] = [];
-        let at = 0;
+        const r = new FieldReader(data, 0);
         // Each line, and the line end after it, as it is in the file.
         lines.forEach((line, i) => {
-            const end = at + line.length;
-            const next = data[end] === 13 && data[end + 1] === 10 ? end + 2 : data[end] === 10 ? end + 1 : end;
-            if (next > at) fields.push(field(`Line ${i + 1}`, at, next - at, line || '(empty)', i ? undefined : `Each byte is the letter's, raised by ${SHIFT}; the line ends aren't.`));
-            at = next;
+            const end = r.at + line.length;
+            const lineEnd = data[end] === 13 && data[end + 1] === 10 ? 2 : data[end] === 10 ? 1 : 0;
+            if (!line.length && !lineEnd) return;
+            r.group(
+                `Line ${i + 1}`,
+                undefined,
+                () => {
+                    if (line.length)
+                        r.push(
+                            field(
+                                'Text',
+                                r.at,
+                                line.length,
+                                line,
+                                `Each byte is the letter’s plus ${SHIFT}, so the word can’t be read in the file as it is.`,
+                                undefined,
+                                glimpse(textOf(data.subarray(r.at, end)))
+                            )
+                        );
+                    r.at = end;
+                    r.bytes('Line end', undefined, lineEnd, `Ends the line. It’s stored as it is, without the ${SHIFT} added.`);
+                    return line || '(empty)';
+                },
+                'A word or phrase the filter hides in the chat.'
+            );
         });
         const entries = lines.filter((l) => l.trim());
         return {
@@ -31,7 +52,7 @@ const parser: FormatParser = {
                 ['Entries', entries.length.toLocaleString('en-US')],
                 ['Hidden by', `each byte raised by ${SHIFT}`],
             ],
-            fields,
+            fields: r.fields,
             preview: { kind: 'text', text: entries.join('\n') },
             warnings: [],
         };

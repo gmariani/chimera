@@ -1,5 +1,6 @@
 import { bytesLabel, field } from '../../core/bytes';
-import type { Field, FormatParser, IndexedImage, Link } from '../../core/types';
+import { FieldReader, plural } from '../../core/field-reader';
+import type { FormatParser, IndexedImage, Link } from '../../core/types';
 import { D2K_FONT_GLYPHS, d2kFontGlyphs, fplPalette } from './font-sniff';
 
 /**
@@ -31,7 +32,7 @@ const parser: FormatParser = {
     parse(data, context) {
         const glyphs = d2kFontGlyphs(data);
         if (!glyphs) throw new Error('This isn’t a Dune 2000 font: its header isn’t one, or its 256 characters don’t end where the file does.');
-        const [flag, spaceWidth, firstCode, gap, height] = [data[0], data[1], data[2], data[3], data[4]];
+        const [spaceWidth, firstCode, height] = [data[1], data[2], data[4]];
         const warnings: string[] = [];
         if (firstCode !== 0x21)
             warnings.push(`Its first character is code 0x${firstCode.toString(16)}, not 0x21: the game takes them from 0x21, after the space, so it would show every character as the wrong one.`);
@@ -52,22 +53,51 @@ const parser: FormatParser = {
             }
 
         const frames: IndexedImage[] = [];
-        const fields: Field[] = [];
+        const characters = new FieldReader(data, D2K_FONT_GLYPHS);
         glyphs.forEach((g, i) => {
             const code = (firstCode + i) & 0xff;
             const letters = drawnWith.get(code);
             const label = `Code 0x${code.toString(16).padStart(2, '0')}${letters ? ` “${letters.join('”, “')}”` : ''}`;
-            fields.push({
-                name: label,
-                offset: g.at,
-                length: 8 + g.width * g.height,
-                value: i === 255 ? 'the space (ignored)' : `${g.width} × ${g.height}`,
-                children: [
-                    field('Width', g.at, 4, g.width),
-                    field('Height', g.at + 4, 4, g.height),
-                    ...(g.width * g.height ? [field('Pixels', g.at + 8, g.width * g.height, bytesLabel(g.width * g.height))] : []),
-                ],
-            });
+            const size = g.width * g.height;
+            characters.at = g.at;
+            characters.group(
+                label,
+                undefined,
+                () => {
+                    characters.u32('Width', 'SymbolWidth', { show: (v) => plural(v, 'pixel'), note: 'How wide its picture is, and how far it moves the next letter along.' });
+                    characters.u32('Height', 'SymbolHeight', { show: (v) => plural(v, 'pixel'), note: 'How tall its picture is.' });
+                    if (size)
+                        // Small enough to be drawn as text, each row of it is.
+                        characters.group(
+                            'Pixels',
+                            'SymbolData',
+                            () => {
+                                for (let y = 0; y < g.height && g.height <= 64 && g.width <= 64; y++) {
+                                    const row = data.subarray(characters.at, characters.at + g.width);
+                                    characters.push(
+                                        field(
+                                            `Row ${y}`,
+                                            characters.at,
+                                            g.width,
+                                            Array.from(row, (v) => (v ? '#' : '.')).join(''),
+                                            'A byte per pixel, from the left: # one that’s drawn, a dot one that’s see-through (0).'
+                                        )
+                                    );
+                                    characters.at += g.width;
+                                }
+                                characters.at = g.at + 8 + size;
+                                return bytesLabel(size);
+                            },
+                            'Its picture, row by row from the top, a byte per pixel. 0 is see-through; the rest are colors.'
+                        );
+                    return i === 255 ? 'The space (ignored)' : `${g.width} × ${g.height}`;
+                },
+                i === 255
+                    ? 'The last character is the space. The game ignores this entry, and uses the header’s width.'
+                    : letters
+                      ? 'One character’s picture. The letters are those FONT.BIN draws with it.'
+                      : 'One character’s picture. Its code is where it is in the font, not the letter’s in any alphabet.'
+            );
             if (i < 255 && g.width && g.height) frames.push({ width: g.width, height: g.height, pixels: data.slice(g.at + 8, g.at + 8 + g.width * g.height) });
         });
         const colors = new Set<number>();
@@ -79,6 +109,27 @@ const parser: FormatParser = {
         if (colored && context.find) links.push({ name: 'FONTCOL.FPL', role: 'Its colors', source: fpl?.source });
         const palette = (fpl && fplPalette(fpl.data)) || shades();
 
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                r.u8('Loaded', 'FontLoadedFlag', { show: (v) => (v ? 'Yes' : 'No'), note: 'Always 1. The file is a copy of what the game keeps in memory, where it means the font is loaded.' });
+                r.u8('Space width', 'SpaceWidth', { show: (v) => plural(v, 'pixel'), note: 'How far the space between words moves the next letter along.' });
+                r.u8('First character', 'FirstSymbol', { hex: true, note: 'The code of the first character below: 0x21, the one after the space.' });
+                r.u8('Gap', 'Padding', { show: (v) => plural(v, 'pixel'), note: 'The space left between two letters.' });
+                r.u8('Height', 'FontHeight', { show: (v) => plural(v, 'pixel'), note: 'How tall the font is: a line of text takes this much.' });
+                [5, 6, 7].forEach((i) => r.u8('Unused', `Unused0${i}`, { note: 'Always 0.' }));
+                return `${height} pixels tall`;
+            },
+            'What’s true of the font as a whole.'
+        );
+        r.bytes(
+            'Leftover addresses',
+            'DataOffsets',
+            D2K_FONT_GLYPHS - 8,
+            '256 addresses, one for each character’s picture, in the memory of the computer that saved the font. They mean nothing here.'
+        );
         return {
             title: 'Font (Dune 2000)',
             summary: [
@@ -89,21 +140,17 @@ const parser: FormatParser = {
                 ...(map ? [['Character codes', `from FONT.BIN: ${drawnWith.size} codes have letters`] as [string, string]] : []),
             ],
             fields: [
+                ...r.fields,
                 {
-                    name: 'Header',
-                    offset: 0,
-                    length: 8,
-                    children: [
-                        field('Loaded flag', 0, 1, flag, 'Always 1.'),
-                        field('Space width', 1, 1, spaceWidth, 'The space is drawn as this many pixels of nothing.'),
-                        field('First character', 2, 1, `0x${firstCode.toString(16)}`, 'The code of the first character: 0x21, after the space.'),
-                        field('Gap', 3, 1, gap, 'Pixels between characters.'),
-                        field('Height', 4, 1, height, 'The font’s height.'),
-                        field('Unused', 5, 3),
-                    ],
+                    ...field(
+                        'Characters',
+                        D2K_FONT_GLYPHS,
+                        data.length - D2K_FONT_GLYPHS,
+                        `${drawn} drawn`,
+                        'Every character, one after another: there’s no list of where each starts. After code 0xFF they go on from 0.'
+                    ),
+                    children: characters.fields,
                 },
-                field('Leftover addresses', 8, D2K_FONT_GLYPHS - 8, '256 of them', 'Memory addresses left over from saving the font: they mean nothing.'),
-                { name: 'Characters', offset: D2K_FONT_GLYPHS, length: data.length - D2K_FONT_GLYPHS, value: `${drawn} drawn`, children: fields },
             ],
             preview: { kind: 'images', frames, palette, transparentIndex: 0 },
             wanted:

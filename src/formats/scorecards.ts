@@ -209,7 +209,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'levels-eob': { depth: 'thorough', checked: 'real files', reads: 'each level’s maze and monsters as they stand', against: 'a real LEVELS.TMP, the same as its save’s' },
     'speed-d2k': { depth: 'thorough', checked: 'real files', reads: 'every speed and kind', against: 'Dune 2000’s' },
     'armour-d2k': { depth: 'thorough', checked: 'real files', reads: 'every warhead against every armor type, and their names', against: 'Dune 2000’s' },
-    'builexp-d2k': { depth: 'thorough', checked: 'real files', reads: 'every building’s explosions', against: 'Dune 2000’s' },
+    'builexp-d2k': { depth: 'thorough', checked: 'real files', reads: 'where every building smokes and burns when damaged', against: 'Dune 2000’s' },
     'circles-d2k': { depth: 'thorough', checked: 'real files', reads: 'the 8 sight circles', against: 'Dune 2000’s' },
     'vars-d2k': { depth: 'solid', checked: 'real files', reads: 'the 27 named variables', missing: 'what a few of them do exactly', against: 'Dune 2000’s' },
     'techpos-d2k': { depth: 'thorough', checked: 'real files', reads: 'every tech level’s starting units and places', against: 'Dune 2000’s' },

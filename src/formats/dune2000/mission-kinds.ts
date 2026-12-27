@@ -3,7 +3,8 @@
  * config/event_types.ini and config/condition_types.ini describe them (https://github.com/jkoncick/D2kEditor).
  * Its names cover the community patch's kinds too. Arguments are spelled out for events 0 to 19 and conditions 0 to
  * 12 (Dune 2000's own missions use events 0 to 19 and conditions 0 to 9); later kinds are named only. Changed from the
- * original: the INI made a TypeScript table, the help text left out. Its notice:
+ * original: the INI made a TypeScript table, and the help text shortened and reworded, for the kinds the original game
+ * has. Its notice:
  *
  *   The MIT License (MIT)
  *
@@ -526,3 +527,95 @@ export const VALUE_OPERATIONS = [
     'AddRandomPercent',
     'SubRandomPercent',
 ];
+
+/** The kinds the original game has: events 0 to 19, conditions 0 to 9. The rest are the community patch's. */
+export const EVENT_NOTES: string[] = [
+    'A Carryall brings units to a place on the map: up to 25. On the easy difficulty, enemies and neutral sides get every other one.',
+    'A frigate brings units to the side’s Starport, if it has one: up to 25.',
+    'Changes how one side treats another. It’s only one way: the other side goes on as it did.',
+    'The side gives up: all its units and buildings blow up, and nothing can bring it back.',
+    'The side sells its buildings and sends everything it has at the enemy. It has to be played by the computer.',
+    'Plays a sound.',
+    'Changes how long a side the computer plays waits between building one unit and the next.',
+    'Changes how long a side the computer plays waits between its attacks.',
+    'Changes how much money a side has.',
+    'Changes a side’s tech level: what it can build.',
+    'The mission is won.',
+    'The mission is lost.',
+    'Gives the player another side to play.',
+    'Hides the whole map again.',
+    'Shows the player the map around a place.',
+    'Starts a countdown in the corner of the screen.',
+    'Takes the countdown away.',
+    'Shows the player a message: a text of TEXT.UIB.',
+    'Units appear at a place on the map at once: up to 25.',
+    'Sets a flag: a condition that’s true or false because an event says so. Other events can wait for it.',
+];
+export const CONDITION_NOTES: string[] = [
+    'Holds while a side has a certain building.',
+    'Holds while a side has a certain unit.',
+    'Holds now and then: first after a wait, then each time another wait is over, as many times as it says.',
+    'Compares how long the mission has gone on with a time.',
+    'Holds once a side has lost enough units compared to its enemies.',
+    'Holds once a side has no buildings left. Walls don’t count.',
+    'Holds once a side has no units left. Carryalls don’t count.',
+    'Holds when a cell of the map is seen for the first time.',
+    'Holds while a side has more money than this.',
+    'True or false, as an event last set it. It starts out false.',
+];
+
+/** What an argument is for, by its name; the kinds' own notes say the rest. */
+export const ARG_NOTES: Record<string, string> = {
+    Side: 'Which side it’s about, counted from 0.',
+    Position: 'A cell of the map, counted from 0 at its top left.',
+    Amount: 'How many units its data lists.',
+    Tag: 'A number the units are given, to tell them apart by. The community patch’s.',
+    'Deploy action': 'What the units do once they’re there, when the computer plays the side.',
+    Delay: 'How many game ticks later they come. The community patch’s.',
+    Source: 'The side whose mind is changed, or whose view it is.',
+    Target: 'The side it’s about.',
+    Allegiance: 'How the first side treats the second from now on.',
+    'Both-sided': 'Whether the second side changes in the same way. The community patch’s.',
+    Operation: 'How the number is used.',
+    'Build rate': 'How many game ticks to wait between units.',
+    'Attack rate': 'How many game ticks to wait between attacks.',
+    Radius: 'How many cells around the place are shown.',
+    Time: 'How many game ticks it counts down from. There are 25 in a second.',
+    Condition: 'The flag to set: one of the mission’s conditions.',
+    Value: 'Whether the flag is true or false from now on.',
+    'Start delay': 'How many game ticks go by before the first time.',
+    'Next delay': 'How many game ticks go by between one time and the next.',
+    'Run count': 'How many times it can happen.',
+    Inactive: 'Whether it waits for an event to start it. The community patch’s.',
+    Ticks: 'The time to compare with, in game ticks. There are 25 in a second.',
+    Shift: 'How far the time is moved. The community patch’s.',
+    Threshold: 'How many units it must have lost at least.',
+    Proportion: 'How many it must have lost compared to the others.',
+    Credits: 'How much money.',
+    Building: 'Which building: one of Templates.bin’s, counted from 0.',
+    Unit: 'Which unit: one of Templates.bin’s, counted from 0.',
+    Facing: 'Which way the units face. The community patch’s.',
+    Force: 'Whether it cuts off the sound that’s playing. The community patch’s.',
+    Scope: 'Whether it’s heard everywhere, or from a place on the map. The community patch’s.',
+    Sound: 'Which sound: an entry of SAMPLES.UIB, counted from 0.',
+    Cash: 'How much money.',
+    Tech: 'The new tech level.',
+    'Imm. update': 'Whether the player can build the new things at once. The community patch’s.',
+    'Switch AI': 'Which of the two sides the computer plays from then on. The community patch’s.',
+    'Reveal base': 'Whether the new side’s base is shown on the map. The community patch’s.',
+    'Ref. ID': 'A number to find the message by, to change it or take it away. The community patch’s.',
+    'Screen pos.': 'Where on the screen it’s shown. The community patch’s: the original game shows it at the top left.',
+    Color: 'The color it’s written in. The community patch’s.',
+    'Sound mode': 'Which sound is played with it. The community patch’s.',
+    'Type on': 'Whether its letters come one by one. The community patch’s.',
+    Duration: 'How long it’s shown.',
+    'Check for': 'Which money counts: all of it, what’s stored as spice, or what isn’t.',
+    Function: 'Whose money it is: the player’s side’s, or the side named here.',
+    Range: 'How many numbers chance picks from.',
+    'Min value': 'The lowest number picked that makes it hold.',
+    'Max value': 'The highest number picked that makes it hold.',
+    'Fixed result': 'The number to use instead of chance.',
+    'Min delay': 'The shortest wait chance can pick between one time and the next.',
+    'Max delay': 'The longest wait chance can pick.',
+    Diplomacy: 'How the first side has to treat the second for it to hold.',
+};

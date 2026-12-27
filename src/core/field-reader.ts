@@ -125,6 +125,9 @@ export class FieldReader {
     u8(name: string, term: string | undefined, shown: Shown = {}): number {
         return this.number(name, term, 1, this.u8At(this.at), shown);
     }
+    i8(name: string, term: string | undefined, shown: Shown = {}): number {
+        return this.number(name, term, 1, (this.u8At(this.at) << 24) >> 24, shown);
+    }
     u16(name: string, term: string | undefined, shown: Shown = {}): number {
         return this.number(name, term, 2, this.u16At(this.at), shown);
     }

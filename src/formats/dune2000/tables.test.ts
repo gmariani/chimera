@@ -9,10 +9,11 @@ import {
     dune2000FontPalette,
     dune2000Map,
     dune2000Menus,
-    dune2000Mission,
+    dune2000Script,
     dune2000ShadingTables,
     dune2000SoundRs,
     dune2000Speed,
+    dune2000Templates,
     dune2000TileAttributes,
     dune2000TileData,
     dune2000UiColors,
@@ -35,7 +36,7 @@ import soundRs from './sound-rs';
 import speed from './speed';
 import techpos from './techpos';
 import templates from './templates';
-import { AT, BUILDING_SIZE, TEMPLATES_SIZE, UNIT_SIZE, WEAPON_SIZE } from './templates-layout';
+import { AT, TEMPLATES_SIZE, UNIT_SIZE, WEAPON_SIZE } from './templates-layout';
 import tileAttributes from './tile-attributes';
 import tileData from './tile-data';
 import uiColors from './ui-colors';
@@ -46,58 +47,9 @@ const ctx = (name: string, companions: Record<string, Uint8Array> = {}) => ({
     names: [],
     find: (n: string): Companion[] => (companions[n.toUpperCase()] ? [{ data: companions[n.toUpperCase()], source: 'DATA' }] : []),
 });
-const put = (out: Uint8Array, at: number, s: string) =>
-    out.set(
-        Array.from(s, (c) => c.charCodeAt(0)),
-        at
-    );
-const u32 = (out: Uint8Array, at: number, v: number) => new DataView(out.buffer).setInt32(at, v, true);
-
-/** A Templates.bin of 2 units, 2 buildings, 1 weapon and 1 explosion, in 2 unit and 2 building groups. */
-function makeTemplates(change?: (t: Uint8Array) => void): Uint8Array {
-    const t = new Uint8Array(TEMPLATES_SIZE);
-    for (const [i, name, group] of [
-        [0, 'LIGHT INF', 0],
-        [1, 'TRIKE', 1],
-    ] as const) {
-        const b = AT.units + i * UNIT_SIZE;
-        t.set([0xff, group], b);
-        u32(t, b + 4, 100 * (i + 1));
-        t[b + 12] = 0;
-        t[b + 13] = 0xff;
-        u32(t, b + 28, 50 * (i + 1));
-        put(t, AT.unitNames + i * 450, name);
-        put(t, AT.unitGroupNames + i * 50, ['LIGHT_INF', 'TRIKE'][i]);
-    }
-    for (const [i, name] of [
-        [0, 'ATREIDES WIND TRAP'],
-        [1, 'ATREIDES BARRACKS'],
-    ] as const) {
-        const b = AT.buildings + i * BUILDING_SIZE;
-        t[b + 4] = 1;
-        t[b + 12] = 0xff;
-        t[b + 13] = 0xff;
-        u32(t, b + 60, i ? 30 : -200);
-        t[b + 136] = i;
-        put(t, AT.buildingNames + i * 450, name);
-        put(t, AT.buildingGroupNames + i * 50, ['WIND_TRAP', 'BARRACKS'][i]);
-    }
-    u32(t, AT.weapons + 4, 20);
-    put(t, AT.weaponNames, 'LMG');
-    put(t, AT.explosionNames, 'EX_SMALL');
-    t[AT.unitCount] = 2;
-    t[AT.buildingCount] = 2;
-    u32(t, AT.weaponCount, 1);
-    t[AT.explosionCount] = 1;
-    t[AT.unitGroupCount] = 2;
-    t[AT.buildingGroupCount] = 2;
-    change?.(t);
-    return t;
-}
-
 describe('Dune 2000 Templates.bin', () => {
     it('reads each template, named, with its references named too', () => {
-        const data = makeTemplates();
+        const data = dune2000Templates();
         expect(detect(data, 'x.bin').id).toBe('templates-d2k');
         const r = templates.parse(data, ctx('Templates.bin'));
         expect(r.warnings).toEqual([]);
@@ -109,15 +61,15 @@ describe('Dune 2000 Templates.bin', () => {
         ]);
         const trike = r.fields[0].children![1];
         expect(trike.name).toBe('Unit 1 “Trike”');
-        expect(trike.children!.find((f) => f.name === 'Main weapon')!.value).toBe('0: LMG');
-        expect(trike.children!.find((f) => f.name === 'Unit group')!.value).toBe('1: Trike');
+        expect(trike.children!.find((f) => f.name === 'First weapon')!.value).toBe('LMG (0)');
+        expect(trike.children!.find((f) => f.name === 'Unit group')!.value).toBe('Trike (1)');
         const trap = r.fields[1].children![0];
-        expect(trap.children!.find((f) => f.name === 'Power')!.value).toBe('makes 200');
-        expect(r.fields[1].children![2]).toMatchObject({ name: 'Slots 2–99', value: 'unused' });
+        expect(trap.children!.find((f) => f.name === 'Power')!.value).toBe('Makes 200');
+        expect(r.fields[1].children![2]).toMatchObject({ name: 'Unused 2–99', note: 'Room for more, all zeros.' });
     });
 
     it('says when a reference is past its table; refuses what isn’t one', () => {
-        const bad = makeTemplates((t) => (t[AT.units + UNIT_SIZE + 12] = 5));
+        const bad = dune2000Templates((t) => (t[AT.units + UNIT_SIZE + 12] = 5));
         expect(templates.parse(bad, ctx('Templates.bin')).warnings).toEqual(['A reference is past the end of its table: Trike’s weapon (5).']);
         expect(() => templates.parse(new Uint8Array(1000), ctx('Templates.bin'))).toThrow(/^This isn’t Dune 2000’s Templates\.bin/);
         // A size it can’t be: not taken for one by its contents, even with the name.
@@ -127,37 +79,9 @@ describe('Dune 2000 Templates.bin', () => {
     });
 });
 
-/** A mission: Atreides (no AI) against the Harkonnen (AI), a timer condition, and a message event when it holds. */
-function makeMission(change?: (m: Uint8Array) => void): Uint8Array {
-    const m = dune2000Mission('BLOXBGBS');
-    put(m, MIS.tileAttributes, 'TILEATR3');
-    m.set([3, 2], MIS.tech);
-    u32(m, MIS.money, 5000);
-    m.set([0, 1, 2, 3, 4, 5, 6, 7], MIS.houses);
-    m[MIS.ai + 7608 + 1] = 1;
-    for (let s = 0; s < 8; s++) for (let t = 0; t < 8; t++) m[MIS.allegiance + s * 8 + t] = s === t ? 0 : 1;
-    // Condition 0: a timer, = (2) 100 ticks.
-    const c = MIS.conditions;
-    m[c + 25] = 3;
-    m[c + 27] = 2;
-    u32(m, c, 100);
-    // Event 0: Show Message, text 2 of TEXT.UIB (“Returning to game menu”), when condition 0.
-    const e = MIS.events;
-    m[e + 12] = 1;
-    m[e + 13] = 17;
-    u32(m, e + 8, 500);
-    m[e + 19] = 0;
-    u32(m, e + 47 + 21, 2);
-    m[MIS.counts] = 1;
-    m[MIS.counts + 1] = 1;
-    u32(m, MIS.timeLimit, -1);
-    change?.(m);
-    return m;
-}
-
 describe('Dune 2000 missions', () => {
     it('reads the sides, the script in words, and the tile set', () => {
-        const data = makeMission();
+        const data = dune2000Script();
         expect(detect(data, '_x.mis').id).toBe('mission-d2k');
         const r = mission.parse(data, ctx('_x.mis', { 'TEXT.UIB': d2kStringTable() }));
         expect(r.warnings).toEqual([]);
@@ -178,17 +102,17 @@ describe('Dune 2000 missions', () => {
     });
 
     it('says when an event’s condition or a kind doesn’t exist; reads the community patch’s longer layout; refuses the rest', () => {
-        const badRef = makeMission((m) => (m[MIS.events + 19] = 7));
+        const badRef = dune2000Script((m) => (m[MIS.events + 19] = 7));
         expect(mission.parse(badRef, ctx('_x.mis')).warnings).toEqual(['1 of the events’ conditions are past the 1 the mission has.']);
         // 58 is an empty slot in the community patch's kinds; conditions stop at 41.
-        const badKind = makeMission((m) => ((m[MIS.events + 13] = 58), (m[MIS.conditions + 25] = 99)));
+        const badKind = dune2000Script((m) => ((m[MIS.events + 13] = 58), (m[MIS.conditions + 25] = 99)));
         expect(mission.parse(badKind, ctx('_x.mis')).warnings).toEqual([
             'Condition 0 is of kind 99, which neither the game nor the community patch has.',
             'Event 0 is of kind 58, which neither the game nor the community patch has.',
         ]);
         // The patch's layout: 16-bit counts, 208 more conditions, the events past 64.
         const longer = new Uint8Array(MIS.size + 4 + 208 * 28 + 72);
-        longer.set(makeMission());
+        longer.set(dune2000Script());
         longer.set([65, 0, 1, 0], MIS.size);
         expect(detect(longer, '_x.mis').id).toBe('mission-d2k');
         expect(mission.parse(longer, ctx('_x.mis')).summary).toContainEqual(['Script', '65 events, 1 conditions (the community patch’s longer layout)']);
@@ -196,7 +120,7 @@ describe('Dune 2000 missions', () => {
         expect(() => mission.parse(new Uint8Array(MIS.size + 6144), ctx('_testh.mis'))).toThrow(/^This isn’t a Dune 2000 mission/);
         expect(
             detect(
-                makeMission((m) => (m[MIS.allegiance] = 9)),
+                dune2000Script((m) => (m[MIS.allegiance] = 9)),
                 '_x.mis'
             ).id
         ).not.toBe('mission-d2k');
@@ -216,7 +140,7 @@ describe('Dune 2000 maps from the community patch', () => {
             ],
         });
         expect(detect(data, 'x.map').id).toBe('map-d2k');
-        const r = map.parse(data, ctx('x.map', { 'TEMPLATES.BIN': makeTemplates() }));
+        const r = map.parse(data, ctx('x.map', { 'TEMPLATES.BIN': dune2000Templates() }));
         expect(r.warnings).toEqual([]);
         expect(r.fields[2].children!.map((f) => f.value)).toEqual(['tile 3, concrete (Ordos’s)', 'tile 4, spice 3 (thick)', 'tile 5, Harkonnen Trike']);
         expect(r.summary).toContainEqual(['The community patch’s', '1 cell of concrete, 1 cell of spice in the tile word: the original game reads those bits as part of the tile']);
@@ -260,7 +184,7 @@ describe('Dune 2000 tile attributes and special numbers', () => {
         expect(r.warnings).toEqual([]);
         expect(r.fields[0].children![3].value).toBe('nothing can cross, buildable, ground 0');
         expect(r.fields[0].children![1].value).toBe('anything can cross, ground 1 (rock)');
-        expect(r.fields[1].children![5].value).toBe('229: “Spice”');
+        expect(r.fields[1].children![5].value).toBe('“Spice” (229)');
         expect(r.summary[1][1]).toMatch(/^0: 267 tiles \(infantry ×1, tracked ×1, wheeled ×1, flying ×1\); 1 \(rock\): 267 tiles \(infantry ×0\.9/);
     });
 
@@ -283,7 +207,7 @@ describe('Dune 2000 tile attributes and special numbers', () => {
             ['Buildings', '1'],
         ]);
         expect(r.fields.find((f) => f.name === '4')!.value).toBe('Atreides building group 6');
-        const named = tileData.parse(dune2000TileData(), ctx('TILEDATA.BIN', { 'TEMPLATES.BIN': makeTemplates() }));
+        const named = tileData.parse(dune2000TileData(), ctx('TILEDATA.BIN', { 'TEMPLATES.BIN': dune2000Templates() }));
         expect(named.fields.find((f) => f.name === '180')!.value).toBe('Atreides Light Inf');
         const odd = dune2000TileData();
         odd[180 * 4 + 3] = 7;
@@ -322,7 +246,7 @@ describe('Dune 2000’s other tables', () => {
         const t = new Uint8Array(500).fill(0xff);
         t.set([0, 0, 1, 2, 0xfe], 0);
         expect(detect(t, 'TECHPOS.BIN').id).toBe('techpos-d2k');
-        const tp = techpos.parse(t, ctx('TECHPOS.BIN', { 'TEMPLATES.BIN': makeTemplates() }));
+        const tp = techpos.parse(t, ctx('TECHPOS.BIN', { 'TEMPLATES.BIN': dune2000Templates() }));
         expect(tp.fields[0].children![0].value).toBe('Atreides Light Inf, Harkonnen Light Inf, Ordos Trike, at (2, -2)');
 
         const c = new Uint8Array(256);
@@ -334,9 +258,9 @@ describe('Dune 2000’s other tables', () => {
     });
 
     it('reads BUILEXP.BIN, CIRCLES.BIN and PALETTE.RES, and refuses what isn’t them', () => {
-        const b = buildingExplosions.parse(dune2000BuildingExplosions(), ctx('BUILEXP.BIN', { 'TEMPLATES.BIN': makeTemplates() }));
-        expect(b.fields[0]).toMatchObject({ name: '0: Atreides Wind Trap', value: '2 explosions' });
-        expect(b.fields[0].children![1].value).toBe('explosion 3 at (0, 0), after 0 frames');
+        const b = buildingExplosions.parse(dune2000BuildingExplosions(), ctx('BUILEXP.BIN', { 'TEMPLATES.BIN': dune2000Templates() }));
+        expect(b.fields[0]).toMatchObject({ name: '0: Atreides Wind Trap', value: '2 places' });
+        expect(b.fields[0].facts?.[0]).toEqual(['Place 1', 'explosion 3 at (0, 0), every 0 ticks']);
 
         const c = circles.parse(dune2000Circles(), ctx('CIRCLES.BIN'));
         expect(c.preview?.kind === 'images' && c.preview.frames.map((f) => f.width)).toEqual([1, 3, 5, 7, 9, 11, 13, 15]);

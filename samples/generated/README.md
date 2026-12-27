@@ -75,7 +75,12 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `tiledata-dune2000.bin` | Dune 2000 TILEDATA.BIN: a wall, light infantry, a sandworm and a misc object | 4,000 bytes |
 | `speed-dune2000.bin` | Dune 2000 SPEED.BIN: 8 grounds slowing infantry, tracked and wheeled units, not aircraft | 384 bytes |
 | `armour-dune2000.bin` | Dune 2000 ARMOUR.BIN: 2 warheads against 2 armor types | 2,702 bytes |
-| `builexp-dune2000.bin` | Dune 2000 BUILEXP.BIN: building 0 blows up twice | 3,300 bytes |
+| `templates-dune2000.bin` | Dune 2000 Templates.bin: two units, two buildings, a weapon and an explosion | 133,140 bytes |
+| `mission-dune2000.mis` | Dune 2000 mission: Atreides against Harkonnen, and a message after 100 ticks | 68,066 bytes |
+| `vars.bin` | Dune 2000 VARS.BIN: spice worth 100 a load | 80 bytes |
+| `techpos.bin` | Dune 2000 TECHPOS.BIN: one unit to start with | 500 bytes |
+| `colours.bin` | Dune 2000 COLOURS.BIN: 16 shades for each house | 256 bytes |
+| `builexp-dune2000.bin` | Dune 2000 BUILEXP.BIN: building 0 smokes and burns from two places | 3,300 bytes |
 | `circles-dune2000.bin` | Dune 2000 CIRCLES.BIN: sight circles of radius 0 to 7 | 680 bytes |
 | `shading-dune2000.res` | Dune 2000 PALETTE.RES’s layout: three tables, the first changing nothing | 768 bytes |
 | `font-palette-dune2000.fpl` | Dune 2000 FONTCOL.FPL: see-through, black, then reds | 1,024 bytes |

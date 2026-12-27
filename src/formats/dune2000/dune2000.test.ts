@@ -31,7 +31,7 @@ describe('Dune 2000 fonts', () => {
         const characters = r.fields.find((f) => f.name === 'Characters')!.children!;
         // Code 0x43 ("C") is the 0x22nd character after 0x21.
         expect(characters[0x43 - 0x21]).toMatchObject({ name: 'Code 0x43', value: '5 × 7' });
-        expect(characters[255]).toMatchObject({ name: 'Code 0x20', value: 'the space (ignored)' });
+        expect(characters[255]).toMatchObject({ name: 'Code 0x20', value: 'The space (ignored)' });
         // The first row of C: .XXX.
         const c = r.preview?.kind === 'images' ? r.preview.frames[0] : null;
         expect(c && [...c.pixels.subarray(0, 5)]).toEqual([0, 1, 1, 1, 0]);

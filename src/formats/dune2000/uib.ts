@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, TableRow } from '../../core/types';
+import { FieldReader, glimpse, n, plural } from '../../core/field-reader';
+import type { FormatParser, TableRow } from '../../core/types';
+import { stringFields } from './string-field';
 import { d2kStrings, wellFormed } from './strings-sniff';
 
 /**
@@ -55,16 +56,22 @@ const parser: FormatParser = {
         // others (TEXT.UIB's Wind_Trap, SAMPLES.UIB's S_SONIC with two different sounds). Listed, not warned about.
         const twice = [...seen].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]);
 
-        const fields: Field[] = [field('Count', 0, 4, `${pairs.toLocaleString('en-US')} pairs`, 'How many keys, each with its text.')];
-        const part = (s: (typeof strings)[number], name: string): Field[] => [field(`${name} length`, s.at, 2, `${s.length} bytes`), field(name, s.at + 2, s.length, s.text)];
+        const r = new FieldReader(data, 0);
+        r.u32('Count', undefined, { show: (v) => plural(v, 'pair'), note: 'How many texts follow, each with the key that names it.' });
         for (let i = 0; i < Math.min(pairs, MOST_FIELDS); i++) {
             const [key, text] = [strings[i * 2], strings[i * 2 + 1]];
-            fields.push({ name: key.text || `Pair ${i}`, offset: key.at, length: text.at + 2 + text.length - key.at, value: text.text, children: [...part(key, 'Key'), ...part(text, 'Text')] });
+            r.group(
+                key.text || `Pair ${i}`,
+                undefined,
+                () => {
+                    stringFields(r, 'Key', 'The name the game finds the text by. It’s the same in every language.');
+                    stringFields(r, 'Text', 'What it says. A file for another language has other texts under the same keys.');
+                    return glimpse(text.text, 200) || '(empty)';
+                },
+                `Text ${n(i)}, counted from 0. Missions and layouts name a text by its key or by this number.`
+            );
         }
-        if (pairs > MOST_FIELDS) {
-            const from = strings[MOST_FIELDS * 2].at;
-            fields.push(field('More pairs', from, data.length - from, `${(pairs - MOST_FIELDS).toLocaleString('en-US')} more, in the preview`));
-        }
+        r.bytes('More pairs', undefined, data.length - r.at, `${n(pairs - MOST_FIELDS)} more pairs, not shown one by one here. They’re all in the preview.`);
 
         const keys = Array.from({ length: pairs }, (_, i) => strings[i * 2].text);
         const group = grouper(keys);
@@ -90,7 +97,7 @@ const parser: FormatParser = {
                       ]
                     : []),
             ],
-            fields,
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [

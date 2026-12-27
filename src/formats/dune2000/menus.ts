@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import type { FormatParser, TableRow } from '../../core/types';
+import { stringFields } from './string-field';
 import { uiMenus } from './tables-sniff';
 
 /**
@@ -11,6 +12,8 @@ import { uiMenus } from './tables-sniff';
  * Checked against the game's.
  */
 
+const UNKNOWN = 'What it’s for isn’t known. In the game’s file it’s always 0, 1, 2 or 3.';
+
 const parser: FormatParser = {
     parse(data) {
         const menus = uiMenus(data);
@@ -19,22 +22,25 @@ const parser: FormatParser = {
             group: 'Menus',
             cells: { name: m.name, file: m.file, layout: m.file.replace(/\.uid$/i, '.uil'), first: String(m.first), second: String(m.second) },
         }));
+        const r = new FieldReader(data, 0);
+        r.u32('Count', undefined, { note: 'How many screens follow.' });
+        for (const m of menus)
+            r.group(
+                m.name,
+                undefined,
+                () => {
+                    stringFields(r, 'Name', 'What the game and the other screens call it: a layout’s JumpToMenu line names the screen to go to.');
+                    stringFields(r, 'File', 'The layout it’s drawn from. It’s named .uid here, but the game loads the .uil of the same name.');
+                    r.u32('First number', undefined, { note: UNKNOWN });
+                    r.u32('Second number', undefined, { note: UNKNOWN });
+                    return m.file;
+                },
+                'One of the game’s screens or dialogs, and the layout file that says what’s on it.'
+            );
         return {
             title: 'Menus (Dune 2000 MENUS.UIB)',
             summary: [['Menus', menus.length.toLocaleString('en-US')]],
-            fields: [
-                field('Count', 0, 4, menus.length),
-                ...menus.map((m, i) => {
-                    const end = i + 1 < menus.length ? menus[i + 1].at : data.length;
-                    return {
-                        name: m.name,
-                        offset: m.at,
-                        length: end - m.at,
-                        value: m.file,
-                        children: [field('Name and file', m.at, end - m.at - 8, `${m.name}, ${m.file}`), field('First number', end - 8, 4, m.first), field('Second number', end - 4, 4, m.second)],
-                    };
-                }),
-            ],
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [

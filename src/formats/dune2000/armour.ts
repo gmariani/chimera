@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, TableRow } from '../../core/types';
+import { FieldReader } from '../../core/field-reader';
+import type { FormatParser, TableRow } from '../../core/types';
+import { pixels } from './parts';
 import { ARMOUR_SIZE, paddedName } from './tables-sniff';
 
 /**
@@ -26,47 +27,67 @@ const parser: FormatParser = {
         const armours = Array.from({ length: 12 }, (_, i) => name(2100 + i * 50));
         const usedArmour = Math.min(armourCount, 12);
 
-        const warheadFields: Field[] = Array.from({ length: 30 }, (_, w) => {
-            const at = w * 20;
-            return {
-                name: `Warhead ${w}${w < warheadCount ? ` “${warheads[w]}”` : ' (unused)'}`,
-                offset: at,
-                length: 20,
-                children: [
-                    { name: 'Damage against each armor', offset: at, length: 12, children: armours.map((a, k) => field(k < usedArmour ? a : `Armor ${k} (unused)`, at + k, 1, `${data[at + k]}%`)) },
-                    field('Radius', at + 12, 4, view.getUint32(at + 12, true)),
-                    field('Infantry death', at + 16, 4, view.getUint32(at + 16, true), 'How infantry it kills die.'),
-                ],
-            };
-        });
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Warheads',
+            'WarheadEntries',
+            () => {
+                for (let w = 0; w < 30; w++)
+                    r.group(
+                        `Warhead ${w}${w < warheadCount ? ` “${warheads[w]}”` : ' (unused)'}`,
+                        `WarheadEntries[${w}]`,
+                        () => {
+                            r.group(
+                                'Damage against each armor',
+                                'VersusArmorType',
+                                () => {
+                                    armours.forEach((a, k) =>
+                                        r.u8(k < usedArmour ? a : `Armor ${k} (unused)`, `VersusArmorType[${k}]`, {
+                                            show: (v) => `${v}%`,
+                                            note: 'How much of the weapon’s damage this armor lets through.',
+                                        })
+                                    );
+                                },
+                                'A percentage for each type of armor: at 100% a hit does all of the weapon’s damage, at 0% none.'
+                            );
+                            r.u32('Radius', 'Radius', { show: pixels, note: 'How far from where it hits it still does damage. A cell of the map is 32 pixels.' });
+                            r.u32('Infantry death', 'InfDeath', { note: 'Which of the infantry’s ways of dying is drawn when this kills one, counted from 0.' });
+                        },
+                        w < warheadCount
+                            ? 'What a weapon hits with: how much it hurts each type of armor, and how far around. Weapons name one by its number.'
+                            : 'Room for another warhead. The game uses only as many as the count below says.'
+                    );
+                return `${warheadCount} of 30 used`;
+            },
+            'What the game’s weapons hit with. The same shot can be deadly to infantry and harmless to a wall: that’s decided here.'
+        );
+        r.group(
+            'Warhead names',
+            'WarheadStrings',
+            () => warheads.forEach((_, i) => r.fixed(`Name of warhead ${i}`, `WarheadStrings[${i}]`, 50, 'What its makers called it. 50 characters, filled out with zeros.')),
+            'A name for each warhead above, in the same order.'
+        );
+        r.group(
+            'Armor names',
+            'ArmourTypeStrings',
+            () => armours.forEach((_, i) => r.fixed(`Name of armor ${i}`, `ArmourTypeStrings[${i}]`, 50, 'What this type of armor is called. 50 characters, filled out with zeros.')),
+            'A name for each type of armor. Units and buildings name theirs by its number, in Templates.bin.'
+        );
+        r.u8('Warheads used', 'WarheadCount', { note: 'How many of the 30 warheads the game uses.' });
+        r.u8('Armor types used', 'ArmourTypeCount', { note: 'How many of the 12 types of armor the game uses.' });
+        if (data.length > ARMOUR_SIZE)
+            r.bytes('After the game’s table', undefined, data.length - ARMOUR_SIZE, 'The community patch’s games add more here. The original game reads only the first 2,702 bytes.');
         const rows: TableRow[] = warheads.slice(0, Math.min(warheadCount, 30)).map((w, i) => ({
             group: 'Warheads',
             cells: { warhead: w, radius: String(view.getUint32(i * 20 + 12, true)), ...Object.fromEntries(armours.slice(0, usedArmour).map((_, k) => [`a${k}`, `${data[i * 20 + k]}%`])) },
         }));
-        const fields: Field[] = [
-            { name: 'Warheads', offset: 0, length: 600, children: warheadFields },
-            { name: 'Warhead names', offset: 600, length: 1500, children: warheads.map((w, i) => field(`${i}`, 600 + i * 50, 50, w || '(empty)')) },
-            { name: 'Armor names', offset: 2100, length: 600, children: armours.map((a, i) => field(`${i}`, 2100 + i * 50, 50, a || '(empty)')) },
-            field('Warheads used', 2700, 1, warheadCount),
-            field('Armor types used', 2701, 1, armourCount),
-        ];
-        if (data.length > ARMOUR_SIZE)
-            fields.push(
-                field(
-                    'After the game’s table',
-                    ARMOUR_SIZE,
-                    data.length - ARMOUR_SIZE,
-                    `${(data.length - ARMOUR_SIZE).toLocaleString('en-US')} bytes`,
-                    'The community patch’s games add more here; the original game reads only the first 2,702 bytes.'
-                )
-            );
         return {
             title: 'Armor table (Dune 2000 ARMOUR.BIN)',
             summary: [
                 ['Warheads', String(warheadCount)],
                 ['Armor types', armours.slice(0, usedArmour).join(', ')],
             ],
-            fields,
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [{ key: 'warhead', label: 'Warhead' }, { key: 'radius', label: 'Radius', numeric: true }, ...armours.slice(0, usedArmour).map((a, k) => ({ key: `a${k}`, label: a }))],

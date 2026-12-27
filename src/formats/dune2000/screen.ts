@@ -1,11 +1,11 @@
-import { bytesLabel, field } from '../../core/bytes';
+import { field } from '../../core/bytes';
 import type { FormatParser, Link, Preview } from '../../core/types';
 import { expandPalette } from '../westwood/vga';
 import { SCREEN } from './graphics-sniff';
 
 /**
  * Dune 2000's screen backdrop (UIBB.R8 and UIBB.R16, made by Intelligent Games): the whole 640 × 400 screen, sidebar
- * and all, as a bare picture with no header. UIBB.R8 is a byte a pixel, indexes into the game's palette (PALETTE.BIN);
+ * and all, as a bare picture with no header. UIBB.R8 is a byte per pixel, indexes into the game's palette (PALETTE.BIN);
  * UIBB.R16 two, 5:5:5 RGB with red highest. The labeled parts of the sidebar (UI_ENG.R8, and the other languages')
  * are drawn over it. A file named .R8 or .R16 is taken for one only when it's exactly that long.
  *
@@ -40,6 +40,11 @@ export function screenRgba(data: Uint8Array, palette: Uint8Array | null): Uint8A
     return rgba;
 }
 
+const ROW_NOTE: Record<number, string> = {
+    8: 'A byte per pixel: a color of the game’s palette, counted from 0.',
+    16: 'Two bytes per pixel: 5 bits each of red (highest), green and blue. The top bit isn’t used.',
+};
+
 const parser: FormatParser = {
     parse(data, context) {
         const bits = data.length === PIXELS ? 8 : data.length === PIXELS * 2 ? 16 : 0;
@@ -47,6 +52,7 @@ const parser: FormatParser = {
             throw new Error(
                 `This isn’t Dune 2000 graphics or its screen backdrop: it’s ${data.length.toLocaleString('en-US')} bytes, not a 640 × 400 picture (${PIXELS.toLocaleString('en-US')} or ${(PIXELS * 2).toLocaleString('en-US')} bytes).`
             );
+        const row = data.length / SCREEN.height;
         const links: Link[] = [];
         let preview: Preview;
         let wanted: string | undefined;
@@ -62,7 +68,18 @@ const parser: FormatParser = {
                 ['Size', `${SCREEN.width} × ${SCREEN.height}`],
                 ['Colors', bits === 8 ? '8-bit, in the game’s palette' : '16-bit (5:5:5 RGB)'],
             ],
-            fields: [field('Pixels', 0, data.length, bytesLabel(data.length), `${SCREEN.height} rows of ${SCREEN.width}, from the top, ${bits === 8 ? 'a byte' : 'two bytes'} a pixel.`)],
+            fields: [
+                {
+                    ...field(
+                        'Pixels',
+                        0,
+                        data.length,
+                        `${SCREEN.width} × ${SCREEN.height} pixels`,
+                        `The whole picture, with no header before it: ${SCREEN.height} rows from the top, each ${SCREEN.width} pixels from the left.`
+                    ),
+                    children: Array.from({ length: SCREEN.height }, (_, y) => field(`Row ${y}`, y * row, row, `${SCREEN.width} pixels`, ROW_NOTE[bits])),
+                },
+            ],
             preview,
             links,
             wanted,

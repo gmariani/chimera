@@ -1,5 +1,6 @@
 import { field } from '../../core/bytes';
-import type { Field, FormatParser, Link, TableRow } from '../../core/types';
+import { bitsOf, FieldReader, type BitPart } from '../../core/field-reader';
+import type { FormatParser, Link, TableRow } from '../../core/types';
 import { d2kStrings } from './strings-sniff';
 import { TILEATR_TILES } from './tables-sniff';
 
@@ -15,38 +16,33 @@ import { TILEATR_TILES } from './tables-sniff';
  * SPEED.BIN was checked here: D2kEditor's rock, dunes and rough rock have SPEED.BIN's rows 1, 2 and 4 as their speeds.
  */
 
-const BITS = [
-    'owner side (bit 1)',
-    'owner side (bit 2)',
-    'owner side (bit 3)',
-    'a unit on it',
-    'a building on it',
-    'infantry on it (middle)',
-    'infantry on it (top right)',
-    'infantry on it (bottom right)',
-    'infantry on it (bottom left)',
-    'infantry on it (top left)',
-    'wall',
-    'concrete',
-    'a crate on it',
-    'vehicles can cross',
-    'infantry can cross',
-    'buildings can go on it (and rock craters)',
-    'sandworms can cross (and sand craters)',
-    'concrete owner (bit 1)',
-    'concrete owner (bit 2)',
-    'concrete owner (bit 3)',
-    'spice (bit 1)',
-    'spice (bit 2)',
-    'spice (bit 3)',
-    'an aircraft over it',
-    'a sandworm on it',
-    'second owner (bit 1)',
-    'second owner (bit 2)',
-    'second owner (bit 3)',
-    'a building’s exit',
+/** What a tile set says of its tiles. The bits' names are D2kEditor's. */
+const TILE_BITS: BitPart[] = [
+    [13, 1, 'Vehicles can cross', 'Vehicles can pass', 'Whether tracked and wheeled units can drive over it.'],
+    [14, 1, 'Infantry can cross', 'Infantry can pass', 'Whether soldiers can walk over it.'],
+    [15, 1, 'Can be built on', 'Buildings can be placed, Rock craters', 'Whether buildings can stand on it. It’s rock, so explosions leave rock craters.'],
+    [16, 1, 'Sandworms can cross', 'Sandworm can pass, Sand craters', 'Whether it’s sand: sandworms move under it, and explosions leave sand craters.'],
+    [10, 1, 'Wall', 'Wall', 'Whether it’s a wall.'],
+    [11, 1, 'Concrete', 'Concrete', 'Whether it’s a slab of concrete.'],
 ];
+/** What the game marks on a map's cells as it runs: 0 in a tile set. */
+const CELL_BITS: BitPart[] = [
+    [0, 3, 'Owner', 'Building/Unit owner side', 'The side whose unit or building is on the cell.'],
+    [3, 1, 'A unit on it', 'Occupied by Unit', 'Marked while a unit is there.'],
+    [4, 1, 'A building on it', 'Occupied by Building', 'Marked while a building is there.'],
+    [5, 5, 'Infantry on it', 'Occupied by Infantry', 'Which of a cell’s 5 places have a soldier in them, a bit each: middle, top right, bottom right, bottom left, top left.'],
+    [12, 1, 'A crate on it', 'Occupied by Crate', 'Marked while a crate is there.'],
+    [17, 3, 'Concrete’s owner', 'Concrete owner side', 'The side that laid the concrete.'],
+    [20, 3, 'Spice', 'Spice amount', 'How much spice is left there.'],
+    [23, 1, 'An aircraft over it', 'Occupied by Flying Unit', 'Marked while an aircraft is above it.'],
+    [24, 1, 'A sandworm on it', 'Occupied by Sandworm', 'Marked while a sandworm is there.'],
+    [25, 3, 'Second owner', 'Owner side 2', 'A second side the cell belongs to.'],
+    [28, 1, 'A building’s exit', 'Building Exit', 'Marked where a building’s units come out.'],
+].map(([shift, width, name, term, about]) => [shift, width, name, term, `${about} Set by the game as it runs, not by a tile set.`] as BitPart);
 const GROUND: Record<number, string> = { 1: 'rock', 2: 'dunes', 4: 'rough rock' };
+
+const TILE_NOTE = 'What one tile of the tile set is, a bit or more for each thing. Every cell of a map drawn with it starts out with these.';
+const HINT_NOTE = 'The number of the text shown for this tile, counted from 0 in TEXT.UIB. -1 is none.';
 
 /** What a tile allows, in words. */
 function crossing(flags: number): string {
@@ -83,8 +79,9 @@ const parser: FormatParser = {
         if (runtime)
             warnings.push(`${runtime} ${runtime === 1 ? 'tile has' : 'tiles have'} bits set that the game sets on a map’s cells as it runs (an owner, what’s on it, spice): a tile set’s are 0.`);
 
-        const attributeFields: Field[] = [];
-        const hintFields: Field[] = [];
+        const attributes = new FieldReader(data, 0);
+        const hints = new FieldReader(data, TILEATR_TILES * 4);
+        let hinted = 0;
         const rows: TableRow[] = [];
         const grounds = new Map<number, number>();
         for (let i = 0; i < TILEATR_TILES; i++) {
@@ -92,16 +89,22 @@ const parser: FormatParser = {
             const ground = flags >>> 29;
             grounds.set(ground, (grounds.get(ground) ?? 0) + 1);
             const said = [crossing(flags), ...(flags & 0x8000 ? ['buildable'] : []), ...(flags & 0x10000 ? ['sand'] : []), ...(flags & 0x800 ? ['concrete'] : []), `ground ${groundName(ground)}`];
-            attributeFields.push({
-                name: `Tile ${i}`,
-                offset: i * 4,
-                length: 4,
-                value: said.join(', '),
-                note: `0x${flags.toString(16).padStart(8, '0')}: ${BITS.filter((_, b) => flags & (1 << b)).join(', ') || 'no flags'}.`,
-            });
+            attributes.bits(
+                `Tile ${i}`,
+                `TileAtr[${i}]`,
+                4,
+                [
+                    ...TILE_BITS,
+                    [29, 3, 'Kind of ground', 'Terrain type', 'A row of SPEED.BIN, counted from 0: how fast each kind of unit crosses it.', groundName],
+                    ...CELL_BITS.filter(([shift, width]) => bitsOf(flags, shift, width)),
+                ],
+                TILE_NOTE,
+                () => said.join(', ')
+            );
             const hint = view.getInt32(TILEATR_TILES * 4 + i * 4, true);
             const text = hintText(hint);
-            hintFields.push(field(`Tile ${i}`, TILEATR_TILES * 4 + i * 4, 4, hint < 0 ? 'none' : `${hint}${text ? `: “${text}”` : ''}`));
+            if (hint >= 0) hinted++;
+            hints.i32(`Tile ${i}`, undefined, { show: () => (hint < 0 ? 'None' : text ? `“${text}” (${hint})` : `Text ${hint}`), note: HINT_NOTE });
             rows.push({
                 group: flags & 0x8000 ? 'Buildable' : flags & 0x6000 ? 'Can be crossed' : 'Can’t be crossed',
                 cells: {
@@ -126,11 +129,29 @@ const parser: FormatParser = {
                         .map(([g, n]) => `${groundName(g)}: ${n.toLocaleString('en-US')} tiles${speedFile ? ` (${speed(g)})` : ''}`)
                         .join('; '),
                 ],
-                ['Hints', `${hintFields.filter((f) => f.value !== 'none').length} tiles have one`],
+                ['Hints', `${hinted} tiles have one`],
             ],
             fields: [
-                { name: 'Attributes', offset: 0, length: TILEATR_TILES * 4, value: 'a 32-bit word of bits for each tile', children: attributeFields },
-                { name: 'Hints', offset: TILEATR_TILES * 4, length: TILEATR_TILES * 4, value: 'a text of TEXT.UIB for each tile, or -1', children: hintFields },
+                {
+                    ...field(
+                        'Attributes',
+                        0,
+                        TILEATR_TILES * 4,
+                        `${TILEATR_TILES} tiles, 32 bits each`,
+                        'What may cross each of the tile set’s tiles and be built on it, and what kind of ground it is.'
+                    ),
+                    children: attributes.fields,
+                },
+                {
+                    ...field(
+                        'Hints',
+                        TILEATR_TILES * 4,
+                        TILEATR_TILES * 4,
+                        `${hinted} of ${TILEATR_TILES} tiles have one`,
+                        'What the game says a tile is when the pointer rests on it, such as “Spice”. A text of TEXT.UIB for each tile.'
+                    ),
+                    children: hints.fields,
+                },
             ],
             preview: {
                 kind: 'table',

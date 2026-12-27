@@ -1,5 +1,6 @@
 import { field } from '../../core/bytes';
-import type { Field, FormatParser, Link, TableRow } from '../../core/types';
+import { FieldReader, n } from '../../core/field-reader';
+import type { FormatParser, Link, TableRow } from '../../core/types';
 import { templateNames, titleCase } from './templates-layout';
 
 /**
@@ -26,6 +27,14 @@ const BUILT_IN: Record<number, string> = {
     45: 'spice bloom',
 };
 
+/** What the game does itself with numbers in a run that places nothing. */
+const builtIn = (from: number, to: number) => {
+    const own = Object.keys(BUILT_IN)
+        .map(Number)
+        .filter((k) => k >= from && k <= to);
+    return own.length ? ` The game has meanings of its own for ${own.join(', ')}.` : '';
+};
+
 const parser: FormatParser = {
     parse(data, context) {
         if (data.length !== 4000) throw new Error(`This isn’t Dune 2000’s TILEDATA.BIN: it’s ${data.length.toLocaleString('en-US')} bytes, not 4,000.`);
@@ -34,7 +43,7 @@ const parser: FormatParser = {
         if (context.find) links.push({ name: 'TEMPLATES.BIN', role: 'The unit and building groups’ names', source: templatesFile?.source });
         const t = templatesFile ? templateNames(templatesFile.data) : null;
         const warnings: string[] = [];
-        const fields: Field[] = [];
+        const r = new FieldReader(data, 0);
         const rows: TableRow[] = [];
         let unknownKinds = 0;
         const name = (kind: number, index: number) =>
@@ -47,29 +56,54 @@ const parser: FormatParser = {
                       ? titleCase(t.buildingGroups[index])
                       : `building group ${index}`
                   : `${KINDS[kind] ?? 'kind'} ${index}`;
-        for (let n = 0; n < 1000; n++) {
-            const at = n * 4;
+        for (let k = 0; k < 1000; k++) {
+            const at = k * 4;
             const [index, side, kind] = [data[at] | (data[at + 1] << 8), data[at + 2], data[at + 3]];
+            r.at = at;
             if (kind === 255) {
                 // A run of numbers that place nothing, together.
-                let m = n;
+                let m = k;
                 while (m + 1 < 1000 && data[(m + 1) * 4 + 3] === 255) m++;
-                fields.push(field(m > n ? `${n}–${m}` : `${n}`, at, (m - n + 1) * 4, 'nothing'));
-                n = m;
+                r.push(
+                    field(
+                        m > k ? `${k}–${m}` : `${k}`,
+                        at,
+                        (m - k + 1) * 4,
+                        'Nothing',
+                        `${m > k ? 'These numbers place' : 'This number places'} nothing: each entry’s kind is 255.${builtIn(k, m)}`,
+                        m > k ? `TTileDataBinFile[${k}..${m}]` : `TTileDataBinFile[${k}]`
+                    )
+                );
+                k = m;
                 continue;
             }
             if (!KINDS[kind]) unknownKinds++;
             const said = `${side < 8 ? `${SIDES[side]} ` : `side ${side} `}${name(kind, index)}`;
-            fields.push({
-                name: `${n}`,
-                offset: at,
-                length: 4,
-                value: BUILT_IN[n] ? `${said} (the game places ${BUILT_IN[n]} instead)` : said,
-                children: [field('Index', at, 2, index), field('Side', at + 2, 1, side < 8 ? `${side}: ${SIDES[side]}` : side), field('Kind', at + 3, 1, `${kind}: ${KINDS[kind] ?? 'unknown'}`)],
-            });
+            r.group(
+                `${k}`,
+                `TTileDataBinFile[${k}]`,
+                () => {
+                    r.u16('Which one', 'index', {
+                        show: (v) => (kind === 0 || kind === 128 ? `${name(kind, v)} (${v})` : n(v)),
+                        note:
+                            kind === 0
+                                ? 'A unit group of Templates.bin, counted from 0.'
+                                : kind === 128
+                                  ? 'A building group of Templates.bin, counted from 0.'
+                                  : 'Which of its kind it is, counted from 0.',
+                    });
+                    r.u8('Side', 'side', { show: (v) => (SIDES[v] ? `${SIDES[v]} (${v})` : `Unknown (${v})`), note: 'Who it belongs to.' });
+                    r.u8('Kind', 'stype', {
+                        show: (v) => (KINDS[v] ? `${KINDS[v][0].toUpperCase()}${KINDS[v].slice(1)} (${v})` : `Unknown (${v})`),
+                        note: 'What sort of thing it places: 0 a unit, 1 a misc object, 2 an explosion, 128 a building, 255 nothing.',
+                    });
+                    return BUILT_IN[k] ? `${said} (the game places ${BUILT_IN[k]} instead)` : said;
+                },
+                `What a map’s cell with the special number ${k} gets when the mission starts.${BUILT_IN[k] ? ' The game has a meaning of its own for this number, and doesn’t use this entry.' : ''}`
+            );
             rows.push({
                 group: KINDS[kind] ?? 'unknown',
-                cells: { number: String(n), side: SIDES[side] ?? String(side), what: name(kind, index), note: BUILT_IN[n] ? `the game places ${BUILT_IN[n]} instead` : '' },
+                cells: { number: String(k), side: SIDES[side] ?? String(side), what: name(kind, index), note: BUILT_IN[k] ? `the game places ${BUILT_IN[k]} instead` : '' },
             });
         }
         if (unknownKinds) warnings.push(`${unknownKinds} ${unknownKinds === 1 ? 'entry is' : 'entries are'} of a kind that isn’t 0, 1, 2, 128 or 255.`);
@@ -77,10 +111,10 @@ const parser: FormatParser = {
             title: 'Special numbers (Dune 2000 TILEDATA.BIN)',
             summary: [
                 ['Numbers that place something', rows.length.toLocaleString('en-US')],
-                ['Units', String(rows.filter((r) => r.group === 'unit').length)],
-                ['Buildings', String(rows.filter((r) => r.group === 'building').length)],
+                ['Units', String(rows.filter((row) => row.group === 'unit').length)],
+                ['Buildings', String(rows.filter((row) => row.group === 'building').length)],
             ],
-            fields,
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [

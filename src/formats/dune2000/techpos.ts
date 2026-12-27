@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, Link } from '../../core/types';
+import { FieldReader, plural } from '../../core/field-reader';
+import type { FormatParser, Link } from '../../core/types';
+import { PLAYABLE } from './parts';
 import { templateNames, titleCase } from './templates-layout';
 
 /**
@@ -12,8 +13,6 @@ import { templateNames, titleCase } from './templates-layout';
  * unit groups.
  */
 
-const HOUSES = ['Atreides', 'Harkonnen', 'Ordos'];
-
 const parser: FormatParser = {
     parse(data, context) {
         if (data.length < 500) throw new Error(`This isn’t Dune 2000’s TECHPOS.BIN: it’s ${data.length} bytes, less than 500.`);
@@ -24,34 +23,49 @@ const parser: FormatParser = {
         const groups = templatesFile ? templateNames(templatesFile.data)?.unitGroups : undefined;
         const unit = (g: number) => (g < 0 ? 'none' : groups?.[g] ? titleCase(groups[g]) : `unit group ${g}`);
 
-        const fields: Field[] = [];
+        const r = new FieldReader(data, 0);
         const text: string[] = [];
         for (let level = 0; level < 10; level++) {
-            const children: Field[] = [];
             const lines: string[] = [];
-            for (let slot = 0; slot < 10; slot++) {
-                const at = (level * 10 + slot) * 5;
-                const units = [0, 1, 2].map((h) => signed(data[at + h]));
-                const [dx, dy] = [signed(data[at + 3]), signed(data[at + 4])];
-                const used = units[0] >= 0;
-                const said = used ? `${units.map((u, h) => `${HOUSES[h]} ${unit(u)}`).join(', ')}, at (${dx}, ${dy})` : 'unused';
-                children.push({
-                    name: `Unit ${slot}`,
-                    offset: at,
-                    length: 5,
-                    value: said,
-                    children: [...HOUSES.map((h, k) => field(h, at + k, 1, unit(units[k]))), field('Across', at + 3, 1, dx), field('Down', at + 4, 1, dy)],
-                });
-                if (used) lines.push(`  ${said}`);
-            }
-            fields.push({ name: `Tech level ${level + 1}`, offset: level * 50, length: 50, value: `${lines.length} units`, children });
+            r.group(
+                `Tech level ${level + 1}`,
+                `TTechposBinFile[${level}]`,
+                () => {
+                    for (let slot = 0; slot < 10; slot++) {
+                        const at = r.at;
+                        const units = [0, 1, 2].map((h) => signed(data[at + h]));
+                        const [dx, dy] = [signed(data[at + 3]), signed(data[at + 4])];
+                        const used = units[0] >= 0;
+                        const said = used ? `${units.map((u, h) => `${PLAYABLE[h]} ${unit(u)}`).join(', ')}, at (${dx}, ${dy})` : 'unused';
+                        r.group(
+                            `Unit ${slot}`,
+                            `TTechposBinFile[${level}][${slot}]`,
+                            () => {
+                                PLAYABLE.forEach((house, h) =>
+                                    r.i8(house, `Units[${h}]`, {
+                                        show: (v) => (v < 0 ? 'None' : `${unit(v)} (${v})`),
+                                        note: `The unit group a player of the ${house} gets, counted from 0 in Templates.bin. -1 is none.`,
+                                    })
+                                );
+                                r.i8('Across', 'PosX', { show: (v) => plural(v, 'cell'), note: 'How far right of the player’s start it stands. Below 0 is left.' });
+                                r.i8('Down', 'PosY', { show: (v) => plural(v, 'cell'), note: 'How far below the player’s start it stands. Below 0 is above.' });
+                                return said;
+                            },
+                            used ? 'A unit each player starts with, by house, and where it stands.' : 'Room for another unit: none here.'
+                        );
+                        if (used) lines.push(`  ${said}`);
+                    }
+                    return plural(lines.length, 'unit');
+                },
+                'What each player starts a skirmish or multiplayer game with at this tech level.'
+            );
             text.push(`Tech level ${level + 1}:`, ...(lines.length ? lines : ['  none']));
         }
-        if (data.length > 500) fields.push(field('More', 500, data.length - 500, `${data.length - 500} bytes`));
+        r.bytes('More', undefined, data.length - 500, 'Past the 500 bytes the original game reads.');
         return {
             title: 'Starting units (Dune 2000 TECHPOS.BIN)',
             summary: [['Tech levels', '10, up to 10 units each']],
-            fields,
+            fields: r.fields,
             preview: { kind: 'text', text: text.join('\n') },
             links,
             wanted: context.find && !templatesFile ? 'Open Templates.bin (in DATA\\BIN) as well, to name the units.' : undefined,

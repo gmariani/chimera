@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, Link } from '../../core/types';
+import { FieldReader, glimpse, n, plural } from '../../core/field-reader';
+import type { FormatParser, Link } from '../../core/types';
+import { stringFields } from './string-field';
 import { d2kStrings, wellFormed } from './strings-sniff';
 
 /**
@@ -35,6 +36,26 @@ const kindLabel = (kind: string, n: number) => `${n.toLocaleString('en-US')} ${K
 
 /** The line without its comment, trimmed. */
 const code = (line: string) => line.replace(/\/\/.*$/, '').trim();
+
+const END = /^END_\w+$/;
+/** A control's kind in words, as its field is named. */
+const controlName = (kind: string) => {
+    const word = KINDS[kind]?.[0] ?? kind;
+    return word[0].toUpperCase() + word.slice(1);
+};
+
+/** What a line of a layout is, as far as the line itself says. */
+function lineNote(line: string, first: boolean, text: boolean): string {
+    if (!line) return 'A blank line, or only a comment: the game skips it.';
+    if (END.test(line)) return 'Ends the control. The next line starts another.';
+    const word = /^([A-Z]+)(_[A-Z_]+)?\s+\S/.exec(line)?.[1];
+    if (first && word && KINDS[word]) return 'Starts the control: what kind it is, then its name (or, for a background, its picture).';
+    if (/^-?\d+\s*,\s*-?\d+$/.test(line)) return 'Two numbers: where the control is, or how big it is, in pixels across and down.';
+    if (text) return 'The key of a text in TEXT.UIB, which is what’s shown.';
+    if (/^JumpToMenu\b/i.test(line)) return 'What the control does when it’s used: goes to the screen named, one of MENUS.UIB’s.';
+    if (/^BackMenu\b/i.test(line)) return 'What the control does when it’s used: goes back to the screen before.';
+    return 'A setting of the control. What it sets depends on the control and on which of its lines it is.';
+}
 
 const parser: FormatParser = {
     parse(data, context) {
@@ -79,12 +100,45 @@ const parser: FormatParser = {
                 `Its last ${pending === 1 ? 'line isn’t part of a control: no END_ line closes it' : `${pending.toLocaleString('en-US')} lines aren’t part of a control: no END_ line closes them`}.`
             );
 
-        const fields: Field[] = [field('Count', 0, 4, `${lines.length.toLocaleString('en-US')} lines`)];
-        for (const [i, l] of lines.slice(0, MOST_FIELDS).entries()) fields.push(field(`Line ${i}`, l.at, 2 + l.length, l.text, i ? undefined : 'Each line: a 16-bit length, then its text and a NUL.'));
-        if (lines.length > MOST_FIELDS) {
-            const from = lines[MOST_FIELDS].at;
-            fields.push(field('More lines', from, data.length - from, `${(lines.length - MOST_FIELDS).toLocaleString('en-US')} more, in the preview`));
+        const r = new FieldReader(data, 0);
+        r.u32('Count', undefined, { show: (v) => plural(v, 'line'), note: 'How many lines follow.' });
+        // Each control and its lines, which end with its END_ line; what's after the last control on its own.
+        const line = (i: number, from: number) => {
+            const c = code(lines[i].text);
+            const said = c ? texts.get(c) : undefined;
+            const f = r.group(
+                `Line ${i}`,
+                undefined,
+                () => void stringFields(r, 'Text', 'The line itself. What’s after // is a comment, which the game skips.'),
+                lineNote(c, i === from, said !== undefined)
+            )!;
+            f.value = glimpse(lines[i].text, 200) || '(blank)';
+            if (said) f.facts = [['Says', glimpse(said, 300)]];
+        };
+        for (let i = 0; i < lines.length && r.fields.length < MOST_FIELDS && i < MOST_FIELDS;) {
+            let end = i;
+            while (end < lines.length && end < MOST_FIELDS && !END.test(code(lines[end].text))) end++;
+            const closed = end < lines.length && end < MOST_FIELDS;
+            const [from, to] = [i, closed ? end + 1 : end];
+            if (closed) {
+                const kind = code(lines[end].text).slice(4);
+                r.group(
+                    controlName(kind),
+                    undefined,
+                    () => {
+                        for (let k = from; k < to; k++) line(k, from);
+                        const opening = lines
+                            .slice(from, to)
+                            .map((l) => code(l.text))
+                            .find((c) => c.startsWith(kind));
+                        return opening?.split(/\s+/)[1] ?? plural(to - from, 'line');
+                    },
+                    'One thing on the screen: every line since the last one ended, up to the END_ line that closes it.'
+                );
+            } else for (let k = from; k < to; k++) line(k, -1);
+            i = to;
         }
+        r.bytes('More lines', undefined, data.length - r.at, `${n(lines.length - MOST_FIELDS)} more lines, not shown one by one here. They’re all in the preview.`);
 
         const controls = [...counts].sort((a, b) => b[1] - a[1]);
         const total = controls.reduce((sum, [, n]) => sum + n, 0);
@@ -95,7 +149,7 @@ const parser: FormatParser = {
                 ['Controls', total ? `${total.toLocaleString('en-US')}: ${controls.map(([k, n]) => kindLabel(k, n)).join(', ')}` : 'none'],
                 ...(pairs ? [['Texts', `${named.toLocaleString('en-US')} ${named === 1 ? 'line names' : 'lines name'} a text in TEXT.UIB`] as [string, string]] : []),
             ],
-            fields,
+            fields: r.fields,
             preview: { kind: 'text', text: shown.join('\n').trimEnd() },
             links,
             wanted: context.find && !pairs ? 'Open TEXT.UIB (in the game’s DATA\\UI_DATA) as well, to show what each text key says.' : undefined,

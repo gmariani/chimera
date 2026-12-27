@@ -1,4 +1,5 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { FieldReader, plural } from '../../core/field-reader';
 import { maxOf } from '../../core/math';
 import type { Entry, FormatParser } from '../../core/types';
 import { soundRsEntries } from './sound-rs-sniff';
@@ -32,32 +33,51 @@ const parser: FormatParser = {
             warnings.push(`${twice.length === 1 ? 'A name is' : `${twice.length} names are`} listed more than once (${twice.slice(0, 4).join(', ')}): the game finds only one file by each.`);
         const end = Math.max(listEnd, maxOf(sorted.map((e) => e.offset + e.size)));
 
+        const r = new FieldReader(data, 0);
+        r.u32('List size', undefined, { show: bytesLabel, note: 'How many bytes the list after it takes.' });
+        r.group(
+            'List',
+            undefined,
+            () => {
+                for (const e of listed)
+                    r.group(
+                        e.name,
+                        undefined,
+                        () => {
+                            r.string('Name', undefined, e.at + e.length - 8, 'The file’s name, ending in a 0. The game asks for a sound by it.');
+                            r.u32('Offset', undefined, { note: 'Where the file starts, in bytes from the start of the archive.' });
+                            r.u32('Size', undefined, { show: bytesLabel, note: 'How many bytes the file takes.' });
+                            return bytesLabel(e.size);
+                        },
+                        'One of the archive’s files, and where to find it.'
+                    );
+                return plural(listed.length, 'file');
+            },
+            'The archive’s files, one after another. There’s no count: the list ends when its size is used up.'
+        );
+        // The files in their places, as far as they're one after another; those inside another are only in the list.
+        r.group(
+            'Files',
+            undefined,
+            () => {
+                for (const e of sorted) {
+                    if (e.offset < r.at) continue;
+                    r.bytes('Unused', undefined, e.offset - r.at, 'Room between two files, which the list doesn’t mention.');
+                    r.push(field(e.name, e.offset, e.size, bytesLabel(e.size), 'A sound, as a WAV file of its own. Open it from Contents.'));
+                    r.at = e.offset + e.size;
+                }
+                r.at = Math.max(r.at, end);
+                return bytesLabel(end - listEnd);
+            },
+            'The sounds themselves.'
+        );
         return {
             title: 'Sound effects (Dune 2000 SOUND.RS)',
             summary: [
                 ['Files', listed.length.toLocaleString('en-US')],
                 ['Sound', bytesLabel(end - listEnd)],
             ],
-            fields: [
-                field('List size', 0, 4, `${(listEnd - 4).toLocaleString('en-US')} bytes`, 'How many bytes the list after it takes.'),
-                {
-                    name: 'List',
-                    offset: 4,
-                    length: listEnd - 4,
-                    value: `${listed.length} files`,
-                    children: listed.map((e) => ({
-                        name: e.name,
-                        offset: e.at,
-                        length: e.length,
-                        children: [
-                            field('Name', e.at, e.length - 8, e.name, 'Ending in a NUL.'),
-                            field('Offset', e.at + e.length - 8, 4, e.offset),
-                            field('Size', e.at + e.length - 4, 4, bytesLabel(e.size)),
-                        ],
-                    })),
-                },
-                { name: 'Files', offset: listEnd, length: end - listEnd, value: bytesLabel(end - listEnd), children: sorted.map((e) => field(e.name, e.offset, e.size, bytesLabel(e.size))) },
-            ],
+            fields: r.fields,
             entries,
             end,
             warnings,

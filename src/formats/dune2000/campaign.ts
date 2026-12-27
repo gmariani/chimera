@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, TableRow } from '../../core/types';
+import { FieldReader, n } from '../../core/field-reader';
+import type { FormatParser, TableRow } from '../../core/types';
+import { HOUSES, PLAYABLE } from './parts';
 import { CAMPAIGN_RECORD, paddedName } from './tables-sniff';
 
 /**
@@ -13,8 +14,8 @@ import { CAMPAIGN_RECORD, paddedName } from './tables-sniff';
  * Checked against the game's.
  */
 
-const HOUSES = ['Atreides', 'Harkonnen', 'Ordos'];
-const ANY_HOUSE = ['Atreides', 'Harkonnen', 'Ordos', 'Emperor', 'Fremen', 'Smugglers', 'Mercenaries', 'Sandworm'];
+/** Which way an arrow points, by number. */
+const WAYS = ['North', 'Northeast', 'East', 'Southeast', 'South', 'Southwest', 'West', 'Northwest'];
 
 const parser: FormatParser = {
     parse(data) {
@@ -23,58 +24,101 @@ const parser: FormatParser = {
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
         const i32 = (at: number) => view.getInt32(at, true);
         const text = (at: number, width: number) => paddedName(data, at, width) ?? '(not text)';
-        const fields: Field[] = [];
+        const r = new FieldReader(data, 0);
         const rows: TableRow[] = [];
-        for (let h = 0; h < 3; h++) {
-            const records: Field[] = [];
-            for (let r = 0; r < 10; r++) {
-                const p = (h * 10 + r) * CAMPAIGN_RECORD;
+        const campaign = (h: number) => {
+            for (let index = 0; index < 10; index++) {
+                const p = (h * 10 + index) * CAMPAIGN_RECORD;
                 const missions = [text(p + 2, 5), text(p + 7, 5)];
                 const changes = [0, 1, 2].map((k) => Array.from(data.subarray(p + 0x24 + k * 3, p + 0x27 + k * 3)).filter(Boolean));
                 const enemy = i32(p + 0x100);
                 const music = text(p + 0xf4, 12);
-                records.push({
-                    name: r ? `Mission ${r}` : 'At the start',
-                    offset: p,
-                    length: CAMPAIGN_RECORD,
-                    value: missions.filter(Boolean).join(' or ') || 'territories only',
-                    children: [
-                        field('Territories', p, 2, `${data[p]}, ${data[p + 1]}`, 'The two to choose between (1 to 27; 0 none).'),
-                        field('Missions', p + 2, 10, missions.map((m) => m || 'none').join(', ')),
-                        field('Arrows', p + 0x0c, 8, `${i32(p + 0x0c)}, ${i32(p + 0x10)}`, 'Which way each pointer points, north to northwest (0 to 7); the game doesn’t use them.'),
-                        field(
-                            'Pointers',
-                            p + 0x14,
-                            16,
-                            `(${i32(p + 0x14)}, ${i32(p + 0x18)}), (${i32(p + 0x1c)}, ${i32(p + 0x20)})`,
-                            'Where each pointer goes on the map; (0, 0) is the territory’s middle.'
-                        ),
-                        field('Territories that change hands', p + 0x24, 9, HOUSES.map((name, k) => `to the ${name}: ${changes[k].join(', ') || 'none'}`).join('; ')),
-                        field('Padding', p + 0x2d, 3),
-                        field('Score multiplier', p + 0x30, 4, Math.round(view.getFloat32(p + 0x30, true) * 100) / 100),
-                        field('Order new territories appear', p + 0x34, 12, `${i32(p + 0x34)}, ${i32(p + 0x38)}, ${i32(p + 0x3c)}`),
-                        field('Speech as they appear', p + 0x40, 0xb4, [text(p + 0x40, 0x3c), text(p + 0x7c, 0x3c), text(p + 0xb8, 0x3c)].join(', ')),
-                        field('Music', p + 0xf4, 12, music || 'none'),
-                        field('Enemy house', p + 0x100, 4, ANY_HOUSE[enemy] ?? enemy, 'Whose bars the score screen shows.'),
-                    ],
-                });
+                r.group(
+                    index ? `Mission ${index}` : 'At the start',
+                    undefined,
+                    () => {
+                        const two = [0, 1];
+                        two.forEach((k) =>
+                            r.u8(`Territory, version ${k + 1}`, undefined, {
+                                show: (v) => (v ? n(v) : 'None'),
+                                note: 'The part of the map of Arrakis the player picks to fight this mission, from 1 to 27. 0 is none.',
+                            })
+                        );
+                        two.forEach((k) =>
+                            r.fixed(`Mission, version ${k + 1}`, undefined, 5, 'The mission that picking that territory starts: “a1v2” is A1V2.MAP and _A1V2.MIS. 5 characters, filled out with zeros.')
+                        );
+                        two.forEach((k) => r.i32(`Arrow ${k + 1}`, undefined, { show: (v) => WAYS[v] ?? n(v), note: 'Which way the pointer to that territory points. The game doesn’t use it.' }));
+                        two.forEach((k) => {
+                            r.i32(`Pointer ${k + 1}, across`, undefined, {
+                                note: 'Where the pointer to that territory goes on the 640 × 400 screen, in pixels from the left. With 0 for both, it’s put at the territory’s middle.',
+                            });
+                            r.i32(`Pointer ${k + 1}, down`, undefined, { note: 'Where the pointer to that territory goes, in pixels from the top.' });
+                        });
+                        PLAYABLE.forEach((house, k) =>
+                            r.group(
+                                `Territories to the ${house}`,
+                                undefined,
+                                () => {
+                                    for (let i = 0; i < 3; i++) r.u8(`Territory ${i + 1}`, undefined, { show: (v) => (v ? n(v) : 'None'), note: 'A territory, from 1 to 27. 0 is none.' });
+                                    return changes[k].join(', ') || 'None';
+                                },
+                                index ? `What the ${house} hold once the mission is over that they didn’t before.` : `What the ${house} hold when the campaign starts.`
+                            )
+                        );
+                        r.bytes('Padding', undefined, 3, 'Fills out to a multiple of 4 bytes.');
+                        r.f32('Score multiplier', undefined, {
+                            show: (v) => `× ${Math.round(v * 100) / 100}`,
+                            note: 'What the player’s score for the mission is multiplied by. Later missions are worth more.',
+                        });
+                        [1, 2, 3].forEach((k) =>
+                            r.i32(`Shown ${k === 1 ? 'first' : k === 2 ? 'second' : 'third'}`, undefined, {
+                                show: (v) => PLAYABLE[v] ?? n(v),
+                                note: 'The house whose new territories light up then, when the map shows what changed.',
+                            })
+                        );
+                        [1, 2, 3].forEach((k) =>
+                            r.fixed(
+                                `Speech ${k}`,
+                                undefined,
+                                0x3c,
+                                `What’s said as the ${k === 1 ? 'first' : k === 2 ? 'second' : 'third'} house’s territories light up: a sound of SAMPLES.UIB, or NONE. 60 characters, filled out with zeros.`
+                            )
+                        );
+                        r.fixed('Music', undefined, 12, 'The track played in the mission, an .AUD of the game’s MUSIC folder.');
+                        r.i32('Enemy house', undefined, { show: (v) => HOUSES[v] ?? n(v), note: 'Whose bars the score screen shows beside the player’s.' });
+                        return missions.filter(Boolean).join(' or ') || 'Territories only';
+                    },
+                    index
+                        ? 'One mission of the campaign: where it’s fought, what it changes on the map of Arrakis, and how it’s presented.'
+                        : 'Before the first mission: only the territories each house starts with are used.'
+                );
                 rows.push({
-                    group: HOUSES[h],
+                    group: PLAYABLE[h],
                     cells: {
-                        record: r ? String(r) : 'start',
+                        record: index ? String(index) : 'start',
                         territories: `${data[p]}, ${data[p + 1]}`,
                         missions: missions.filter(Boolean).join(', '),
                         music,
-                        enemy: String(ANY_HOUSE[enemy] ?? enemy),
+                        enemy: String(HOUSES[enemy] ?? enemy),
                     },
                 });
             }
-            fields.push({ name: HOUSES[h], offset: h * 10 * CAMPAIGN_RECORD, length: 10 * CAMPAIGN_RECORD, children: records });
-        }
+        };
+        PLAYABLE.forEach((house, h) =>
+            r.group(
+                house,
+                undefined,
+                () => {
+                    campaign(h);
+                    return '9 missions';
+                },
+                `The campaign as the ${house} play it: how the map starts, then its 9 missions.`
+            )
+        );
         return {
             title: 'Campaign (Dune 2000 CAMPAIGN.UIB)',
             summary: [['Houses', '3, with 9 missions each']],
-            fields,
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [
@@ -84,7 +128,7 @@ const parser: FormatParser = {
                     { key: 'music', label: 'Music' },
                     { key: 'enemy', label: 'Enemy' },
                 ],
-                groups: HOUSES,
+                groups: PLAYABLE,
                 rows,
             },
             warnings: [],

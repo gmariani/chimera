@@ -1,6 +1,7 @@
 import { field } from '../../core/bytes';
+import { FieldReader, n as count } from '../../core/field-reader';
 import { MAX_PIXELS, pixelBuffer } from '../../core/limits';
-import type { Field, FormatParser, IndexedImage, Link, Preview } from '../../core/types';
+import type { FormatParser, IndexedImage, Link, Preview } from '../../core/types';
 import { drawLabel, nearest } from '../westwood/map-labels';
 import { expandPalette } from '../westwood/vga';
 import { r8Frames } from './graphics-sniff';
@@ -9,7 +10,7 @@ import { templateNames, titleCase, type TemplateNames } from './templates-layout
 
 /**
  * Dune 2000's maps (.MAP, made by Intelligent Games): the campaign's, each beside its mission (_A1V1.MIS beside
- * A1V1.MAP), and the multiplayer ones, which have none. A 16-bit width and height, then 4 bytes a cell, row by row: a
+ * A1V1.MAP), and the multiplayer ones, which have none. A 16-bit width and height, then 4 bytes per cell, row by row: a
  * tile word (the tile, one of the 800 32 × 32 tiles of a tile set, BLOX*.R8) and a special number, which puts something
  * on the cell when the map starts. 1 and 2 are thin and thick spice, 23 where a player starts and 41 to 45 spice blooms;
  * the rest are TILEDATA.BIN's, a 4-byte entry for each of 1,000 numbers: a 16-bit index (of a unit or building group),
@@ -27,6 +28,12 @@ import { templateNames, titleCase, type TemplateNames } from './templates-layout
  * multiplayer maps as the Dune 2000 community's forums (forum.dune2k.com) describe them. Names are the game's own, from
  * its TEXT.UIB, or Templates.bin's when it's among the files in use. Checked against all 69 of Dune 2000's maps.
  */
+
+/** Cells whose tile and number are fields of their own, at most (the game's biggest map has 16,384); cells listed at all; rows. */
+const MOST_SPLIT = 20_000;
+const MOST_CELLS = 60_000;
+const MOST_ROWS = 5_000;
+const sentence = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 const TILE = 32;
 /** Tiles in a tile set. */
@@ -424,19 +431,70 @@ const parser: FormatParser = {
             ...(legend.length ? { toggle: { label: 'Spice, starts and what’s placed', legend, off: () => [image(plain)] } } : {}),
         };
 
-        // Each row of cells, and each cell: its tile, and what it places.
-        const fields: Field[] = [field('Width', 0, 2, `${width} cells`), field('Height', 2, 2, `${height} cells`)];
-        for (let y = 0; y < height; y++) {
-            const children: Field[] = [];
-            for (let x = 0; x < width; x++) {
-                const i = y * width + x;
-                const n = specialAt(i);
-                const said = n ? describe(special(n), templates) || `special ${n}: places nothing` : '';
-                const word = wordAt(i);
-                const extra = word & 0x1000 ? `, concrete (${SIDES[word >> 13]}’s)` : word >> 13 ? `, spice ${word >> 13} (${word >> 13 >= 3 ? 'thick' : 'thin'})` : '';
-                children.push(field(`(${x}, ${y})`, 4 + i * 4, 4, `tile ${tileAt(i)}${extra}${said ? `, ${said}` : ''}`));
+        // Each row of cells, each cell, and its tile and number: as far down as the map's size allows.
+        const r = new FieldReader(data, 0);
+        r.u16('Width', 'map_width', { show: (v) => `${count(v)} cells`, note: 'How many cells across the map is. A cell is 32 pixels each way.' });
+        r.u16('Height', 'map_height', { show: (v) => `${count(v)} cells`, note: 'How many cells down the map is.' });
+        const patched = (word: number) => (word & 0x1000 ? `, concrete (${SIDES[word >> 13]}’s)` : word >> 13 ? `, spice ${word >> 13} (${word >> 13 >= 3 ? 'thick' : 'thin'})` : '');
+        const cell = (x: number, y: number) => {
+            const i = y * width + x;
+            const [word, number] = [wordAt(i), specialAt(i)];
+            const what = number ? describe(special(number), templates) || `special ${number}: places nothing` : '';
+            const said = `tile ${tileAt(i)}${patched(word)}${what ? `, ${what}` : ''}`;
+            if (cells > MOST_SPLIT) {
+                r.push(field(`(${x}, ${y})`, r.at, 4, said, 'A tile, then a special number: 16 bits each.', 'TMapTile'));
+                r.at += 4;
+                return;
             }
-            fields.push({ name: `Row ${y}`, offset: 4 + y * width * 4, length: width * 4, children });
+            r.group(
+                `(${x}, ${y})`,
+                'TMapTile',
+                () => {
+                    if (word >> 12)
+                        r.bits(
+                            'Tile',
+                            'tile',
+                            2,
+                            [
+                                [0, 12, 'Tile', undefined, 'Bits 0 to 11: which picture of the tile set is drawn here, counted from 0.'],
+                                [12, 1, 'Concrete', undefined, 'Bit 12: the cell has concrete on it. The community patch’s: the game’s own maps leave it 0.'],
+                                word & 0x1000
+                                    ? [13, 3, 'Concrete’s side', undefined, 'Bits 13 to 15: whose concrete it is. The community patch’s.', Object.fromEntries(SIDES.entries())]
+                                    : [13, 3, 'Spice', undefined, 'Bits 13 to 15: how much spice is on the cell: 1 or 2 is thin, 3 and up thick. The community patch’s.'],
+                            ],
+                            'The cell’s picture, and what the community patch keeps in the bits above it.',
+                            () => `${count(tileAt(i))}${patched(word)}`
+                        );
+                    else r.u16('Tile', 'tile', { note: 'Which picture of the tile set is drawn here, counted from 0.' });
+                    r.u16('Special', 'special', {
+                        show: (v) => (what ? `${sentence(what.replace(/^special \d+: /, ''))} (${v})` : 'Nothing'),
+                        note: 'What the game puts here when the map starts. TILEDATA.BIN says what most numbers place; spice, starts and spice blooms are built into the game.',
+                    });
+                    return said;
+                },
+                'One cell: its picture, and what’s on it when the map starts.'
+            );
+        };
+        for (let y = 0; y < height; y++) {
+            if (r.fields.length > MOST_ROWS) {
+                r.bytes('More rows', undefined, data.length - r.at, `${count(height - y)} more rows, not listed one by one here. They’re laid out the same way.`);
+                break;
+            }
+            const about = `Row ${y}, from the top: its cells from left to right.`;
+            if (cells > MOST_CELLS) {
+                r.push(field(`Row ${y}`, r.at, width * 4, `${count(width)} cells`, `${about} The map is too big to list them here.`));
+                r.at += width * 4;
+                continue;
+            }
+            r.group(
+                `Row ${y}`,
+                undefined,
+                () => {
+                    for (let x = 0; x < width; x++) cell(x, y);
+                    return `${count(width)} cells`;
+                },
+                about
+            );
         }
 
         const placed = (building: boolean) => objects.filter(([n]) => (special(n) as Extract<Special, { kind: 'object' }>).building === building).reduce((sum, [, c]) => sum + c, 0);
@@ -476,7 +534,7 @@ const parser: FormatParser = {
                       ]
                     : []),
             ],
-            fields,
+            fields: r.fields,
             preview,
             links,
             wanted: wanted.join(' ') || undefined,

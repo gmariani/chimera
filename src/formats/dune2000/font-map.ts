@@ -32,7 +32,21 @@ const parser: FormatParser = {
             if (code === 0x20 && c !== 0x20) blank++;
             else if (!same) moved++;
             const value = code === 0x20 ? (c === 0x20 ? 'the space' : 'the space: the font has no character for it') : same ? `${hex(code)}, its own` : `font code ${hex(code)}`;
-            fields.push(field(`${hex(c)} ${shown(c)}`, c, 1, value));
+            fields.push(
+                field(
+                    `${hex(c)} ${shown(c)}`,
+                    c,
+                    1,
+                    value,
+                    code === 0x20 && c !== 0x20
+                        ? 'The fonts have no letter for this character, so a space is left where it should be.'
+                        : same
+                          ? 'The fonts keep this character’s letter at its own code.'
+                          : 'The fonts keep only the letters the game needs, packed together: this character’s is at another code.',
+                    undefined,
+                    hex(code)
+                )
+            );
             const group = c < 0x20 ? 'Control characters' : c < 0x80 ? 'ASCII' : 'Accented and others';
             rows.push({ group, cells: { character: shown(c), code: hex(c), font: code === 0x20 && c !== 0x20 ? 'not drawn (the space)' : hex(code) } });
         }

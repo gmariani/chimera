@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import type { FormatParser } from '../../core/types';
+import { colorField, HOUSES, rgb555Hex } from './parts';
 import { rgb555 } from './screen';
 
 /**
@@ -11,7 +12,6 @@ import { rgb555 } from './screen';
  * name: nothing in 256 bytes of colors tells it from others.
  */
 
-const HOUSES = ['Atreides', 'Harkonnen', 'Ordos', 'Emperor', 'Fremen', 'Smugglers', 'Mercenaries', 'Sandworm'];
 const SWATCH = 16;
 
 const parser: FormatParser = {
@@ -35,19 +35,22 @@ const parser: FormatParser = {
                         rgba[o + 3] = 255;
                     }
             }
-        const hex = (v: number) => {
-            rgb555(v, color, 0);
-            return `#${[...color].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
-        };
+        const r = new FieldReader(data, 0);
+        HOUSES.forEach((house, h) =>
+            r.group(
+                house,
+                undefined,
+                () => {
+                    for (let s = 0; s < 16; s++) colorField(r, `Color ${240 + s}`, undefined, `Drawn in place of the palette’s color ${240 + s} on what this house owns.`);
+                    return `${rgb555Hex(view.getUint16(h * 32, true))} to ${rgb555Hex(view.getUint16(h * 32 + 30, true))}`;
+                },
+                'Units and buildings are drawn once for everyone, with 16 colors kept for their owner’s. These are the shades this house gets there.'
+            )
+        );
         return {
             title: 'House colors (Dune 2000 COLOURS.BIN)',
             summary: [['Houses', '8, 16 shades each, for the palette’s colors 240 to 255']],
-            fields: HOUSES.map((house, h) => ({
-                name: house,
-                offset: h * 32,
-                length: 32,
-                children: Array.from({ length: 16 }, (_, s) => field(`Color ${240 + s}`, (h * 16 + s) * 2, 2, hex(view.getUint16((h * 16 + s) * 2, true)))),
-            })),
+            fields: r.fields,
             preview: { kind: 'picture', width, height, rgba },
             warnings,
         };

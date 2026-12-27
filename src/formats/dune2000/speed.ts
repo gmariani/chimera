@@ -1,4 +1,4 @@
-import { field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import type { FormatParser, TableRow } from '../../core/types';
 import { paddedName } from './tables-sniff';
 
@@ -28,25 +28,40 @@ const parser: FormatParser = {
             group: 'Ground',
             cells: { ground: `${g}${GROUND[g] ? ` (${GROUND[g]})` : ''}`, ...Object.fromEntries(names.map((_, k) => [`k${k}`, String(value(g, k))])) },
         }));
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Speeds',
+            'Values',
+            () => {
+                for (let g = 0; g < 8; g++)
+                    r.group(
+                        `Ground ${g}${GROUND[g] ? ` (${GROUND[g]})` : ''}`,
+                        `Values[${g}]`,
+                        () =>
+                            names.forEach((name, k) => {
+                                r.f32(name, `Values[${g}][${k}]`, {
+                                    show: () => `× ${value(g, k)}`,
+                                    note: 'What its own speed is multiplied by on this ground: 1 is full speed, 0.5 half.',
+                                });
+                            }),
+                        'How fast each kind of unit crosses this kind of ground. A tile’s kind of ground is in its tile set’s TILEATR file.'
+                    );
+                return '8 kinds of ground × 4 kinds of unit';
+            },
+            'A row for each kind of ground, with a speed in it for each kind of unit.'
+        );
+        r.group(
+            'Unit kinds',
+            'SpeedNameStrings',
+            () =>
+                names.forEach((_, k) => r.fixed(`Kind ${k}`, `SpeedNameStrings[${k}]`, 32, 'The name of a kind of unit, which is a column of the speeds above. 32 characters, filled out with zeros.')),
+            'What the four kinds of unit are called. A unit’s own kind is its speed type, in Templates.bin.'
+        );
+        r.bytes('Unused', '_ZeroBytes', 128, 'Zeros in the game’s own file.');
         return {
             title: 'Speeds (Dune 2000 SPEED.BIN)',
             summary: [['Unit kinds', names.join(', ')]],
-            fields: [
-                {
-                    name: 'Speeds',
-                    offset: 0,
-                    length: 128,
-                    value: '8 kinds of ground × 4 kinds of unit',
-                    children: Array.from({ length: 8 }, (_, g) => ({
-                        name: `Ground ${g}${GROUND[g] ? ` (${GROUND[g]})` : ''}`,
-                        offset: g * 16,
-                        length: 16,
-                        children: names.map((n, k) => field(n, (g * 4 + k) * 4, 4, `×${value(g, k)}`)),
-                    })),
-                },
-                { name: 'Unit kinds', offset: 128, length: 128, children: names.map((n, k) => field(`Kind ${k}`, 128 + k * 32, 32, n)) },
-                field('Unused', 256, 128, '128 zeros'),
-            ],
+            fields: r.fields,
             preview: { kind: 'table', columns: [{ key: 'ground', label: 'Ground' }, ...names.map((n, k) => ({ key: `k${k}`, label: n, numeric: true }))], groups: ['Ground'], rows },
             warnings,
         };

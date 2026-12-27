@@ -1,9 +1,11 @@
-import { bytesLabel, field } from '../../core/bytes';
+import { field } from '../../core/bytes';
+import { FieldReader, n, plural } from '../../core/field-reader';
 import { pixelBuffer } from '../../core/limits';
 import { maxOf } from '../../core/math';
-import type { Field, FormatParser, IndexedImage, Link, Preview } from '../../core/types';
+import type { FormatParser, IndexedImage, Link, Preview } from '../../core/types';
 import { expandPalette } from '../westwood/vga';
 import { r8Frames, SCREEN, type R8Frame } from './graphics-sniff';
+import { colorField } from './parts';
 import { rgb555, screenRgba } from './screen';
 
 /**
@@ -12,7 +14,7 @@ import { rgb555, screenRgba } from './screen';
  * (UI_ENG.R8); each in 8-bit (.R8) and 16-bit (.R16) versions, for the game's two color modes. Entries back to back,
  * each a frame or a single zero byte: an empty entry, which still takes a frame number (Templates.bin's art tables
  * count them). A frame is a 29-byte header: its type (1, or 2: the palette of the frame before), width, height, x and y
- * (where it's drawn, from its middle), handles to its image and palette in the game's memory, bits a pixel (8: palette
+ * (where it's drawn, from its middle), handles to its image and palette in the game's memory, bits per pixel (8: palette
  * indexes; 16: 5:5:5 RGB), a byte each for the size of the frame it's placed in, and an alignment byte. An 8-bit type 1
  * frame with a palette handle has its palette after its pixels: 8 bytes, then 256 colors of 5:5:5 RGB. The rest use the
  * game's palette (PALETTE.BIN), or the last frame's. Index 0 is drawn see-through and 1 as shadow. In UI_ENG, every
@@ -35,32 +37,101 @@ const GAP = 2;
 /** Frames listed in the structure, at most. */
 const MOST_FIELDS = 5000;
 
-/** A frame's header, pixels and palette, as fields. */
-function frameField(f: R8Frame, i: number): Field {
-    const h = f.at;
-    return {
-        name: `Frame ${i}`,
-        offset: f.at,
-        length: f.end - f.at,
-        value: `${f.width} × ${f.height}, ${f.bits}-bit${f.paletteAt < f.end ? ', with a palette' : f.type === 2 ? ', the last palette' : ''}`,
-        children: [
-            field('Type', h, 1, f.type, '1: its own palette, if it has a handle to one; 2: the palette of the frame before.'),
-            field('Width', h + 1, 4, f.width),
-            field('Height', h + 5, 4, f.height),
-            field('X', h + 9, 4, f.x, 'Where it’s drawn: its middle, less this.'),
-            field('Y', h + 13, 4, f.y),
-            field('Image handle', h + 17, 4, `0x${f.imageHandle.toString(16)}`, 'Where the tool that made it kept it in memory: means nothing here.'),
-            field('Palette handle', h + 21, 4, `0x${(f.paletteHandle >>> 0).toString(16)}`, 'Not 0: a palette follows its pixels (in an 8-bit type 1 frame).'),
-            field('Bits a pixel', h + 25, 1, f.bits, '8: indexes into a palette; 16: 5:5:5 RGB.'),
-            field('Frame height', h + 26, 1, f.frameHeight, 'The size of the frame it’s placed in.'),
-            field('Frame width', h + 27, 1, f.frameWidth),
-            field('Alignment', h + 28, 1),
-            ...(f.paletteAt > f.pixelsAt ? [field('Pixels', f.pixelsAt, f.paletteAt - f.pixelsAt, bytesLabel(f.paletteAt - f.pixelsAt))] : []),
-            ...(f.paletteAt < f.end
-                ? [{ name: 'Palette', offset: f.paletteAt, length: 520, children: [field('Header', f.paletteAt, 8), field('Colors', f.paletteAt + 8, 512, '256, 5:5:5 RGB')] }]
-                : []),
-        ],
-    };
+/** Palettes shown color by color, at most: DATA.R8 has hundreds, and each is 256 fields. */
+const MOST_PALETTES = 16;
+
+/** Where the tool that made the file had a part in memory. */
+const HANDLE = { hex: true };
+
+/** A frame's header, pixels and palette, as fields; `colors` when its palette's are listed one by one. */
+function frameField(r: FieldReader, f: R8Frame, i: number, colors: boolean): void {
+    r.at = f.at;
+    r.group(
+        `Frame ${n(i)}`,
+        undefined,
+        () => {
+            r.group(
+                'Header',
+                'TR16EntryHeader',
+                () => {
+                    r.pick(
+                        'Type',
+                        'EntryType',
+                        1,
+                        { 1: 'Its own palette, or the game’s', 2: 'The palette of the frame before' },
+                        'Which palette its pixels use. A frame of the first type has one of its own when its palette handle isn’t 0.'
+                    );
+                    r.i32('Width', 'ImageWidth', { show: (v) => plural(v, 'pixel'), note: 'How wide the picture is.' });
+                    r.i32('Height', 'ImageHeight', { show: (v) => plural(v, 'pixel'), note: 'How tall the picture is.' });
+                    r.i32('Middle, across', 'ImageOffsetX', {
+                        show: (v) => plural(v, 'pixel'),
+                        note: 'Which point of the picture is put on the thing’s place in the game: how far right of its left edge.',
+                    });
+                    r.i32('Middle, down', 'ImageOffsetY', { show: (v) => plural(v, 'pixel'), note: 'The same point’s distance down from the picture’s top edge.' });
+                    r.u32('Image handle', 'ImageHandle', { ...HANDLE, note: 'Where the tool that made the file had the picture in memory. It means nothing here.' });
+                    r.u32('Palette handle', 'PaletteHandle', {
+                        ...HANDLE,
+                        note:
+                            f.bits === 8
+                                ? 'Where that tool had the palette in memory. All that matters is whether it’s 0: when it isn’t, a frame of type 1 has its palette after its pixels.'
+                                : 'Where that tool had a palette in memory. A 16-bit frame has none in the file, whatever this says.',
+                    });
+                    r.pick('Bits per pixel', 'BitsPerPixel', 1, { 8: '8: each pixel is a color of the palette', 16: '16: each pixel is a color itself' }, 'How many bits each pixel takes.');
+                    r.u8('Frame height', 'FrameHeight', { show: (v) => plural(v, 'pixel'), note: 'How tall the whole frame is that the picture was cut from.' });
+                    r.u8('Frame width', 'FrameWidth', { show: (v) => plural(v, 'pixel'), note: 'How wide that whole frame is.' });
+                    r.u8('Alignment', 'Alignment', { note: 'How the tool that made the file lined up its rows in memory. The rows in the file have nothing between them.' });
+                    return `${f.width} × ${f.height}`;
+                },
+                'What the picture is like, and how to draw it. 29 bytes.'
+            );
+            r.bytes(
+                'Pixels',
+                undefined,
+                f.paletteAt - r.at,
+                f.bits === 8
+                    ? 'The picture, row by row from the top, a byte per pixel: a color of the palette. 0 is see-through and 1 is a shadow.'
+                    : 'The picture, row by row from the top, two bytes per pixel: 5 bits each of red (highest), green and blue.'
+            );
+            if (f.paletteAt < f.end)
+                r.group(
+                    'Palette',
+                    'TR16Palette',
+                    () => {
+                        r.u32('Memory', 'Memory', { ...HANDLE, note: 'Left over from the tool that made the file. It means nothing here.' });
+                        r.u32('Handle', 'PaletteHandle2', { ...HANDLE, note: 'Left over in the same way.' });
+                        if (colors)
+                            r.group(
+                                'Colors',
+                                'Colors',
+                                () => {
+                                    for (let k = 0; k < 256; k++)
+                                        colorField(
+                                            r,
+                                            `Color ${k}`,
+                                            undefined,
+                                            k === 0
+                                                ? 'Never seen: pixels of 0 are see-through.'
+                                                : k === 1
+                                                  ? 'Never seen: pixels of 1 are drawn as a shadow.'
+                                                  : 'A color of 16 bits: 5 each of red, green and blue, and one that isn’t used.'
+                                        );
+                                    return '256 colors';
+                                },
+                                'The colors the picture’s pixels name, by number.'
+                            );
+                        else
+                            r.push(
+                                field('Colors', r.at, 512, '256 colors', 'Two bytes each: 5 bits of red (highest), green and blue. Only the first palettes are listed color by color here.', 'Colors')
+                            );
+                        r.at = f.end;
+                        return '256 colors';
+                    },
+                    'The frame’s own colors. The frames after it can use them too, by their type.'
+                );
+            return `${f.width} × ${f.height}, ${f.bits}-bit${f.paletteAt < f.end ? ', with a palette' : f.type === 2 ? ', the last palette' : ''}`;
+        },
+        'One picture: a header, then its pixels, and its palette if it has one.'
+    );
 }
 
 const parser: FormatParser = {
@@ -157,7 +228,7 @@ const parser: FormatParser = {
             }
             const height = Math.max(1, top + rowHeight);
             const rgba = pixelBuffer(width, height, 4, 'The sheet');
-            shown.forEach((f, n) => drawFrame(f, f.index, rgba, width, height, places[n][0], places[n][1]));
+            shown.forEach((f, k) => drawFrame(f, f.index, rgba, width, height, places[k][0], places[k][1]));
             preview = { kind: 'picture', width, height, rgba };
         }
 
@@ -182,42 +253,53 @@ const parser: FormatParser = {
         }
 
         // Each entry; runs of empty ones together.
-        const fields: Field[] = [];
+        const r = new FieldReader(data, 0);
         const shownFields = Math.min(frames.length, MOST_FIELDS);
+        let palettesShown = 0;
         for (let i = 0; i < shownFields; i++) {
             const f = frames[i];
             if (f.position) {
-                const p = f.position;
-                fields.push({
-                    name: 'Position',
-                    offset: p.at,
-                    length: 8,
-                    value: `${p.x}, ${p.y}`,
-                    note: 'Where on the 640 × 400 screen one of the sidebar’s buttons goes: the three frames after it (shown, pressed, and what’s behind it) are drawn there.',
-                    children: [field('X', p.at, 4, p.x), field('Y', p.at + 4, 4, p.y)],
-                });
+                r.at = f.position.at;
+                r.group(
+                    'Position',
+                    undefined,
+                    () => {
+                        r.u32('Across', undefined, { show: (v) => plural(v, 'pixel'), note: 'From the left edge of the screen.' });
+                        r.u32('Down', undefined, { show: (v) => plural(v, 'pixel'), note: 'From the top of the screen.' });
+                        return `${f.position!.x}, ${f.position!.y}`;
+                    },
+                    'Where on the 640 × 400 screen one of the sidebar’s buttons goes. The three frames after it (shown, pressed, and what’s behind it) are drawn there.'
+                );
             }
             if (!f.type) {
                 let j = i;
                 while (j + 1 < shownFields && !frames[j + 1].type && !frames[j + 1].position) j++;
-                const n = j - i + 1;
-                fields.push(
+                const count = j - i + 1;
+                r.push(
                     field(
-                        n === 1 ? `Frame ${i}` : `Frames ${i}–${j}`,
+                        count === 1 ? `Frame ${n(i)}` : `Frames ${n(i)}–${n(j)}`,
                         f.at,
-                        n,
-                        n === 1 ? 'empty' : `${n.toLocaleString('en-US')} empty`,
-                        'An empty entry is a zero byte: it draws nothing, but takes a frame number.'
+                        count,
+                        count === 1 ? 'Empty' : `${n(count)} empty`,
+                        `${count === 1 ? 'A single zero byte, with no picture. It' : 'A zero byte each, with no picture. Each'} draws nothing, but takes a frame number, which Templates.bin counts.`
                     )
                 );
                 i = j;
                 continue;
             }
-            fields.push(frameField(f, i));
+            frameField(r, f, i, f.paletteAt < f.end && palettesShown++ < MOST_PALETTES);
         }
         if (frames.length > MOST_FIELDS) {
             const from = frames[MOST_FIELDS].position?.at ?? frames[MOST_FIELDS].at;
-            fields.push(field('More frames', from, data.length - from, `${(frames.length - MOST_FIELDS).toLocaleString('en-US')} more`));
+            r.push(
+                field(
+                    'More frames',
+                    from,
+                    data.length - from,
+                    `${n(frames.length - MOST_FIELDS)} more`,
+                    `Only the first ${n(MOST_FIELDS)} are listed one by one here. The rest are laid out the same way.`
+                )
+            );
         }
 
         const drawn = frames.filter((f) => f.type);
@@ -249,7 +331,7 @@ const parser: FormatParser = {
                 ],
                 ...(!plainIndexed && frames.length > MOST_ON_SHEET ? [['On the sheet', `the first ${MOST_ON_SHEET.toLocaleString('en-US')} frames`] as [string, string]] : []),
             ],
-            fields,
+            fields: r.fields,
             preview,
             wanted: needsGame && !game && context.find ? 'Open PALETTE.BIN (in the game’s DATA\\BIN) as well, to draw it in the game’s colors.' : undefined,
             links,

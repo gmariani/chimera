@@ -259,7 +259,7 @@ export const FORMATS: FormatDescriptor[] = [
     },
     {
         id: 'builexp-d2k',
-        name: 'Building explosions (Dune 2000 BUILEXP.BIN)',
+        name: 'Building smoke and fire (Dune 2000 BUILEXP.BIN)',
         extensions: ['bin'],
         fileNames: ['builexp.bin'],
         sniff: sniffBuildingExplosions,
