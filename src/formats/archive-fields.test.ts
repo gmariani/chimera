@@ -49,7 +49,7 @@ describe('A long list of fields', () => {
             ['File 3', 0, 10],
             ['More files', 0, 30],
         ]);
-        expect(listed.fields[2].note).toBe('A file. Its parts aren’t shown: the archive has too many files to show them all.');
+        expect(listed.fields[2].note).toBe('A file. Its parts aren’t shown: there are too many to show them all.');
         expect(listed.fields[4]).toMatchObject({ value: '3 more', term: 'record' });
         expect(listed.spare).toEqual({ fields: 0, files: 0 });
     });

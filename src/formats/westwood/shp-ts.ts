@@ -1,5 +1,8 @@
-import { Bytes, bytesLabel, field } from '../../core/bytes';
-import type { Field, FormatParser, IndexedImage } from '../../core/types';
+import { laidOut, sharers, someOf } from '../../core/blocks';
+import { bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
+import type { FormatParser, IndexedImage } from '../../core/types';
 import { decodeShpTs } from './shp-ts-frames';
 import { TS_REMAP } from './team-colors';
 
@@ -17,52 +20,83 @@ import { TS_REMAP } from './team-colors';
  * compressed, never without 1).
  */
 
-const COMPRESSION: Record<number, string> = {
-    0: 'Uncompressed',
-    1: 'Uncompressed',
-    2: 'Scanlines, each with a 2-byte length',
-    3: 'Scanlines with runs of transparent pixels compressed',
-};
+/** How the pixels are stored, by the low two bits of the options. */
+const STORED = [
+    'Every pixel as it is, row by row.',
+    'Every pixel as it is, row by row; 0 is see-through.',
+    'Row by row, each row after its own length in bytes.',
+    'Row by row, each row after its own length in bytes; a run of see-through pixels is a 0 and how many there are.',
+];
 
 const parser: FormatParser = {
     parse(data) {
-        const b = new Bytes(data);
-        const width = b.u16(2);
-        const height = b.u16(4);
-        const count = b.u16(6);
-        const frames: IndexedImage[] = [];
-        const headerFields: Field[] = [];
-        const dataFields: Field[] = [];
+        const { width, height, frames: decoded } = decodeShpTs(data);
+        const count = decoded.length;
+        const frames: IndexedImage[] = decoded.map(({ pixels }) => ({ width, height, pixels }));
 
-        const decoded = decodeShpTs(data);
-        for (let i = 0; i < count; i++) {
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                r.u16('Zero', 'Empty', { note: 'Always 0, which tells these sprites from Tiberian Dawn’s: those have their frame count here.' });
+                r.u16('Width', 'FullWidth', { note: 'The whole picture’s width, in pixels. Each frame stores only the part of it that has something in it.' });
+                r.u16('Height', 'FullHeight', { note: 'The whole picture’s height, in pixels.' });
+                r.u16('Frames', 'NrOfFrames', { note: 'How many pictures there are. For units and buildings, the second half are the shadows of the first.' });
+                return `${n(count)} frame${count === 1 ? '' : 's'} of ${width} × ${height}`;
+            },
+            'What the sprite is: how many frames, and the size they all share.'
+        );
+
+        const rows = new Listed('More frames');
+        decoded.forEach((f, i) => {
             const at = 8 + i * 24;
-            const { x, y, width: w, height: h, compression, offset, end, pixels: canvas } = decoded.frames[i];
-            if (offset !== 0 && w && h) dataFields.push(field(`Frame ${i + 1} data`, offset, end - offset, bytesLabel(end - offset), COMPRESSION[compression]));
-            frames.push({ width, height, pixels: canvas });
-            headerFields.push({
-                name: `Frame ${i + 1}`,
-                offset: at,
-                length: 24,
-                value: offset ? `${w} × ${h} at ${x}, ${y}` : 'empty',
-                children: [
-                    field('X', at, 2, x),
-                    field('Y', at + 2, 2, y),
-                    field('Width', at + 4, 2, w),
-                    field('Height', at + 6, 2, h),
-                    field('Compression', at + 8, 1, compression, COMPRESSION[compression] ?? 'Unknown'),
-                    field('Unknown', at + 9, 3),
-                    field(
-                        'Radar color',
-                        at + 12,
+            rows.add(
+                field(
+                    `Frame ${i + 1}`,
+                    at,
+                    24,
+                    f.offset ? `${f.width} × ${f.height} at ${f.x}, ${f.y}` : 'Empty',
+                    f.offset ? 'The part of the picture this frame stores, and where its pixels are.' : 'A frame with nothing in it.'
+                ),
+                () => {
+                    const e = new FieldReader(data, at);
+                    e.u16('Left', 'FrameX', { note: 'How far from the left of the whole picture the stored part goes, in pixels.' });
+                    e.u16('Top', 'FrameY', { note: 'How far from its top, in pixels.' });
+                    e.u16('Width', 'FrameWidth', { note: 'The stored part’s width, in pixels.' });
+                    e.u16('Height', 'FrameHeight', { note: 'The stored part’s height, in pixels.' });
+                    e.bits(
+                        'Options',
+                        'Flags',
                         4,
-                        `#${Array.from(data.subarray(at + 12, at + 15), (c) => c.toString(16).padStart(2, '0')).join('')}`,
-                        'Red, green and blue, 8 bits each (the fourth byte unused): what the minimap shows.'
-                    ),
-                    field('Reserved', at + 16, 4),
-                    field('Data offset', at + 20, 4, offset, offset ? undefined : 'Zero: the frame is empty.'),
-                ],
-            });
+                        [
+                            [0, 1, 'Has see-through pixels', 'HasTransparency', 'The game leaves pixels of value 0 undrawn. Without this, it would paint them.'],
+                            [1, 1, 'See-through runs packed', 'UsesRle', 'Runs of see-through pixels are stored as a 0 and a count.'],
+                        ],
+                        'How the pixels are stored and drawn.'
+                    );
+                    e.color('Color on the radar', 'FrameColor', 'The color the minimap shows for this, the average of its pixels. The fourth byte isn’t used.');
+                    e.u32('Reserved', 'Reserved', { note: 'Always 0.' });
+                    e.u32('Pixels', 'DataOffset', { show: (v) => (v ? `Byte ${n(v)}` : 'None'), note: 'Where its pixels start, in bytes from the start of the file. 0 for an empty frame.' });
+                    return e.fields;
+                }
+            );
+        });
+
+        const blocks = new Listed(null);
+        for (const [at, users] of sharers(decoded.map((f) => (f.width && f.height ? f.offset : 0)))) {
+            const f = decoded[users[0]];
+            if (!at || f.end <= at) continue;
+            blocks.add(
+                field(
+                    `Frame ${users[0] + 1}’s pixels`,
+                    at,
+                    f.end - at,
+                    bytesLabel(f.end - at),
+                    `${STORED[f.compression] ?? STORED[1]}${users.length > 1 ? ` Shared by frame${users.length > 2 ? 's' : ''} ${someOf(users.slice(1).map((u) => u + 1))}.` : ''}`
+                ),
+                () => []
+            );
         }
 
         return {
@@ -72,19 +106,16 @@ const parser: FormatParser = {
                 ['Canvas', `${width} × ${height}`],
             ],
             fields: [
-                {
-                    name: 'Header',
-                    offset: 0,
-                    length: 8,
-                    children: [
-                        field('Zero', 0, 2, 0, 'Always 0; tells this format apart from TD sprites.'),
-                        field('Width', 2, 2, width),
-                        field('Height', 4, 2, height),
-                        field('Frame count', 6, 2, count),
-                    ],
-                },
-                { name: 'Frame headers', offset: 8, length: count * 24, children: headerFields },
-                ...dataFields,
+                ...r.fields,
+                ...(count
+                    ? [
+                          {
+                              ...field('Table of frames', 8, count * 24, `${n(count)} entries of 24 bytes`, 'An entry for each frame: its place in the picture, how it’s stored, and where.'),
+                              children: rows.fields,
+                          },
+                      ]
+                    : []),
+                ...laidOut(data, blocks.fields, 8 + count * 24, data.length, { zeros: ['Padding', 'Zeros that bring the next frame to a multiple of 8 bytes, as Westwood’s own tools place them.'] }),
             ],
             preview: { kind: 'images', frames, transparentIndex: 0, remap: TS_REMAP },
             warnings: [],

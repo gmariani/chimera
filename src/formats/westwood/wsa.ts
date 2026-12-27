@@ -1,8 +1,10 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
-import type { Field, FormatParser, IndexedImage } from '../../core/types';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
+import type { FormatParser, IndexedImage } from '../../core/types';
 import { format40, lcw } from './compression';
 import { WSA_HEADERS, wsaLayout } from './sniff';
-import { expandPalette } from './vga';
+import { expandPalette, paletteField } from './vga';
 
 /**
  * WSA animations (Dune II's mentat screens and cutscenes, C&C's map screens,
@@ -37,7 +39,7 @@ const parser: FormatParser = {
         const room = largest + SLACK;
         const delta = new Uint8Array(Math.max(room, width * height * 2) + 1);
         const frames: IndexedImage[] = [];
-        const dataFields: Field[] = [];
+        const dataFields = new Listed('More frames');
         const tooBig: string[] = [];
         const overrun: string[] = [];
         let biggest = 0;
@@ -58,26 +60,28 @@ const parser: FormatParser = {
             }
             const size = apply(i, start, end);
             frames.push({ width, height, pixels: screen.slice() });
-            dataFields.push(
+            dataFields.add(
                 field(
                     `Frame ${i + 1}`,
                     start,
                     end - start,
                     bytesLabel(end - start),
-                    `LCW, then a format 40 delta of ${bytesLabel(size)} against ${i ? `frame ${i}` : overPicture ? 'the picture it was made over' : offsets[0] ? 'a blank screen' : 'the screen'}.`
-                )
+                    `The pixels that change from ${i ? `frame ${i}` : overPicture ? 'the picture it was made over' : 'a black screen'}, as an XOR of the two, packed with LCW. Unpacked, it’s ${bytesLabel(size)}.`
+                ),
+                () => []
             );
         }
         if (loops) {
             const size = apply(count, offsets[count], offsets[count + 1]);
-            dataFields.push(
+            dataFields.add(
                 field(
                     'Loop frame',
                     offsets[count],
                     offsets[count + 1] - offsets[count],
                     bytesLabel(offsets[count + 1] - offsets[count]),
-                    `Takes the last frame back to the first (a delta of ${bytesLabel(size)}).`
-                )
+                    `What changes from the last frame back to the first, so the animation can go round again. Unpacked, it’s ${bytesLabel(size)}.`
+                ),
+                () => []
             );
             if (offsets[0] !== 0 && !screen.every((v, i) => v === frames[0].pixels[i])) {
                 const loopData = data.subarray(offsets[count], offsets[count + 1]);
@@ -102,22 +106,57 @@ const parser: FormatParser = {
             );
         if (overrun.length) warnings.push(`${list(overrun)} reach${one(overrun) ? 'es' : ''} past the ${width} × ${height} frame: the game would draw outside it.`);
 
-        const headerFields: Field[] = [field('Frame count', 0, 2, count)];
-        if (h.x >= 0) headerFields.push(field('X', h.x, 2, x, 'Where on screen it plays.'), field('Y', h.y, 2, y));
-        headerFields.push(field('Width', h.width, 2, width), field('Height', h.height, 2, height));
-        headerFields.push(
-            field('Largest delta', h.delta, 2, bytesLabel(largest), `The game sets aside this plus ${SLACK} bytes to decompress a frame into. The largest here is ${bytesLabel(biggest)}.`)
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                r.u16('Frames', 'NrOfFrames', { note: 'How many frames there are, not counting a loop frame.' });
+                if (h.x >= 0) {
+                    r.u16('Left', 'XPos', { note: 'Where on the screen it plays: how far from the left, in pixels.' });
+                    r.u16('Top', 'YPos', { note: 'How far from the top, in pixels.' });
+                }
+                r.u16('Width', 'Width', { note: 'Every frame’s width, in pixels.' });
+                r.u16('Height', 'Height', { note: 'Every frame’s height, in pixels.' });
+                r.u16('Largest frame', 'DeltaBufferSize', {
+                    show: bytesLabel,
+                    note: `How much room the game needs to unpack a frame, less ${SLACK} bytes that it adds itself. The largest here is ${bytesLabel(biggest)}.`,
+                });
+                if (h.flags >= 0)
+                    r.bits(
+                        'Options',
+                        'Flags',
+                        2,
+                        [
+                            [0, 1, 'Has a palette', 'HasPalette', 'A palette of 256 colors comes after the table of frames.'],
+                            [
+                                1,
+                                1,
+                                'The first frame goes over a picture',
+                                'WSA_FRAME_0_IS_DELTA',
+                                'The first frame holds only what changes from a picture kept elsewhere, not from a black screen. The name is from Westwood’s WSA.CPP.',
+                            ],
+                        ],
+                        'What else the file has, and what it starts from.'
+                    );
+                return `${n(count)} frame${count === 1 ? '' : 's'} of ${width} × ${height}`;
+            },
+            `What the animation is, laid out as in ${h.name}.`
         );
-        if (h.flags >= 0)
-            headerFields.push(
-                field(
-                    'Flags',
-                    h.flags,
-                    2,
-                    flags,
-                    '1: a palette follows the offsets. 2: the first frame is a delta over a picture from elsewhere (made from an .LBM by Westwood’s ANIMATE), not over a blank screen.'
-                )
-            );
+        const places = new Listed('More places');
+        for (let i = 0; i < count + 2; i++) {
+            const stored = b.u32(table + i * 4);
+            const end = i === count + (loops ? 1 : 0);
+            const [name, note] =
+                i < count
+                    ? [`Frame ${i + 1}`, stored ? `Where frame ${i + 1} starts.` : 'There is no first frame: the animation goes on from the last frame of the one before it.']
+                    : end
+                      ? ['End of the file', 'Where the last frame ends.']
+                      : loops
+                        ? ['Loop frame', 'Where the step back to the first frame starts.']
+                        : ['No loop frame', '0 when the animation doesn’t loop. One that does has the end of the file here.'];
+            places.add(field(name, table + i * 4, 4, stored ? `Byte ${n(offsets[i])}` : 'None', note, undefined, stored), () => []);
+        }
 
         return {
             title: 'Animation (WSA)',
@@ -132,24 +171,20 @@ const parser: FormatParser = {
                     : []),
             ],
             fields: [
-                { name: 'Header', offset: 0, length: h.size, value: h.name, children: headerFields },
+                ...r.fields,
                 {
-                    name: 'Offsets',
-                    offset: table,
-                    length: tableEnd - table,
-                    note: hasPalette ? 'Not counting the palette, which sits between these and the frames.' : undefined,
-                    children: Array.from({ length: count + 2 }, (_, i) =>
-                        field(
-                            i < count ? `Frame ${i + 1}` : i === count ? (loops ? 'Loop frame' : 'End') : loops ? 'End' : 'Unused',
-                            table + i * 4,
-                            4,
-                            b.u32(table + i * 4),
-                            offsets[i] === 0 ? (i === 0 ? 'No first frame.' : 'Unused.') : undefined
-                        )
+                    ...field(
+                        'Where the frames are',
+                        table,
+                        tableEnd - table,
+                        `${n(count + 2)} places`,
+                        `Where each frame starts, from the start of the file.${hasPalette ? ' The stored numbers leave out the 768 bytes of the palette, which are added here.' : ''}`,
+                        'FrameOffsets'
                     ),
+                    children: places.fields,
                 },
-                ...(hasPalette ? [field('Palette', paletteAt, 768, '256 colors, 6-bit')] : []),
-                ...dataFields,
+                ...(hasPalette ? [paletteField(data, paletteAt, 256, 'Palette', 'Palette', 'The colors the animation is shown in.')] : []),
+                ...dataFields.fields,
             ],
             preview: { kind: 'images', frames, palette: hasPalette ? expandPalette(data.subarray(paletteAt, paletteAt + 768)) : undefined },
             warnings,

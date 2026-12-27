@@ -27,9 +27,9 @@ describe('Dune II settings (DUNE.CFG)', () => {
         ]);
         // The first byte: 12, plus 7, XOR 0xA5.
         expect(r.fields[0].note).toBe(
-            `Stored as ${(12 + 7) ^ 0xa5} (the value plus 7, XOR 0xA5). The game takes 7, 8, 10, 11 or 12, and none of them changes anything: it sets the same graphics mode for each.`
+            `The game takes 7, 8, 10, 11 or 12, and none of them changes anything: it sets the same graphics mode for each. It’s hidden lightly: stored as ${(12 + 7) ^ 0xa5}, which is the value plus 7, XOR 0xA5.`
         );
-        expect(r.fields[6].note).toBe(`Stored as ${data[6]} (the value plus 1, XOR 0xA5). Counted in the checksum, but nothing in the game reads it.`);
+        expect(r.fields[6].note).toBe(`Counted in the checksum, but nothing in the game reads it. It’s hidden lightly: stored as ${data[6]}, which is the value plus 1, XOR 0xA5.`);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(10);
     });
 
@@ -55,7 +55,7 @@ describe('Dune II settings (DUNE.CFG)', () => {
     it('says when the game plays its own AdLib player instead of the one chosen', () => {
         const sbfm = parse(duneCfg([12, 11, 11, 1, 1, 1, 0, 0]));
         expect(sbfm.summary[0]).toEqual(['Music', 'AdLib or Sound Blaster, through Westwood’s own player (ALFX.DRV, playing .ADL), in place of SBFM.ADV']);
-        expect(sbfm.fields[1].note).toMatch(/instead: it swaps every one of Miles’s FM drivers but SBP2FM.ADV for it\.$/);
+        expect(sbfm.fields[1].note).toMatch(/instead: it swaps every one of Miles’s FM drivers but SBP2FM.ADV for it\./);
         // Only the music: the effects keep Miles's driver, and so does SBP2FM.ADV.
         expect(sbfm.summary[1]).toEqual(['Sound effects', 'Sound Blaster FM, through Miles’s driver (SBFM.ADV, playing .ADL)']);
         expect(parse(duneCfg([12, 13, 1, 1, 1, 1, 0, 0])).summary[0][1]).toBe('Sound Blaster Pro 2 FM, through Miles’s driver (SBP2FM.ADV, playing .ADL)');

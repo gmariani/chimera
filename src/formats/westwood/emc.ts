@@ -1,5 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, h, n as commas, plural, type BitPart } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Field, FormatParser } from '../../core/types';
+import { type Chunk, chunkLength, chunkRest, chunkStart } from './iff-fields';
 
 /**
  * Dune II's scripts (BUILD.EMC for structures, UNIT.EMC for units, TEAM.EMC
@@ -155,6 +158,9 @@ const NAMES: Record<string, string> = {
     Rotate: 'Turn to aim',
 };
 
+/** Instructions whose bits are shown, at most: the game's largest script has some 2,700. */
+const MOST_BROKEN_DOWN = 8_000;
+
 /** Each script's routines, by number (OpenDUNE's g_scriptFunctionsStructure, g_scriptFunctionsUnit, g_scriptFunctionsTeam); past the end, none. */
 const ROUTINES: Record<Kind, string[]> = {
     structure: [
@@ -302,12 +308,56 @@ interface Instruction {
     problem?: string;
 }
 
-interface Chunk {
-    id: string;
-    at: number;
-    size: number;
-    start: number;
-    end: number;
+/** OpenDUNE's names for the instructions (its ScriptCommand), and what each does. */
+const OPCODES: [term: string, name: string, note: string][] = [
+    ['SCRIPT_JUMP', 'Jump', 'Goes on from another place in the script.'],
+    ['SCRIPT_SETRETURNVALUE', 'Set the result', 'Sets the result, which is where a routine’s answer goes too.'],
+    ['SCRIPT_PUSH_RETURN_OR_LOCATION', 'Push the result or the place', 'Puts the result on the stack; or the place to come back to, when a call follows.'],
+    ['SCRIPT_PUSH', 'Push a number', 'Puts a number on the stack, for what follows to use.'],
+    ['SCRIPT_PUSH2', 'Push a number', 'Puts a number on the stack, for what follows to use.'],
+    ['SCRIPT_PUSH_VARIABLE', 'Push a variable', 'Puts one of the unit’s, structure’s or team’s own five variables on the stack. They last as long as it does.'],
+    ['SCRIPT_PUSH_LOCAL_VARIABLE', 'Push a local', 'Puts one of this call’s own values on the stack.'],
+    ['SCRIPT_PUSH_PARAMETER', 'Push a parameter', 'Puts one of the values that this call was given on the stack.'],
+    ['SCRIPT_POP_RETURN_OR_LOCATION', 'Pop the result or the place', 'Takes the result off the stack; or goes back to where a call came from.'],
+    ['SCRIPT_POP_VARIABLE', 'Pop into a variable', 'Takes a value off the stack into one of the five variables.'],
+    ['SCRIPT_POP_LOCAL_VARIABLE', 'Pop into a local', 'Takes a value off the stack into one of this call’s own.'],
+    ['SCRIPT_POP_PARAMETER', 'Pop into a parameter', 'Takes a value off the stack into one that this call was given.'],
+    ['SCRIPT_STACK_REWIND', 'Drop values', 'Takes values off the stack and forgets them, such as those a routine was given.'],
+    ['SCRIPT_STACK_FORWARD', 'Make room', 'Makes room on the stack for this call’s own values.'],
+    ['SCRIPT_FUNCTION', 'Call a routine', 'Has the game do something, such as move or fire. Its answer becomes the result.'],
+    ['SCRIPT_JUMP_NE', 'Jump if zero', 'Takes a value off the stack, and goes on from another place if it’s 0.'],
+    ['SCRIPT_UNARY', 'Change the top value', 'Replaces the value on top of the stack.'],
+    ['SCRIPT_BINARY', 'Combine two values', 'Takes two values off the stack and puts back one, such as their sum or whether they’re equal.'],
+    ['SCRIPT_RETURN', 'Return', 'Goes back to where this was called from, giving the result.'],
+];
+/** What an instruction's first word says: which it is, and where its value is. */
+const FIRST: BitPart[] = [
+    [0, 8, 'Low byte', undefined, 'The value, when bit 14 says it’s here.'],
+    [8, 5, 'Instruction', 'opcode', 'Which instruction it is.', (v) => (OPCODES[v] ? `${OPCODES[v][1]} (${v})` : `Not one there is (${v})`)],
+    [13, 1, 'Value in the next word', undefined, 'Its value is the 16 bits after this word.'],
+    [14, 1, 'Value in the low byte', undefined, 'Its value is this word’s low byte.'],
+    [15, 1, 'Short jump', undefined, 'The rest of the word is a place to jump to, and none of the above.'],
+];
+const JUMP_WORD: BitPart[] = [
+    [0, 15, 'Place', undefined, 'Where to jump to, in words from the start of the instructions.', (v) => `Word ${v}`],
+    [15, 1, 'Short jump', undefined, 'The rest of the word is a place to jump to.'],
+];
+
+/** One instruction's words, bit by bit. The numbers' high byte comes first. */
+function instructionParts(data: Uint8Array, at: number, ins: Instruction): Field[] {
+    const w = (data[at] << 8) | data[at + 1];
+    // Read from a copy with the bytes the other way round, so the bits are the word's.
+    const r = new FieldReader(Uint8Array.of(w & 0xff, w >> 8), 0, at);
+    r.bits('Instruction', undefined, 2, w & 0x8000 ? JUMP_WORD : FIRST, 'What to do, with its high byte first.', () => h(w, 4));
+    // One word is the whole instruction: its bits are the instruction's own parts.
+    if (ins.words === 1) return r.fields[0].children!;
+    const v = new FieldReader(data, at + 2);
+    v.big('Value', 'parameter', 2, {
+        show: () => (ins.target === undefined ? commas((ins.value << 16) >> 16) : `Word ${ins.target}`),
+        note: ins.target === undefined ? 'The instruction’s value.' : 'Where to go, in words from the start of the instructions. The top bit is ignored.',
+    });
+    r.fields.push(...v.fields);
+    return r.fields;
 }
 
 const word4 = (v: number) => v.toString().padStart(4, ' ');
@@ -547,7 +597,9 @@ const parser: FormatParser = {
                     offset: code.start + ins.at * 2,
                     length: 0,
                     value: '',
-                    note: starting ? `Where ${starting.length === 1 ? 'its' : 'their'} script starts.` : 'Reached by jumps and calls from the scripts above.',
+                    note: starting
+                        ? `What ${starting.length === 1 ? 'it does' : 'they do'}: the script that the game runs for ${starting.length === 1 ? 'it' : 'each of them'}.`
+                        : 'Code that the scripts jump to or call.',
                     children: [],
                 };
                 instructionFields.push(block);
@@ -561,47 +613,59 @@ const parser: FormatParser = {
                     .toUpperCase()
                     .padStart(4, '0')
             ).join(' ');
-            block.children!.push(field(`${ins.at}: ${ins.text}`, code.start + ins.at * 2, ins.words * 2, raw, ins.problem));
+            const known = OPCODES[ins.opcode];
+            const itself = field(
+                `${ins.at}: ${ins.text}`,
+                code.start + ins.at * 2,
+                ins.words * 2,
+                raw,
+                `${known?.[2] ?? 'There’s no such instruction.'}${ins.problem ? ` ${ins.problem}` : ''}${reached.has(ins.at) ? '' : ' Nothing in the script gets here.'}`,
+                ins.opcode === CALL && routines?.[ins.value & 0xff] ? `Script_${routines[ins.value & 0xff]}` : known?.[0],
+                raw
+            );
+            if (instructions.length <= MOST_BROKEN_DOWN) itself.children = instructionParts(data, itself.offset, ins);
+            block.children!.push(itself);
             block.length = code.start + (ins.at + ins.words) * 2 - block.offset;
         }
         for (const f of instructionFields) f.value = `${f.children!.length.toLocaleString('en-US')} instruction${f.children!.length === 1 ? '' : 's'}`;
-        if (code.end - code.start > words * 2) instructionFields.push(field('Half an instruction', code.end - 1, 1, data[code.end - 1], 'The last byte of an odd-sized DATA chunk.'));
+        if (code.end - code.start > words * 2)
+            instructionFields.push(field('Half an instruction', code.end - 1, 1, data[code.end - 1], 'The last byte of a chunk with an odd size, which the game never reads.'));
 
-        const chunkField = (c: Chunk, value: string, children: Field[]): Field => ({
-            name: `${c.id} chunk`,
-            offset: c.at,
-            length: Math.min(8 + c.size + (c.size & 1), data.length - c.at),
-            value,
-            children: [field('ID', c.at, 4, JSON.stringify(c.id)), field('Size', c.at + 4, 4, bytesLabel(c.size), 'Big-endian.'), ...children],
-        });
+        const chunkField = (c: Chunk, value: string, note: string, children: Field[], rest: [string, string]): Field => {
+            const r = chunkStart(data, c);
+            r.fields.push(...children);
+            r.at = children.length ? children.at(-1)!.offset + children.at(-1)!.length : c.start;
+            return { ...field(`${c.id} chunk`, c.at, chunkLength(c, data), value, note, c.id), children: chunkRest(r, c, data, ...rest) };
+        };
+        const starts = new Listed('More scripts');
+        entries.forEach((to, i) =>
+            starts.add(field(typeName(i), ordr.start + i * 2, 2, `word ${to}`, 'Where its script starts, in 16-bit words from the first instruction. High byte first.', undefined, to), () => [])
+        );
         const fields: Field[] = [
             {
-                name: 'FORM header',
-                offset: 0,
-                length: 12,
-                children: [
-                    field('ID', 0, 4, '"FORM"', 'An IFF file.'),
-                    field(
-                        'Size',
-                        4,
-                        4,
-                        bytesLabel(formSize),
-                        wholeFile ? 'Big-endian. The whole file, these 8 bytes too, as Westwood’s script compiler wrote it.' : 'Big-endian. Everything after these 8 bytes.'
-                    ),
-                    field('Type', 8, 4, '"EMC2"'),
-                ],
+                ...field('FORM header', 0, 12, 'EMC2', 'An IFF file, which is made of chunks.', 'FORM'),
+                children: chunkStart(
+                    data,
+                    { at: 0 },
+                    'EMC2: scripts for Dune II.',
+                    wholeFile ? 'High byte first. The whole file, these 8 bytes too, as Westwood’s script compiler wrote it.' : 'How much comes after these 8 bytes, high byte first.'
+                ).fields,
             },
             ...chunks.map((c) => {
                 if (c === ordr)
-                    return chunkField(
-                        c,
-                        `${entryCount} scripts`,
-                        entries.map((to, i) => field(typeName(i), c.start + i * 2, 2, `word ${to}`, 'Where its script starts in DATA.'))
-                    );
-                if (c === code) return chunkField(c, `${instructions.length.toLocaleString('en-US')} instructions`, instructionFields);
-                if (c === text) return chunkField(c, 'Messages', c.end > c.start ? [field('Messages', c.start, c.end - c.start, bytesLabel(c.end - c.start), 'Offsets, then the text.')] : []);
-                return chunkField(c, 'Not one the game reads', c.end > c.start ? [field('Data', c.start, c.end - c.start, bytesLabel(c.end - c.start))] : []);
+                    return chunkField(c, plural(entryCount, 'script'), 'Where each script starts, by the number of what it’s for.', starts.fields, [
+                        'Half an entry',
+                        'The last byte of a chunk with an odd size, which the game ignores.',
+                    ]);
+                if (c === code)
+                    return chunkField(c, plural(instructions.length, 'instruction'), 'The scripts themselves, as instructions that the game carries out one by one.', instructionFields, [
+                        'Not read',
+                        'The game never gets here.',
+                    ]);
+                if (c === text) return chunkField(c, 'Messages', 'What the scripts can say to the player.', [], ['Messages', 'Where each message starts, then their text.']);
+                return chunkField(c, 'Not one the game reads', 'Not a chunk that these scripts have, or one it has already, so the game skips it.', [], ['Contents', 'What the chunk holds.']);
             }),
+            ...(chunksEnd < formEnd ? [field('Not a chunk', chunksEnd, formEnd - chunksEnd, bytesLabel(formEnd - chunksEnd), 'What’s here isn’t a chunk, so the game stops before it.')] : []),
         ];
 
         const distinct = new Set(entries).size;

@@ -113,7 +113,11 @@ describe('voxels', () => {
         });
         expect(detect(data, null).id).toBe('hva');
         const frame = hva.parse(data, context()).fields.find((f) => f.name === 'Frame 0')!;
-        expect(frame.children![0].value).toBe('[0, 0, 0, 2.5] [0, 0, 0, 0] [0, 0, 0, 0]');
+        expect(frame.children![0].children!.map((f) => [f.name, f.value, f.raw])).toEqual([
+            ['New X', '2.5', '0 0 0 2.5'],
+            ['New Y', '0', '0 0 0 0'],
+            ['New Z', '0', '0 0 0 0'],
+        ]);
     });
 });
 
@@ -358,7 +362,7 @@ describe('small leftovers', () => {
         });
         const r = (await import('./shp-ts')).default.parse(data, context());
         const frame = r.fields.flatMap((f) => f.children ?? []).find((f) => f.name === 'Frame 1')!;
-        expect(frame.children!.find((f) => f.name === 'Radar color')!.value).toBe('#123456');
+        expect(frame.children!.find((f) => f.name === 'Color on the radar')!.value).toBe('#123456 (red 18, green 52, blue 86)');
     });
 });
 

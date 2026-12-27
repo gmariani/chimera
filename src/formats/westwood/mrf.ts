@@ -10,6 +10,7 @@ import type { Field, FormatParser, IndexedImage } from '../../core/types';
  * translucency table is 256 bytes saying which of the tables after it each
  * color uses (0xFF: none, it's drawn as it is), then one 256-byte table per
  * translucent color: what each color behind it turns into.
+ * See https://moddingwiki.shikadi.net/wiki/Westwood_Fading_Table.
  */
 
 const PURPOSES: Record<string, string> = {
@@ -56,7 +57,12 @@ const parser: FormatParser = {
         let frames: IndexedImage[];
         if (count === 1) {
             summary.push(['Kind', 'Fading: each color is replaced by another']);
-            fields = [{ name: 'Remap', offset: 0, length: 256, children: identity.map((i) => field(`Color ${i}`, i, 1, data[i])) }];
+            fields = [
+                {
+                    ...field('Remap', 0, 256, '256 colors', 'For each color of the palette, the one drawn in its place.'),
+                    children: identity.map((i) => field(`Color ${i}`, i, 1, data[i] === i ? `${i}: kept` : data[i], `What’s drawn where the screen has color ${i}.`, undefined, data[i])),
+                },
+            ];
             frames = [swatches(identity), swatches(data)];
         } else {
             const [selector, ...blends] = tables;
@@ -67,20 +73,33 @@ const parser: FormatParser = {
                     name: 'Which table each color uses',
                     offset: 0,
                     length: 256,
-                    note: '0xFF: none, the color is drawn as it is.',
-                    children: identity.map((i) => field(`Color ${i}`, i, 1, selector[i] === 0xff ? 'None' : `Table ${selector[i] + 1}`)),
+                    value: '256 colors',
+                    note: 'For each color of a picture, which of the tables after this one it’s drawn with. Most have none, and are drawn as they are.',
+                    children: identity.map((i) =>
+                        field(
+                            `Color ${i}`,
+                            i,
+                            1,
+                            selector[i] === 0xff ? 'None' : `Table ${selector[i] + 1}`,
+                            selector[i] === 0xff ? 'Drawn as it is.' : 'Not drawn itself: it changes the color already on the screen, through this table.',
+                            undefined,
+                            selector[i]
+                        )
+                    ),
                 },
                 ...blends.map((t, i) => ({
                     name: `Table ${i + 1}`,
                     offset: (i + 1) * 256,
                     length: 256,
                     value: users[i].length ? `for color ${users[i].join(', ')}` : 'unused',
-                    note: 'What each color behind turns into.',
-                    children: identity.map((c) => field(`Behind: ${c}`, (i + 1) * 256 + c, 1, t[c])),
+                    note: 'For each color already on the screen, what it turns into.',
+                    children: identity.map((c) => field(`Color ${c} behind`, (i + 1) * 256 + c, 1, t[c] === c ? `${c}: kept` : t[c], `What color ${c} on the screen turns into.`, undefined, t[c])),
                 })),
             ];
             frames = [swatches(identity), ...blends.map((t) => swatches(t))];
         }
+
+        if (data.length % 256) fields.push(field('Left over', count * 256, data.length % 256, `${data.length % 256} bytes`, 'Less than a whole table.'));
 
         return {
             title: 'Color remap tables (MRF)',

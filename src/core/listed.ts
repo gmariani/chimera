@@ -3,7 +3,7 @@ import { Budget } from './field-reader';
 import type { Field } from './types';
 
 /**
- * An archive's files as fields: each with its parts while there's room, then each by itself, then, when `rest` names
+ * A long list as fields, such as an archive's files: each with its parts while there's room, then each by itself, then, when `rest` names
  * them, the ones left as one field. That needs them to lie one after another, as a directory's entries do.
  */
 export class Listed {
@@ -27,7 +27,7 @@ export class Listed {
 
     add(whole: Field, parts: () => Field[]): void {
         if (this.fields.length >= this.most.files && this.rest) {
-            if (!this.more) this.fields.push((this.more = field(this.rest, whole.offset, 0, '', 'More of the same: an archive this big has more than are shown one by one.', this.term)));
+            if (!this.more) this.fields.push((this.more = field(this.rest, whole.offset, 0, '', 'More of the same: there are too many to show one by one.', this.term)));
             this.more.length = whole.offset + whole.length - this.more.offset;
             this.more.value = `${(++this.left).toLocaleString('en-US')} more`;
             return;
@@ -36,7 +36,7 @@ export class Listed {
             const inside = parts();
             if (inside.length) whole.children = inside;
             this.budget.take(whole);
-        } else whole.note = `${whole.note ?? ''} Its parts aren’t shown: the archive has too many files to show them all.`.trim();
+        } else whole.note = `${whole.note ?? ''} Its parts aren’t shown: there are too many to show them all.`.trim();
         this.fields.push(whole);
     }
 }

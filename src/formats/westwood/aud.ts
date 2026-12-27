@@ -1,6 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import { checkBytes } from '../../core/limits';
-import type { Field, FormatParser } from '../../core/types';
+import type { FormatParser } from '../../core/types';
 import { decodeIma, decodeWestwood, wav } from './adpcm';
 
 /**
@@ -12,10 +14,17 @@ import { decodeIma, decodeWestwood, wav } from './adpcm';
  * 33, Sonarc (SCOMP_SONARC in TD's SOUNDINT.H), but its decoder isn't in the
  * source EA released and no game file uses it, so it's read but not played. The games read the chunks the same
  * way whatever the compression (Red Alert's Sample_Copy), so plain PCM is in
- * chunks too. See https://moddingwiki.shikadi.net/wiki/Westwood_AUD_Format.
+ * chunks too. See https://moddingwiki.shikadi.net/wiki/Westwood_AUD_Format,
+ * whose names the fields' terms are.
  */
 
 export const AUD_COMPRESSION: Record<number, string> = { 0: 'None (PCM)', 1: 'Westwood ADPCM', 33: 'Sonarc', 99: 'IMA ADPCM' };
+const SOUND: Record<number, string> = {
+    0: 'The samples as they are.',
+    1: 'The samples in Westwood’s own ADPCM: codes for how each differs from the last, in 2 or 4 bits, or runs of the same one.',
+    33: 'Packed with Sonarc, whose workings were never published.',
+    99: 'The samples in IMA ADPCM: 4 bits for how each differs from the last.',
+};
 /** Westwood's Sonarc: listed by its sound library, its decoder never released. */
 const SONARC = 33;
 
@@ -49,7 +58,8 @@ const parser: FormatParser = {
         const room = checkBytes(Math.min(outSize, most), 'The sound');
         const pcm = sixteen ? new Int16Array(room >> 1) : new Uint8Array(room);
         const state = { index: 0, sample: 0 };
-        const chunks: Field[] = [];
+        const chunks = new Listed('More chunks', undefined, { fields: 25_000, files: 5_000 });
+        let count = 0;
         let at = 12;
         // In samples (bytes for 8-bit sound).
         let written = 0;
@@ -60,10 +70,10 @@ const parser: FormatParser = {
             const chunkSize = b.u16(at);
             const chunkOut = b.u16(at + 2);
             if (b.u32(at + 4) !== 0xdeaf) {
-                warnings.push(`Chunk ${chunks.length + 1} at offset ${at.toLocaleString('en-US')} is missing its 0xDEAF marker; stopped there.`);
+                warnings.push(`Chunk ${count + 1} at offset ${at.toLocaleString('en-US')} is missing its 0xDEAF marker; stopped there.`);
                 break;
             }
-            if (at + 8 + chunkSize > data.length) warnings.push(`Chunk ${chunks.length + 1} says it's ${bytesLabel(chunkSize)}, but only ${bytesLabel(data.length - at - 8)} are left.`);
+            if (at + 8 + chunkSize > data.length) warnings.push(`Chunk ${count + 1} says it's ${bytesLabel(chunkSize)}, but only ${bytesLabel(data.length - at - 8)} are left.`);
             const src = data.subarray(at + 8, at + 8 + chunkSize);
             const before = written;
             if (compression === 0) {
@@ -82,21 +92,33 @@ const parser: FormatParser = {
             claimed += chunkOut;
             // Once the sound's room is full, a chunk can't show what it makes; the header check covers that.
             const made = (written - before) * (sixteen ? 2 : 1);
-            if (!sonarc && made !== chunkOut && written < pcm.length) off.push({ index: chunks.length, says: chunkOut, made, short: chunkOut - made });
-            chunks.push({
-                name: `Chunk ${chunks.length + 1}`,
-                offset: at,
-                length: Math.min(8 + chunkSize, data.length - at),
-                value: `${bytesLabel(chunkSize)} → ${bytesLabel(chunkOut)}`,
-                children: [field('Compressed size', at, 2, chunkSize), field('Decoded size', at + 2, 2, chunkOut), field('Marker', at + 4, 4, '0x0000DEAF'), field('Data', at + 8, src.length)],
-            });
+            if (!sonarc && made !== chunkOut && written < pcm.length) off.push({ index: count, says: chunkOut, made, short: chunkOut - made });
+            const start = at;
+            const inFile = src.length;
+            chunks.add(
+                field(
+                    `Chunk ${++count}`,
+                    at,
+                    Math.min(8 + chunkSize, data.length - at),
+                    `${bytesLabel(chunkSize)} → ${bytesLabel(chunkOut)}`,
+                    'A short stretch of the sound. The game unpacks one after another as it plays.'
+                ),
+                () => {
+                    const r = new FieldReader(data, start);
+                    r.u16('Packed size', 'CompressedSize', { show: bytesLabel, note: 'How long the sound in this chunk is here.' });
+                    r.u16('Unpacked size', 'DecompressedSize', { show: bytesLabel, note: 'How long it is once unpacked.' });
+                    r.u32('Mark', 'Magic', { hex: true, note: 'Always 0x0000DEAF, so a player can tell it’s at the start of a chunk.' });
+                    r.bytes('Sound', undefined, inFile, SOUND[compression]);
+                    return r.fields;
+                }
+            );
             at = Math.min(at + 8 + chunkSize, data.length);
         }
-        if (!chunks.length) warnings.push('There are no chunks: the sound has to follow the header in chunks, each marked 0xDEAF.');
+        if (!count) warnings.push('There are no chunks: the sound has to follow the header in chunks, each marked 0xDEAF.');
         // Westwood's IMA encoder drops the last sample of a sound with an odd number of them (it would take half a byte), but counts
         // it in the last chunk's size: one sample (2 bytes; 1 when the header's count is odd too) short there is how the games' files are.
         const last = off.at(-1);
-        if (compression === 99 && last?.index === chunks.length - 1 && (last.short === 2 || last.short === 1)) off.pop();
+        if (compression === 99 && last?.index === count - 1 && (last.short === 2 || last.short === 1)) off.pop();
         if (off.length) {
             const f = off[0];
             const what = `chunk ${f.index + 1} says ${f.says.toLocaleString('en-US')} bytes but makes ${f.made.toLocaleString('en-US')}`;
@@ -107,33 +129,41 @@ const parser: FormatParser = {
                     : `${off.length.toLocaleString('en-US')} chunks don't decode to the size they give (the first: ${what}).${plain}`
             );
         }
-        if (chunks.length && claimed !== outSize && outSize <= most) warnings.push(`The header says the sound is ${bytesLabel(outSize)}, but its chunks add up to ${bytesLabel(claimed)}.`);
+        if (count && claimed !== outSize && outSize <= most) warnings.push(`The header says the sound is ${bytesLabel(outSize)}, but its chunks add up to ${bytesLabel(claimed)}.`);
         // Sonarc isn't decoded: its length is what the header says it decodes to.
         const seconds = sonarc ? outSize / ((flagSixteen ? 2 : 1) * rate * channels) : written / (rate * channels);
 
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            'AUDHeaderType',
+            () => {
+                r.u16('Samples per second', 'Rate', { note: 'How often the sound was measured.' });
+                r.u32('Size', 'Size', { show: bytesLabel, note: 'How much comes after this header.' });
+                r.u32('Unpacked size', 'UncompSize', { show: bytesLabel, note: 'How long the whole sound is once unpacked.' });
+                r.bits(
+                    'Options',
+                    'Flags',
+                    1,
+                    [
+                        [0, 1, 'Stereo', 'Flags', 'Two channels, their samples taking turns.'],
+                        [1, 1, '16-bit', 'Flags', 'Each sample is 16 bits once unpacked; 8 without this.'],
+                    ],
+                    'What the samples are.'
+                );
+                r.pick('Packed with', 'AudioType', 1, AUD_COMPRESSION, 'How the sound in the chunks is packed.');
+            },
+            'What the sound is.'
+        );
         return {
             title: 'Audio (AUD)',
             summary: [
                 ['Length', `${seconds.toFixed(2)} s`],
                 ['Format', `${rate.toLocaleString('en-US')} Hz, ${channels === 2 ? 'stereo' : 'mono'}, ${sixteen || (sonarc && flagSixteen) ? 16 : 8}-bit`],
                 ['Compression', AUD_COMPRESSION[compression]],
-                ['Chunks', chunks.length.toLocaleString('en-US')],
+                ['Chunks', count.toLocaleString('en-US')],
             ],
-            fields: [
-                {
-                    name: 'Header',
-                    offset: 0,
-                    length: 12,
-                    children: [
-                        field('Sample rate', 0, 2, `${rate} Hz`),
-                        field('Compressed size', 2, 4, bytesLabel(size), 'Everything after this header.'),
-                        field('Decoded size', 6, 4, bytesLabel(outSize)),
-                        field('Flags', 10, 1, flags, 'Bit 0: stereo. Bit 1: 16-bit.'),
-                        field('Compression', 11, 1, compression, AUD_COMPRESSION[compression]),
-                    ],
-                },
-                { name: `Chunks (${chunks.length})`, offset: 12, length: at - 12, note: 'The game streams sound in small chunks, each decoded in turn.', children: chunks },
-            ],
+            fields: [...r.fields, ...chunks.fields],
             preview: sonarc ? undefined : { kind: 'audio', wav: wav(pcm.subarray(0, written), rate, channels), sampleRate: rate, channels, bits: sixteen ? 16 : 8, seconds },
             // Anything after the last chunk (or from a chunk without its marker) isn't sound; the usual checks look at it.
             end: at,

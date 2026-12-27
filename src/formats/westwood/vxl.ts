@@ -1,8 +1,12 @@
+import { laidOut } from '../../core/blocks';
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Field, FormatParser, IndexedImage, ParseContext, VoxelPart } from '../../core/types';
 import { Links } from '../links';
 import { Ini } from '../ini-sections';
-import { decodeVxl, LIMB_HEADER, readHva, VXL_HEADER, type Limb } from './voxel-data';
+import { decodeVxl, readHva, TAILER, transformFields, type Limb, type Vxl } from './voxel-data';
+import { paletteField } from './vga';
 import { normalTable } from './voxel-normals';
 import { VOXELS_PER_CELL } from './voxel-sprite';
 import { maxOf } from '../../core/math';
@@ -22,7 +26,8 @@ import { maxOf } from '../../core/math';
  * https://github.com/OpenRA/OpenRA): the 802-byte header, the 28-byte limb
  * headers, the spans and the 92-byte tailers. What the voxels and normals mean
  * is from ModEnc's page (https://modenc.renegadeprojects.com/VXL). Checked
- * against TS's and RA2's models.
+ * against TS's and RA2's models. The fields' terms are XCC's names for them
+ * (misc/cc_structures.h, GPL 3: https://github.com/OlafvdSpek/xcc).
  */
 
 /** Each limb seen four ways: from above, the front, the side, and from above at an angle as in the game. */
@@ -110,11 +115,172 @@ function parts(file: string, data: Uint8Array, find: ParseContext['find'], links
     };
 }
 
+/** One part's voxels: where each column of them starts and ends, then the columns. */
+function limbBody(data: Uint8Array, l: Limb, body: number, tailers: number, room: number): Field[] {
+    const b = new Bytes(data);
+    const [sx, sy, sz] = l.size;
+    const columns = sx * sy;
+    const [starts, ends, spans] = [0, 4, 8].map((o) => body + b.u32(l.tailer + o));
+    if (!columns || starts + columns * 4 > tailers || ends + columns * 4 > tailers || spans > tailers) return [];
+    const name = (i: number) => `Column ${i % sx}, ${Math.floor(i / sx)}`;
+    const table = (title: string, at: number, term: string, note: string, each: string): Field => {
+        const list = new Listed('More columns', undefined, { fields: room, files: room });
+        for (let i = 0; i < columns; i++) {
+            const v = b.u32(at + i * 4);
+            list.add(field(name(i), at + i * 4, 4, v === 0xffffffff ? 'Empty' : `Byte ${n(spans + v)}`, v === 0xffffffff ? 'There are no voxels in this column.' : each, undefined, v | 0), () => []);
+        }
+        return { ...field(`${l.name}: ${title}`, at, columns * 4, `${n(columns)} columns`, note, term), children: list.fields };
+    };
+    const used: [column: number, from: number, to: number][] = [];
+    for (let i = 0; i < columns; i++) {
+        const from = b.u32(starts + i * 4);
+        const to = b.u32(ends + i * 4);
+        if (from !== 0xffffffff && to >= from && spans + to < tailers) used.push([i, spans + from, spans + to + 1]);
+    }
+    used.sort((x, y) => x[1] - y[1]);
+    const end = used.reduce((m, u) => Math.max(m, u[2]), spans);
+    const list = new Listed('More columns', undefined, { fields: room * 4, files: room });
+    for (const [i, from, to] of used)
+        list.add(field(name(i), from, to - from, bytesLabel(to - from), `The voxels above one point of the part’s floor, from the bottom up. The part is ${sz} high.`), () => {
+            const r = new FieldReader(data, from);
+            let z = 0;
+            while (r.at < to) {
+                const skip = data[r.at];
+                const count = data[r.at + 1] ?? 0;
+                r.group(
+                    'Run',
+                    undefined,
+                    () => {
+                        r.u8('Empty', undefined, { note: 'How many empty places to leave before these voxels.' });
+                        if (r.at < to) r.u8('Voxels', undefined, { note: 'How many voxels there are here.' });
+                        z += skip;
+                        const size = Math.min(count * 2, to - r.at);
+                        r.bytes('Colors and directions', undefined, size, 'Two bytes for each voxel: its color, then which way its surface faces.');
+                        if (r.at < to) r.u8('Voxels again', undefined, { note: 'The same count again. A reader going up the column skips it.' });
+                        const text = count ? `${count} voxel${count === 1 ? '' : 's'}, ${z} up` : 'Empty to the top';
+                        z += count;
+                        return text;
+                    },
+                    'Empty places, then the voxels above them.'
+                );
+            }
+            return r.fields;
+        });
+    return [
+        table(
+            'where each column starts',
+            starts,
+            'span_start_ofs',
+            'The part is stored as upright columns, one for each point of its floor. This says where each starts.',
+            'Where the column’s first byte is. It’s stored as a count from the part’s first column.'
+        ),
+        table('where each column ends', ends, 'span_end_ofs', 'Where the last byte of each column is.', 'Where the column’s last byte is.'),
+        ...(end > spans
+            ? [
+                  {
+                      ...field(`${l.name}: voxels`, spans, end - spans, `${n(l.count)} voxels`, 'The part’s columns, one after another.', 'span_data_ofs'),
+                      children: laidOut(data, list.fields, spans, end),
+                  },
+              ]
+            : []),
+    ];
+}
+
+/** The whole file: its header, a header for each part, the voxels, and a closing record for each part. */
+function structure(data: Uint8Array, vxl: Vxl): Field[] {
+    const { limbs, body, bodySize, tailerCount } = vxl;
+    const r = new FieldReader(data, 0);
+    r.group(
+        'Header',
+        't_vxl_header',
+        () => {
+            r.fixed('Signature', 'id', 16, '“Voxel Animation”: a voxel model of Tiberian Sun or Red Alert 2.');
+            r.u32('Palettes', 'one', { note: 'Always 1.' });
+            r.u32('Parts', 'c_section_headers', { note: 'How many parts the model has, each a box of voxels that can move by itself.' });
+            r.u32('Closing records', 'c_section_tailers', { note: 'How many records come after the voxels: one for each part.' });
+            r.u32('Size of the voxels', 'size', { show: bytesLabel, note: 'How long the part of the file with the voxels is.' });
+            r.u8('First owner’s color', undefined, { note: 'The palette’s first color that’s swapped for the owner’s.' });
+            r.u8('Last owner’s color', undefined, { note: 'The last one.' });
+            r.push(
+                paletteField(
+                    data,
+                    r.at,
+                    256,
+                    'Palette',
+                    'palet',
+                    'The colors the artist saw. The games don’t use it: they draw with their own palette for units.',
+                    data.subarray(34, 802).some((v) => v > 63)
+                )
+            );
+            r.at += 768;
+        },
+        'What the model is made of.'
+    );
+    for (const l of limbs)
+        r.group(
+            `Part: ${l.name}`,
+            't_vxl_section_header',
+            () => {
+                r.fixed('Name', 'id', 16, 'The part’s name, which the animation of the model (.hva) calls it too.');
+                r.u32('Number', 'section_i', { note: 'Which part this is, counting from 0.' });
+                r.u32('Unknown', 'one', { note: 'Always 1.' });
+                r.u32('Unknown', 'zero', { note: 'Always 0.' });
+            },
+            'One part of the model, such as its body or turret.'
+        );
+    const room = Math.max(50, Math.floor(1500 / limbs.length));
+    const tailers = body + bodySize;
+    const bodies = limbs.flatMap((l) => limbBody(data, l, body, tailers, room));
+    if (bodySize) r.push({ ...field('Voxels', body, bodySize, bytesLabel(bodySize), 'Every part’s voxels, column by column.'), children: laidOut(data, bodies, body, tailers) });
+    r.at = tailers;
+    limbs.slice(0, tailerCount).forEach((l) =>
+        r.group(
+            `Shape: ${l.name}`,
+            't_vxl_section_tailer',
+            () => {
+                const place = (v: number) => `Byte ${n(body + v)}`;
+                r.u32('Where its columns start', 'span_start_ofs', {
+                    show: place,
+                    note: 'The table saying where each column of the part starts. It’s stored as a count from the start of all the parts’ voxels.',
+                });
+                r.u32('Where they end', 'span_end_ofs', { show: place, note: 'The table saying where each column ends.' });
+                r.u32('Where the voxels are', 'span_data_ofs', { show: place, note: 'Where the part’s first column is.' });
+                r.f32('Scale', 'scale', { note: 'What the animation’s distances are multiplied by. Westwood’s models have 1/12.' });
+                r.push({
+                    ...field('Place', r.at, 48, '3 rows of 4 numbers', 'How the part is turned, sized and moved, in the same form as in the model’s animation (.hva).', 'transform'),
+                    children: transformFields(data, r.at),
+                });
+                r.at += 48;
+                for (const [end, term] of [
+                    ['least', 'min'],
+                    ['greatest', 'max'],
+                ])
+                    for (const axis of ['x', 'y', 'z'])
+                        r.f32(`Box, ${end} ${axis.toUpperCase()}`, `${axis}_${term}_scale`, { note: `One side of the box the voxels fill. The part is stretched to fit it.` });
+                r.u8('Width', 'cx', { note: 'How many voxels the part is along X.' });
+                r.u8('Depth', 'cy', { note: 'How many it is along Y.' });
+                r.u8('Height', 'cz', { note: 'How many it is along Z, upward.' });
+                r.pick(
+                    'Directions',
+                    'unknown',
+                    1,
+                    { 2: 'Tiberian Sun’s 36', 4: 'Red Alert 2’s 244' },
+                    'Which list of directions the voxels’ surfaces use. The light on each voxel comes from the way it faces.'
+                );
+                return l.size.join(' × ');
+            },
+            'How big the part is and where its voxels are.'
+        )
+    );
+    // Records past the parts there are, which the parser warns about.
+    if (tailerCount > limbs.length) r.bytes('More closing records', undefined, (tailerCount - limbs.length) * TAILER, 'Records for parts the file doesn’t have.');
+    return r.fields;
+}
+
 const parser: FormatParser = {
     parse(data, context) {
-        const b = new Bytes(data);
         const vxl = decodeVxl(data);
-        const { limbs, body, bodySize, tailerCount } = vxl;
+        const { limbs, tailerCount } = vxl;
         const warnings: string[] = [];
         if (tailerCount !== limbs.length) warnings.push(`${limbs.length} limb headers but ${tailerCount} tailers.`);
 
@@ -142,47 +308,7 @@ const parser: FormatParser = {
             }
         }
 
-        const floats = (at: number, n: number) => Array.from({ length: n }, (_, i) => +b.f32(at + i * 4).toFixed(3)).join(', ');
-        const fields: Field[] = [
-            {
-                name: 'Header',
-                offset: 0,
-                length: VXL_HEADER,
-                children: [
-                    field('ID', 0, 16, 'Voxel Animation'),
-                    field('Palettes', 16, 4, b.u32(16)),
-                    field('Limbs', 20, 4, limbs.length),
-                    field('Tailers', 24, 4, tailerCount),
-                    field('Body size', 28, 4, bytesLabel(bodySize)),
-                    field('Remap start', 32, 1, vxl.remap[0], "The palette range recolored to the owner's color."),
-                    field('Remap end', 33, 1, vxl.remap[1]),
-                    field('Palette', 34, 768, undefined, 'Unused by the games, which draw voxels with the unit palette.'),
-                ],
-            },
-            ...limbs.map((l, i) => ({
-                name: `Limb header ${i}: ${l.name}`,
-                offset: VXL_HEADER + i * LIMB_HEADER,
-                length: LIMB_HEADER,
-                children: [field('Name', VXL_HEADER + i * LIMB_HEADER, 16, l.name), field('Number', VXL_HEADER + i * LIMB_HEADER + 16, 4, b.u32(VXL_HEADER + i * LIMB_HEADER + 16))],
-            })),
-            field('Body', body, bodySize, bytesLabel(bodySize), "Each limb's column offsets and spans."),
-            ...limbs.map((l, i) => ({
-                name: `Limb tailer ${i}: ${l.name}`,
-                offset: l.tailer,
-                length: 92,
-                children: [
-                    field('Span starts', l.tailer, 4, b.u32(l.tailer), 'From the start of the body.'),
-                    field('Span ends', l.tailer + 4, 4, b.u32(l.tailer + 4)),
-                    field('Span data', l.tailer + 8, 4, b.u32(l.tailer + 8)),
-                    field('Scale', l.tailer + 12, 4, +l.scale.toFixed(4)),
-                    field('Transform', l.tailer + 16, 48, floats(l.tailer + 16, 12), '3 × 4, row by row.'),
-                    field('Minimum bounds', l.tailer + 64, 12, floats(l.tailer + 64, 3)),
-                    field('Maximum bounds', l.tailer + 76, 12, floats(l.tailer + 76, 3)),
-                    field('Size', l.tailer + 88, 3, l.size.join(' × ')),
-                    field('Normals', l.tailer + 91, 1, l.normals === 2 ? 'TS (36 directions)' : l.normals === 4 ? 'RA2 (244 directions)' : l.normals),
-                ],
-            })),
-        ];
+        const fields = structure(data, vxl);
 
         const ownPalette = vxl.palette.some((v) => v) ? vxl.palette : undefined;
         const frameCount = maxOf(all.map((p) => p.frames));

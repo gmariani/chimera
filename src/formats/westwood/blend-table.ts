@@ -70,7 +70,9 @@ const parser: FormatParser = {
                 a * 256,
                 256,
                 at(a, a) === a ? 'its blends with colors 0 to 255' : `the same as color ${at(a, a)}`,
-                at(a, a) < a ? `Blended with itself it gives ${at(a, a)}: in the palette the table was made from, the two are the same color.` : undefined
+                at(a, a) < a
+                    ? `Blended with itself it gives ${at(a, a)}: in the palette the table was made from, the two are the same color.`
+                    : `The color for each pair of color ${a} and another, from 0 to 255, one byte each.`
             )
         );
         const use = USES[(context.name ?? '').toLowerCase()];

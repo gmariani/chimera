@@ -1,4 +1,7 @@
+import { laidOut, sharers, someOf } from '../../core/blocks';
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Field, FormatParser, IndexedImage } from '../../core/types';
 
 /**
@@ -11,7 +14,15 @@ import type { Field, FormatParser, IndexedImage } from '../../core/types';
  * Tiberian Sun's own fonts (8point.fnt) use the same blocks, but mark the
  * header 2, 0 instead of 0, 5, store a byte per pixel, and count each
  * character's offset from the data block.
+ *
+ * See https://moddingwiki.shikadi.net/wiki/Westwood_Font_Format_v3 and
+ * https://moddingwiki.shikadi.net/wiki/Westwood_Font_Format_v4. The fields'
+ * terms are the first's; the second, from Renegade's code, names the same ones
+ * differently.
  */
+
+/** A character's number, and what it looks like when it's one everyone has. */
+const charName = (c: number) => `Character ${c}${c > 32 && c < 127 ? ` “${String.fromCharCode(c)}”` : c === 32 ? ' (space)' : ''}`;
 
 /** 15 shades of white for the font's colors, so the preview reads as text. */
 function fontPalette(): Uint8Array {
@@ -28,14 +39,17 @@ const parser: FormatParser = {
         const widthBlock = b.u16(8);
         const dataBlock = b.u16(10);
         const heightBlock = b.u16(12);
-        const count = (widthBlock - offsetBlock) / 2;
+        // A place, 2 bytes, for each character, up to where the widths start.
+        const count = (widthBlock - offsetBlock) >> 1;
+        if (count < 1) throw new Error('This isn’t a font: its table of widths should come after the one saying where each character is, but starts before it.');
         const maxHeight = b.u8(info + 4);
         const maxWidth = b.u8(info + 5);
         const eightBit = b.u8(2) === 2;
         const warnings: string[] = [];
 
         const frames: IndexedImage[] = [];
-        const glyphs: Field[] = [];
+        const places: number[] = [];
+        const sizes: [width: number, rows: number, length: number][] = [];
         for (let c = 0; c < count; c++) {
             // TS's offsets count from the data block; TD's and RA's from the start of the file.
             const at = (eightBit ? dataBlock : 0) + b.u16(offsetBlock + c * 2);
@@ -52,9 +66,91 @@ const parser: FormatParser = {
                 }
             }
             frames.push({ width: Math.max(width, 1), height: maxHeight, pixels });
-            const label = c >= 33 && c < 127 ? ` "${String.fromCharCode(c)}"` : '';
-            if (width && rows) glyphs.push(field(`Character ${c}${label}`, at, stride * rows, `${width} × ${rows}`, top ? `${top} rows down.` : undefined));
+            places.push(at);
+            sizes.push([width, rows, stride * rows]);
         }
+
+        const r = new FieldReader(data, 0);
+        const place = (v: number) => `Byte ${n(v)}`;
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                r.u16('Size', 'Size', { show: bytesLabel, note: 'How long the whole file is.' });
+                r.pick('Kind of font', 'CompMethod', 1, { 0: '4 bits per pixel (TD, RA)', 2: '8 bits per pixel (TS)' }, 'How the characters’ pixels are stored.');
+                r.u8('Parts', 'NumBlks', { note: '5 in Tiberian Dawn and Red Alert, for the five places after this. 0 in Tiberian Sun.' });
+                r.u16('Where the sizes are', 'InfoBlk', { show: place, note: 'From the start of the file, as all the places here are.' });
+                r.u16('Where the places are', 'OffsetBlk', { show: place, note: 'The table saying where each character’s pixels are.' });
+                r.u16('Where the widths are', 'WidthBlk', { show: place, note: 'The table of each character’s width.' });
+                r.u16('Where the pixels are', 'DataBlk', {
+                    show: place,
+                    note: eightBit ? 'The characters’ places are counted from here.' : 'Where the first character’s pixels are. The game doesn’t need it.',
+                });
+                r.u16('Where the heights are', 'HeightBlk', { show: place, note: 'The table of each character’s height.' });
+            },
+            'What kind of font it is, and where each part of it starts.'
+        );
+        const i = new FieldReader(data, info);
+        i.group(
+            'Largest sizes',
+            '_FontInfo',
+            () => {
+                if (eightBit) i.bytes('Unknown', 'huh', 4, 'Always 0, and the game doesn’t read it. Red Alert’s source names it “huh”.');
+                else {
+                    i.bytes('Unknown', 'Unknown', 3, 'Always 18, 16 and 0. The game doesn’t read them.');
+                    i.u8('Last character', 'NrOfChars', { note: 'The number of the last character. The game doesn’t read it.' });
+                }
+                i.u8('Height', 'MaxHeight', { note: 'The tallest character’s height, which is a line’s height, in pixels.' });
+                i.u8('Width', 'MaxWidth', { note: 'The widest character’s width, in pixels.' });
+            },
+            'How big the biggest characters are.'
+        );
+        const table = (name: string, at: number, size: number, note: string, each: (c: number) => Field): Field => {
+            const list = new Listed('More characters');
+            for (let c = 0; c < count; c++) list.add(each(c), () => []);
+            return { ...field(name, at, count * size, `${n(count)} characters`, note), children: list.fields };
+        };
+        const blocks = [
+            ...i.fields,
+            table(
+                'Where each character is',
+                offsetBlock,
+                2,
+                `Where each character’s pixels start${eightBit ? ', stored as a count from where the pixels start' : ''}. Characters that look the same share one place.`,
+                (c) => field(charName(c), offsetBlock + c * 2, 2, `Byte ${n(places[c])}`, 'Where its pixels start, from the start of the file.', undefined, b.u16(offsetBlock + c * 2))
+            ),
+            table('Widths', widthBlock, 1, 'How wide each character is.', (c) => field(charName(c), widthBlock + c, 1, sizes[c][0], 'Its width, in pixels.')),
+            table('Heights', heightBlock, 2, 'How far down each character starts, and how tall it is.', (c) =>
+                field(
+                    charName(c),
+                    heightBlock + c * 2,
+                    2,
+                    `${sizes[c][1]} tall, ${b.u8(heightBlock + c * 2)} down`,
+                    'One byte for the empty rows above it, then one for the rows that are stored, in pixels.',
+                    undefined,
+                    `${b.u8(heightBlock + c * 2)} ${sizes[c][1]}`
+                )
+            ),
+        ];
+        // Characters that look the same share their pixels.
+        const glyphs = new Listed(null);
+        for (const [at, all] of sharers(places)) {
+            const users = all.filter((c) => sizes[c][2] > 0);
+            if (!users.length) continue;
+            const first = users[0];
+            const length = Math.max(...users.map((c) => sizes[c][2]));
+            glyphs.add(
+                field(
+                    `${charName(first)}: pixels`,
+                    at,
+                    length,
+                    `${sizes[first][0]} × ${sizes[first][1]}`,
+                    `What it looks like, row by row, ${eightBit ? 'a byte per pixel' : 'two pixels per byte, the left one in the low half'}.${users.length > 1 ? ` Also used by character${users.length > 2 ? 's' : ''} ${someOf(users.slice(1))}.` : ''}`
+                ),
+                () => []
+            );
+        }
+        blocks.push(...glyphs.fields);
 
         return {
             title: 'Font',
@@ -63,39 +159,7 @@ const parser: FormatParser = {
                 ['Largest', `${maxWidth} × ${maxHeight}`],
                 ['Colors', eightBit ? '8-bit (Tiberian Sun)' : '4-bit: 15 shades plus transparent'],
             ],
-            fields: [
-                {
-                    name: 'Header',
-                    offset: 0,
-                    length: 14,
-                    children: [
-                        field('File size', 0, 2, bytesLabel(b.u16(0))),
-                        field('Format', 2, 1, b.u8(2), '0: 4 bits per pixel (TD, RA). 2: 8 bits (TS).'),
-                        field('Blocks', 3, 1, b.u8(3), '5 in TD and RA; 0 in TS.'),
-                        field('Info block', 4, 2, info),
-                        field('Offset block', 6, 2, offsetBlock),
-                        field('Width block', 8, 2, widthBlock),
-                        field('Data block', 10, 2, dataBlock),
-                        field('Height block', 12, 2, heightBlock),
-                    ],
-                },
-                {
-                    name: 'Info',
-                    offset: info,
-                    length: 6,
-                    children: [
-                        field('Unknown', info, 3, undefined, 'TD reads nothing here: its font code and its text printer (SET_FONT.CPP, TXTPRNT.ASM) read only the largest height and width.'),
-                        field('Last character', info + 3, 1, b.u8(info + 3)),
-                        field('Largest height', info + 4, 1, maxHeight),
-                        field('Largest width', info + 5, 1, maxWidth),
-                    ],
-                },
-                field('Offsets', offsetBlock, count * 2, `${count} characters`, eightBit ? "Where each character's pixels start, from the data block." : "Where each character's pixels start."),
-                field('Widths', widthBlock, count, undefined, 'One byte per character, in pixels.'),
-                field('Heights', heightBlock, count * 2, undefined, 'Two bytes per character: blank rows above it, then its height.'),
-                // TD and RA put the heights after the pixels; TS puts them before.
-                { name: 'Pixels', offset: dataBlock, length: (heightBlock > dataBlock ? heightBlock : data.length) - dataBlock, children: glyphs },
-            ],
+            fields: [...r.fields, ...laidOut(data, blocks, r.at, data.length)],
             // TS's 8-bit glyphs are in the game palette's colors.
             preview: { kind: 'images', frames, palette: frames.some((f) => f.pixels.some((p) => p > 15)) ? undefined : fontPalette(), transparentIndex: 0 },
             warnings,

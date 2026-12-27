@@ -1,4 +1,5 @@
 import { field } from '../../core/bytes';
+import { h } from '../../core/field-reader';
 import type { Field, FormatParser, Parsed } from '../../core/types';
 import { duneCfgValues, sniffDuneCfg, sniffDuneOptions } from './sniff';
 
@@ -25,7 +26,8 @@ import { duneCfgValues, sniffDuneCfg, sniffDuneOptions } from './sniff';
  * 1.07 alike), in the first of its Borland overlays (code that loads only when it's called): it
  * reads the file into DS:0x8FBB, then checks the graphics and music settings
  * with two switches, whose jump tables are the last 22 bytes of that overlay.
- * No code anywhere in the program reads bytes 6 and 7.
+ * No code anywhere in the program reads bytes 6 and 7. The fields' terms are
+ * OpenDUNE's names (DuneCfg and GameCfg in src/config.h).
  */
 
 /** The music and sound-effect drivers, by number: the file, the music it plays, and the card. */
@@ -86,18 +88,35 @@ function duneCfg(data: Uint8Array): Parsed {
         voiceName = `${voice}: not in the list`;
     } else voiceName = voice ? `${voice}: ${VOICE_DRIVERS[voice][1]} (${VOICE_DRIVERS[voice][0]})` : '0: None';
 
-    const stored = (i: number, name: string, value: string | number, note?: string) => field(name, i, 1, value, `Stored as ${data[i]} (the value plus ${7 - i}, XOR 0xA5).${note ? ` ${note}` : ''}`);
+    const stored = (i: number, name: string, term: string, value: string | number, note: string) =>
+        field(name, i, 1, value, `${note} It’s hidden lightly: stored as ${data[i]}, which is the value plus ${7 - i}, XOR 0xA5.`, term, h(data[i], 2));
     const fields: Field[] = [
-        stored(0, 'Graphics', graphics, 'The game takes 7, 8, 10, 11 or 12, and none of them changes anything: it sets the same graphics mode for each.'),
-        stored(1, 'Music driver', driver(music, 'music'), swapped.trim() || undefined),
-        stored(2, 'Sound effects driver', driver(sound, 'sound effects')),
-        stored(3, 'Voice driver', voiceName, 'For the digitized speech.'),
-        stored(4, 'Use the mouse', onOff(mouse)),
-        stored(5, 'Use extended memory (XMS)', onOff(xms), 'Without it, the game turns the voices off.'),
-        stored(6, 'Unused', unknown6, 'Counted in the checksum, but nothing in the game reads it.'),
-        stored(7, 'Unused', unknown7, 'Counted in the checksum, but nothing in the game reads it.'),
-        field('Language', 8, 1, language < LANGUAGES.length ? `${language}: ${LANGUAGES[language]}` : language, 'Stored as it is. Which .ENG, .FRE or .GER files the game reads.'),
-        field('Checksum', 9, 1, data[9], checksum === data[9] ? 'The sum of the 8 settings, XOR 0xA5: it matches.' : `The sum of the 8 settings, XOR 0xA5, is ${checksum}.`),
+        stored(0, 'Graphics', 'graphicDrv', graphics, 'The game takes 7, 8, 10, 11 or 12, and none of them changes anything: it sets the same graphics mode for each.'),
+        stored(1, 'Music driver', 'musicDrv', driver(music, 'music'), `Which sound card plays the music.${swapped}`),
+        stored(2, 'Sound effects driver', 'soundDrv', driver(sound, 'sound effects'), 'Which sound card plays the sound effects.'),
+        stored(3, 'Voice driver', 'voiceDrv', voiceName, 'Which sound card plays the recorded speech.'),
+        stored(4, 'Use the mouse', 'useMouse', onOff(mouse), 'Whether the game looks for a mouse.'),
+        stored(5, 'Use extended memory (XMS)', 'useXMS', onOff(xms), 'Whether the game may use memory above the first megabyte. Without it, the game turns the voices off.'),
+        stored(6, 'Unused', 'variable_0006', unknown6, 'Counted in the checksum, but nothing in the game reads it.'),
+        stored(7, 'Unused', 'variable_0007', unknown7, 'Counted in the checksum, but nothing in the game reads it.'),
+        field(
+            'Language',
+            8,
+            1,
+            language < LANGUAGES.length ? `${language}: ${LANGUAGES[language]}` : language,
+            'Which .ENG, .FRE or .GER files the game reads. This one isn’t hidden.',
+            'language',
+            language
+        ),
+        field(
+            'Checksum',
+            9,
+            1,
+            data[9],
+            `The sum of the 8 settings, XOR 0xA5, which shows that they’re whole. ${checksum === data[9] ? 'It matches.' : `It should be ${checksum}.`}`,
+            'checksum',
+            data[9]
+        ),
     ];
     return {
         title: 'Settings (Dune II DUNE.CFG)',
@@ -120,11 +139,11 @@ function options(data: Uint8Array): Parsed {
     const [music, sounds, speed, hints, scroll] = [0, 1, 2, 3, 4].map(value);
     // Only values the game writes get here (the sniffer takes nothing else): each on or off, and the speed 0 to 4.
     const fields = [
-        field('Music', 0, 2, onOff(music)),
-        field('Sounds', 2, 2, onOff(sounds)),
-        field('Game speed', 4, 2, `${speed}: ${SPEEDS[speed]}`, '0 (slowest) to 4 (fastest).'),
-        field('Hints', 6, 2, onOff(hints)),
-        field('Auto-scroll', 8, 2, onOff(scroll), 'Scrolling the map when the mouse reaches its edge.'),
+        field('Music', 0, 2, onOff(music), 'Whether the game plays music.', 'music', music),
+        field('Sounds', 2, 2, onOff(sounds), 'Whether the game plays sound effects and voices.', 'sounds', sounds),
+        field('Game speed', 4, 2, `${speed}: ${SPEEDS[speed]}`, 'How fast the game runs, from 0 (slowest) to 4 (fastest).', 'gameSpeed', speed),
+        field('Hints', 6, 2, onOff(hints), 'Whether the game explains things as they come up.', 'hints', hints),
+        field('Auto-scroll', 8, 2, onOff(scroll), 'Whether the map scrolls when the mouse reaches its edge.', 'autoScroll', scroll),
     ];
     return {
         title: 'Game options (Dune II OPTIONS.CFG)',

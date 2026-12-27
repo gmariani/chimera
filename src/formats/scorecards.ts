@@ -83,15 +83,15 @@ export const SCORECARDS: Record<string, Scorecard> = {
     vpl: { depth: 'solid', checked: 'real files', reads: 'every table', against: games },
     hva: { depth: 'solid', checked: 'real files', reads: 'every frame’s matrices', against: games },
     wav: { depth: 'solid', checked: 'reference', reads: 'PCM, IMA ADPCM and Microsoft ADPCM', missing: 'other codecs are named, not played', against: 'FFmpeg, and the games’ files' },
-    csf: { depth: 'solid', checked: 'real files', reads: 'every label and value', against: 'RA2’s' },
+    csf: { depth: 'solid', checked: 'real files', reads: 'every label, its text and any extra value', against: 'RA2’s' },
     loc: { depth: 'solid', checked: 'real files', reads: 'every record, key and value', against: 'the Remastered Collection’s' },
     gaba: { depth: 'solid', checked: 'real files', reads: 'every sound’s entry', against: 'RA2’s' },
     bag: { depth: 'solid', checked: 'real files', reads: 'every sound, with its index', against: 'RA2’s' },
     bink: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'Bink and Bink 2: the header and frame index; decoded by FFmpeg',
-        missing: 'the frames’ own structure isn’t mapped',
+        reads: 'Bink and Bink 2: the header, frame index, and each frame’s sound and picture packets; decoded by FFmpeg',
+        missing: 'what’s inside the packets isn’t mapped, and only the first 2,000 frames are broken down',
         against: 'FFmpeg and RAD’s player, and the games’ movies',
     },
     'fnt-d2k': {
@@ -478,7 +478,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'other builds’ recordings, whose layout differs',
         against: 'TD’s RECORD.BIN, the one at hand',
     },
-    ini: { depth: 'thorough', checked: 'real files', reads: 'every section and entry; rules.ini as a table', against: games },
+    ini: { depth: 'thorough', checked: 'real files', reads: 'every line; what the lists in Dune II, TD, RA, TS and RA2 missions mean; rules.ini as a table', against: games },
     text: {
         depth: 'solid',
         checked: 'real files',

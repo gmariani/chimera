@@ -1,4 +1,5 @@
-import { Bytes } from '../../core/bytes';
+import { Bytes, field } from '../../core/bytes';
+import type { Field } from '../../core/types';
 import { hvaLayout } from './sniff';
 
 /**
@@ -110,4 +111,29 @@ export function readHva(data: Uint8Array): Hva | null {
     const at = 24 + sections * 16;
     const matrices = Float32Array.from({ length: frames * sections * 12 }, (_, i) => b.f32(at + i * 4));
     return { frames, names, matrices };
+}
+
+/** A 3 × 4 transform as fields: how each of a point's new coordinates comes from its old ones. */
+export function transformFields(data: Uint8Array, at: number): Field[] {
+    const b = new Bytes(data);
+    const text = (v: number) => String(+v.toFixed(3));
+    return ['X', 'Y', 'Z'].map((axis, i) => {
+        const [x, y, z, move] = [0, 1, 2, 3].map((k) => b.f32(at + i * 16 + k * 4));
+        const parts = [
+            [x, 'X'],
+            [y, 'Y'],
+            [z, 'Z'],
+        ].filter(([v]) => +Number(v).toFixed(3) !== 0);
+        const sum = parts.map(([v, name]) => (text(v as number) === '1' ? name : `${text(v as number)} × ${name}`));
+        if (+move.toFixed(3) !== 0 || !sum.length) sum.push(text(move));
+        return field(
+            `New ${axis}`,
+            at + i * 16,
+            16,
+            sum.join(' + '),
+            `Where a point ends up on the ${axis} axis: four 4-byte numbers, its old X, Y and Z each times one of the first three, and the last added to move it.`,
+            undefined,
+            [x, y, z, move].map(text).join(' ')
+        );
+    });
 }

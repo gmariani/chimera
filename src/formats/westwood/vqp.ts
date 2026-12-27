@@ -1,4 +1,5 @@
 import { Bytes, field } from '../../core/bytes';
+import { Listed } from '../../core/listed';
 import type { FormatParser } from '../../core/types';
 import { VQP_TABLE } from './sniff';
 
@@ -29,16 +30,23 @@ const parser: FormatParser = {
             }
         }
 
+        const list = new Listed('More tables');
+        tables.forEach((offset, i) =>
+            list.add(
+                field(`Table ${i + 1}`, offset, VQP_TABLE, '256 rows', 'The color halfway between each two colors of one palette. A pair is stored once, so each row is one longer than the last.'),
+                () =>
+                    Array.from({ length: 256 }, (_, a) =>
+                        field(`Color ${a}`, offset + (a * (a + 1)) / 2, a + 1, a ? `With colors 0 to ${a}` : 'With itself', `The color to draw between color ${a} and each of these, one byte each.`)
+                    )
+            )
+        );
         return {
             title: 'Palette blending tables (VQP)',
             summary: [
                 ['Tables', String(count)],
                 ['Each', '256 × 256 color pairs, stored as a triangle'],
             ],
-            fields: [
-                field('Table count', 0, 4, count, 'One per palette the movie uses.'),
-                ...tables.map((offset, i) => field(`Table ${i + 1}`, offset, VQP_TABLE, '32,896 entries', 'Row a has a + 1 entries: the blend of color a with colors 0 to a.')),
-            ],
+            fields: [field('Tables', 0, 4, count, 'How many tables there are: one for each palette the movie uses.'), ...list.fields],
             preview: { kind: 'images', frames: [{ width: 256, height: 256, pixels }] },
             warnings: [],
         };

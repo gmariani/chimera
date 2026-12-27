@@ -271,7 +271,7 @@ describe('Eye of the Beholder palettes', () => {
         const signed = Uint8Array.from({ length: 768 }, (_, i) => [0, 0xea, 0xff, 0x15][i % 4]);
         const r = parse(pal, signed, 'BRICK.PAL');
         expect(r.warnings).toEqual([]);
-        expect(r.fields[0].value).toBe('0, 42, 63');
+        expect(r.fields[0].value).toBe('#00aaff (red 0, green 42, blue 63)');
         const mixed = signed.slice();
         mixed[5] = 0x80;
         expect(parse(pal, mixed, 'x.pal').warnings[0]).toMatch(/values are over 63, more than VGA's 6 bits can hold/);

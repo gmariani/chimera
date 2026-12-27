@@ -1,4 +1,5 @@
-import type { Field, FormatParser, Preview } from '../core/types';
+import type { FormatParser, Preview } from '../core/types';
+import { iniFields, iniGame } from './ini-fields';
 import { Ini } from './ini-sections';
 import { Links } from './links';
 import { rulesTable } from './rules-table';
@@ -19,14 +20,6 @@ const parser: FormatParser = {
         const ini = new Ini(text);
         const found = ini.sections;
         const warnings: string[] = [];
-
-        const fields: Field[] = found.map((s) => ({
-            name: `[${s.name}]`,
-            offset: s.offset,
-            length: s.length,
-            value: `${s.entries.length} entr${s.entries.length === 1 ? 'y' : 'ies'}`,
-            children: s.entries.slice(0, 2000).map((e) => ({ name: e.key, offset: e.offset, length: e.length, value: e.value.length > 80 ? `${e.value.slice(0, 80)}…` : e.value })),
-        }));
 
         const summary: [string, string][] = [
             ['Sections', String(found.length)],
@@ -89,7 +82,7 @@ const parser: FormatParser = {
         return {
             title,
             summary,
-            fields,
+            fields: iniFields(text, iniGame(ini)),
             preview: previews.length === 1 ? previews[0].preview : { kind: 'stack', items: previews },
             wanted,
             links: links.list.length ? links.list : undefined,

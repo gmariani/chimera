@@ -1,4 +1,5 @@
 import { field } from '../../core/bytes';
+import { FieldReader, plural } from '../../core/field-reader';
 import type { FormatParser } from '../../core/types';
 import { Ini } from '../ini-sections';
 import { Links } from '../links';
@@ -18,6 +19,9 @@ import { TD_TEMPLATES, tdTileCount } from './templates';
  * cells outside the playable area. A tile is checked against the template's own
  * file when the map is drawn from one: a mission can bring its own, as SCB22EA
  * on the second console CD does with a P04.DES of two tiles (see map.ts).
+ *
+ * The fields' terms are the names of a cell's own in the game (TType and TIcon,
+ * CELL.H, in the source EA released for the Remastered Collection).
  */
 
 /**
@@ -94,13 +98,23 @@ const parser: FormatParser = {
             title: 'Map terrain (TD)',
             summary: [['Templates used', String(used.size)], ...map.summary],
             fields: Array.from({ length: TD_SIZE }, (_, y) => ({
-                name: `Row ${y}`,
-                offset: y * TD_SIZE * 2,
-                length: TD_SIZE * 2,
+                ...field(
+                    `Row ${y}`,
+                    y * TD_SIZE * 2,
+                    TD_SIZE * 2,
+                    plural(TD_SIZE, 'cell'),
+                    `One row of the map, from left to right.${mission.area && (y < mission.area.y || y >= mission.area.y + mission.area.height) ? ' It’s outside the part that’s played on.' : ''}`
+                ),
                 children: Array.from({ length: TD_SIZE }, (_, x) => {
                     const at = (y * TD_SIZE + x) * 2;
                     const id = data[at];
-                    return field(`Cell ${x}, ${y}`, at, 2, id === 0xff ? 'Clear' : describe(id, data[at + 1], tileCount));
+                    const r = new FieldReader(data, at);
+                    r.u8('Template', 'TType', {
+                        show: (v) => (v === 0xff ? 'None: clear ground' : `${v} (${TD_TEMPLATES[v]?.name ?? 'not one TD has'})`),
+                        note: 'Which picture of land this cell is part of, by its number in the game’s list. 255 is clear ground.',
+                    });
+                    r.u8('Tile', 'TIcon', { note: id === 0xff ? 'Not used on clear ground.' : 'Which square of that picture, counted from the top left, row by row.' });
+                    return { ...field(`Cell ${x}, ${y}`, at, 2, id === 0xff ? 'Clear' : describe(id, data[at + 1], tileCount), 'One square of the map: the land on it.'), children: r.fields };
                 }),
             })),
             preview: map.items.length === 1 ? map.items[0].preview : { kind: 'stack', items: map.items },

@@ -41,11 +41,11 @@ describe('Westwood AdLib music (ADL)', () => {
         expect(track.kind === 'music' && [track.notes.length > 0, track.audio?.sampleRate, track.note]).toEqual([true, 22050, 'Played as the game plays it: Westwood’s player, on an emulated AdLib.']);
         const loop = find(r.fields, 'Program 1')!.children!;
         expect(loop.map((c) => c.name)).toEqual(['Voice', 'Priority', 'Instrument', 'Set the repeat count', 'Note', 'Note', 'Repeat: jump back while the count lasts', 'Stop']);
-        expect(loop[4].value).toBe('0x45: octave 4, note 5, for 16');
+        expect(loop[4].value).toBe('F, octave 4, for 16 ticks');
         // The repeat lands on its count, 0xBB, as Westwood's do: read as a command, it does nothing.
         expect(loop[6].value).toBe(`to ${(DATA + 9 + 5).toLocaleString('en-US')}, while the count lasts`);
         expect(loop[3].note).toMatch(/0xBB.*"Nothing"/);
-        expect(find(r.fields, 'Instrument 1')!.children![2]).toMatchObject({ name: 'Feedback and connection', value: '0x01' });
+        expect(find(r.fields, 'Instrument 1')!.children![2]).toMatchObject({ name: 'Feedback and connection', value: 'Both heard, feedback 0' });
         // Every byte once.
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
     });

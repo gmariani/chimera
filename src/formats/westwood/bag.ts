@@ -11,7 +11,15 @@ const parser: FormatParser = {
                 ['Size', bytesLabel(data.length)],
                 ['Sounds', `Listed in ${index}`],
             ],
-            fields: [{ name: 'Sounds', offset: 0, length: data.length, note: `Raw IMA ADPCM or PCM, back to back. ${index} has each one's name, place and format.` }],
+            fields: [
+                {
+                    name: 'Sounds',
+                    offset: 0,
+                    length: data.length,
+                    value: bytesLabel(data.length),
+                    note: `The sounds, one after another, with nothing between to say where one ends. ${index} has each one's name, place and kind.`,
+                },
+            ],
             wanted: `Open ${index.toUpperCase()}, next to this file, to play and save the sounds by name.`,
             warnings: [],
         };

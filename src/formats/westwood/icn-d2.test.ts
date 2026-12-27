@@ -55,7 +55,7 @@ describe('Dune II map tiles (ICN)', () => {
     it("says what doesn't fit the format", async () => {
         expect(parse(build({ rtbl: [0] })).warnings).toEqual(['There are 2 tiles but 1 entry saying which palette each uses.']);
         expect(parse(build({ rtbl: [0, 9] })).warnings).toEqual(['1 tile uses a palette past the 2 there are.']);
-        expect(parse(build({ sinf: [2, 2, 3, 8] })).warnings.join()).toMatch(/SINF says 8 bits a pixel/);
+        expect(parse(build({ sinf: [2, 2, 3, 8] })).warnings.join()).toMatch(/SINF says 8 bits per pixel/);
         expect(parse(build({ extra: [chunk('XTRA', [1, 2, 3])] })).warnings).toEqual(["There's a XTRA chunk, which Dune II's tile files don't have; the game skips it."]);
         expect(() => parse(build({ sinf: [2, 1, 3, 4] }))).toThrow(/Dune II only draws square tiles/);
         expect(() => parse(Uint8Array.from([...enc.encode('FORM'), ...be32(4), ...enc.encode('ICON')]))).toThrow(/no SINF, SSET, RPAL, RTBL chunks/);

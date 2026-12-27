@@ -1,5 +1,9 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { h, n as commas } from '../../core/field-reader';
+import { someOf } from '../../core/blocks';
+import { Listed } from '../../core/listed';
 import type { Field, FormatParser, Preview } from '../../core/types';
+import { commandField as commandParts, instrumentFields } from './adl-fields';
 import { ADL_REACH, adlLayout, COMMANDS } from './adl-layout';
 import { wav } from './adpcm';
 import { renderTrack, RENDER_RATE } from './adl-render';
@@ -56,25 +60,14 @@ const INSTRUMENT_SIZE = 11;
 /** The player's own offset for version 1's jumps (and 1 and 2's calls): they count from 191 bytes before the end of the track table. */
 const ABSOLUTE_BIAS = 191;
 
-const INSTRUMENT_BYTES: [string, string][] = [
-    ['Modulator: tremolo, vibrato, sustain, key scaling, multiple', 'Chip register 0x20.'],
-    ['Carrier: tremolo, vibrato, sustain, key scaling, multiple', 'Chip register 0x23.'],
-    ['Feedback and connection', 'Chip register 0xC0. Bit 0 set: both operators sound; clear: the modulator shapes the carrier.'],
-    ['Modulator waveform', 'Chip register 0xE0.'],
-    ['Carrier waveform', 'Chip register 0xE3.'],
-    ['Modulator level', 'Chip register 0x40, before the player sets the volume.'],
-    ['Carrier level', 'Chip register 0x43, before the player sets the volume.'],
-    ['Modulator attack and decay', 'Chip register 0x60.'],
-    ['Carrier attack and decay', 'Chip register 0x63.'],
-    ['Modulator sustain and release', 'Chip register 0x80.'],
-    ['Carrier sustain and release', 'Chip register 0x83.'],
-];
-
 interface Command {
     at: number;
     length: number;
     name: string;
-    value: string;
+    /** What it says in place of its values. */
+    value?: string;
+    /** Where a jump, repeat or call goes. */
+    to?: number;
     /** The program it starts, for "Start a program". */
     starts?: number;
     /** Whether the voice stops or goes elsewhere after it. */
@@ -152,7 +145,7 @@ const parser: FormatParser = {
                             if (!stray) runaways.push(at);
                             break;
                         }
-                        commands.set(at, { at, length: 2, name: 'Note', value: `${hex2(op)}: octave ${op >> 4}, note ${op & 15}, for ${data[at + 1]}`, stray });
+                        commands.set(at, { at, length: 2, name: 'Note', stray });
                         at += 2;
                         continue;
                     }
@@ -164,7 +157,8 @@ const parser: FormatParser = {
                         break;
                     }
                     const values = Array.from(data.subarray(at + 1, next));
-                    let value = values.join(', ');
+                    let value: string | undefined;
+                    let to: number | undefined;
                     let ends = false;
                     if (!name) {
                         if (!stray) unknown.push(at);
@@ -173,19 +167,22 @@ const parser: FormatParser = {
                     }
                     if (n === STOP || n === RETURN) ends = true;
                     else if (n === JUMP) {
-                        value = `to ${target(at, next, 'jump', version !== 1, stray).toLocaleString('en-US')}`;
+                        to = target(at, next, 'jump', version !== 1, stray);
+                        value = `to ${commas(to)}`;
                         ends = true;
                     } else if (n === REPEAT) {
                         // Westwood's tools have a repeat jump back to the count's own byte, not the command after it: Dune II's player
                         // (ALFX.DRV) lands there, as ScummVM's and AdPlug's do. The tools set long loops' counts to 0xBB, which as a
                         // command is "Nothing", so the loop runs as written; any other count is read as a note or command, out of step.
-                        const to = next + signed(at + 1);
-                        const onCount = data[to - 1] === 0x80 && to - 1 >= dataStart;
-                        if (onCount && data[to] !== 0xbb && !stray) strayRepeats.push({ from: at, to });
-                        value = `to ${target(at, next, 'repeat', true, stray || (onCount && data[to] !== 0xbb)).toLocaleString('en-US')}, while the count lasts`;
+                        const back = next + signed(at + 1);
+                        const onCount = data[back - 1] === 0x80 && back - 1 >= dataStart;
+                        if (onCount && data[back] !== 0xbb && !stray) strayRepeats.push({ from: at, to: back });
+                        to = target(at, next, 'repeat', true, stray || (onCount && data[back] !== 0xbb));
+                        value = `to ${commas(to)}, while the count lasts`;
                     } else if (n === CALL) {
                         calls.push(at);
-                        value = `to ${target(at, next, 'call', callsRelative, stray).toLocaleString('en-US')}`;
+                        to = target(at, next, 'call', callsRelative, stray);
+                        value = `to ${commas(to)}`;
                     } else if (n === START_PROGRAM || n === WAIT_FOR_PROGRAM) {
                         const p = values[0];
                         if (n === START_PROGRAM && p === 0xff) value = 'none';
@@ -200,7 +197,7 @@ const parser: FormatParser = {
                         value = n === INSTRUMENT ? `instrument ${values[0]}` : `instruments ${used.join(', ')}; ${values.slice(3).join(', ')}`;
                     }
                     const starts = n === START_PROGRAM && values[0] !== 0xff ? values[0] : undefined;
-                    commands.set(at, { at, length: next - at, name, value, starts, ends, stray });
+                    commands.set(at, { at, length: next - at, name, value, to, starts, ends, stray });
                     if (ends) break;
                     at = next;
                 }
@@ -264,7 +261,7 @@ const parser: FormatParser = {
             }
         };
 
-        const programFields: Field[] = [];
+        const parts: { whole: Field; inside: () => Field[] }[] = [];
         const startsAt = new Map<number, number[]>();
         programs.forEach((at, n) => {
             if (at !== null && inData(at)) startsAt.set(at, [...(startsAt.get(at) ?? []), n]);
@@ -288,17 +285,15 @@ const parser: FormatParser = {
         const isCountByte = (at: number) => commands.get(at)?.length === 1 && data[at] === 0xbb && commands.get(at - 1)?.name === 'Set the repeat count';
         const claimCommand = (c: Command) => claim(c.at, c.length, c.at, c.stray || isCountByte(c.at) ? QUIET : CODE);
         const commandField = (c: Command) =>
-            field(
-                c.name,
-                c.at,
-                c.length,
-                c.value,
-                c.stray
-                    ? 'Read out of step, after a repeat lands on its count’s byte.'
+            commandParts(data, c.at, c.length, c.name, {
+                to: c.to,
+                value: c.value,
+                aside: c.stray
+                    ? 'It’s read out of step, after a repeat lands on its count’s byte.'
                     : isCountByte(c.at + 1)
                       ? 'The repeat lands on this count (0xBB), which read as a command is "Nothing", so the loop runs on from the command after.'
-                      : undefined
-            );
+                      : undefined,
+            });
         for (const [at, numbers] of [...startsAt].sort((a, b) => a[0] - b[0])) {
             const voice = data[at];
             const priority = data[at + 1];
@@ -309,15 +304,25 @@ const parser: FormatParser = {
             claim(at, 2, at);
             for (const c of body) claimCommand(c);
             const tracksOf = numbers.flatMap((n) => inTrack.get(n) ?? []);
-            programFields.push({
-                name: `Program ${numbers.join(', ')}`,
-                offset: at,
-                length,
-                value: `${voice === 9 ? 'the conductor' : `voice ${voice}`}, ${plural(body.length, 'command')}`,
-                note: tracksOf.length ? `Track ${tracksOf.join(', ')}.` : startedPrograms.has(numbers[0]) ? 'Started by another program.' : 'No track or program starts it.',
-                children: [
-                    field('Voice', at, 1, voice === 9 ? '9: the conductor' : voice, 'Which of the chip’s voices it plays on; 9 starts the others and keeps the beat.'),
-                    field('Priority', at + 1, 1, priority, 'It takes the voice only from a program of the same or lower priority.'),
+            parts.push({
+                whole: field(
+                    `Program ${numbers.join(', ')}`,
+                    at,
+                    length,
+                    `${voice === 9 ? 'the conductor' : `voice ${voice}`}, ${plural(body.length, 'command')}`,
+                    `What one voice plays, as commands. ${tracksOf.length ? `It’s started by track ${someOf(tracksOf)}.` : startedPrograms.has(numbers[0]) ? 'Another program starts it.' : 'No track or program starts it.'}`
+                ),
+                inside: () => [
+                    field(
+                        'Voice',
+                        at,
+                        1,
+                        voice === 9 ? '9: the conductor' : voice,
+                        'Which of the chip’s nine voices it plays on. 9 is none of them: it starts the others and keeps the beat.',
+                        undefined,
+                        voice
+                    ),
+                    field('Priority', at + 1, 1, priority, 'It takes the voice only from a program of the same or lower priority.', undefined, priority),
                     ...body.map(commandField),
                 ],
             });
@@ -327,13 +332,9 @@ const parser: FormatParser = {
             if (placed.has(at) || isCountByte(at)) continue;
             const body = run(at);
             for (const c of body) claimCommand(c);
-            programFields.push({
-                name: 'Commands',
-                offset: at,
-                length: body.at(-1)!.at + body.at(-1)!.length - at,
-                value: plural(body.length, 'command'),
-                note: 'Reached by a jump, a repeat or a call.',
-                children: body.map(commandField),
+            parts.push({
+                whole: field('Commands', at, body.at(-1)!.at + body.at(-1)!.length - at, plural(body.length, 'command'), 'Commands that a program gets to by a jump, a repeat or a call.'),
+                inside: () => body.map(commandField),
             });
         }
         // The instruments.
@@ -344,54 +345,81 @@ const parser: FormatParser = {
         for (const [at, numbers] of instrumentStarts) {
             claim(at, INSTRUMENT_SIZE, at, INSTRUMENT_BYTE);
             const used = numbers.some((n) => usedInstruments.has(n));
-            programFields.push({
-                name: `Instrument ${numbers.join(', ')}`,
-                offset: at,
-                length: INSTRUMENT_SIZE,
-                value: used ? 'used' : 'not used',
-                children: INSTRUMENT_BYTES.map(([name, note], i) => field(name, at + i, 1, hex2(data[at + i]), note)),
+            parts.push({
+                whole: field(
+                    `Instrument ${numbers.join(', ')}`,
+                    at,
+                    INSTRUMENT_SIZE,
+                    used ? 'used' : 'not used',
+                    'A sound for a voice to play with: what to set the chip’s registers to. The chip makes it from two waves, the modulator and the carrier.'
+                ),
+                inside: () => instrumentFields(data, at),
             });
         }
         if (clashes) warnings.push(`${bytesLabel(clashes)} of the data are read two ways (as a program's commands, its start, or an instrument): something points into the middle of something else.`);
 
         // What nothing reaches: leftovers of Westwood's tools in every real file (a stop after a jump, an instrument no table
         // points to, a buffer's old contents at the end), so it's shown, not warned about.
-        programFields.sort((a, b) => a.offset - b.offset);
-        const dataFields: Field[] = [];
+        // What it's all listed under a budget for: a file built of nothing but commands could make a field for every byte.
+        parts.sort((a, b) => a.whole.offset - b.whole.offset);
+        const listed = new Listed('More programs and instruments', undefined, { fields: 60_000, files: 5_000 });
         let covered = dataStart;
         let unreached = 0;
         let places = 0;
-        for (const f of programFields) {
-            if (f.offset > covered) {
-                dataFields.push(field('Not reached', covered, f.offset - covered, bytesLabel(f.offset - covered), 'Nothing points here or runs into it.'));
-                unreached += f.offset - covered;
-                places++;
-            }
-            dataFields.push(f);
-            covered = Math.max(covered, f.offset + f.length);
-        }
-        if (covered < reach) {
-            dataFields.push(field('Not reached', covered, reach - covered, bytesLabel(reach - covered), 'Nothing points here or runs into it.'));
-            unreached += reach - covered;
+        const skipped = (to: number) => {
+            listed.add(field('Not reached', covered, to - covered, bytesLabel(to - covered), 'Nothing points here or runs into it: a leftover of the tools that made the file.'), () => []);
+            unreached += to - covered;
             places++;
+        };
+        for (const { whole, inside } of parts) {
+            if (whole.offset > covered) skipped(whole.offset);
+            listed.add(whole, inside);
+            covered = Math.max(covered, whole.offset + whole.length);
         }
+        if (covered < reach) skipped(reach);
 
         // The tables.
+        /** A table's entries: each that's used, and each run of ones that aren't. */
+        const entriesOf = (list: (number | null)[], from: number, size: 1 | 2, one: string, show: (v: number) => string, note: string): Field[] => {
+            const out: Field[] = [];
+            const name = `${one[0].toUpperCase()}${one.slice(1)}`;
+            for (let i = 0; i < list.length;) {
+                const v = list[i];
+                const at = from + i * size;
+                if (v !== null) {
+                    out.push(field(`${name} ${i}`, at, size, show(v), note, undefined, size === 1 ? data[at] : word(at)));
+                    i++;
+                    continue;
+                }
+                const first = i;
+                while (i < list.length && list[i] === null) i++;
+                out.push(
+                    i - first === 1
+                        ? field(`${name} ${first}`, at, size, 'None', `There’s no ${one} with this number.`, undefined, size === 1 ? data[at] : h(word(at), 4))
+                        : field(`${name}s ${first} to ${i - 1}`, at, (i - first) * size, 'None', `There are no ${one}s with these numbers.`)
+                );
+            }
+            return out;
+        };
         const trackTable: Field = {
-            name: 'Tracks',
-            offset: 0,
-            length: base,
-            value: plural(tracks.filter((t) => t !== null).length, 'track'),
-            note: `Which program each track starts; ${trackBytes === 1 ? '0xFF' : '0xFFFF'}: none.`,
-            children: tracks.flatMap((p, t) => (p === null ? [] : [field(`Track ${t}`, t * trackBytes, trackBytes, `program ${p}`)])),
+            ...field(
+                'Tracks',
+                0,
+                base,
+                plural(tracks.filter((t) => t !== null).length, 'track'),
+                `The songs and sounds a game can ask for by number, and which program each starts. ${trackBytes === 1 ? '0xFF' : '0xFFFF'} means none.`
+            ),
+            children: entriesOf(tracks, 0, trackBytes, 'track', (p) => `program ${p}`, 'Which program starts this track.'),
         };
         const offsetTable = (name: string, list: (number | null)[], from: number, what: string): Field => ({
-            name,
-            offset: from,
-            length: list.length * 2,
-            value: plural(list.filter((a) => a !== null).length, what),
-            note: `Where each ${what} is, from the end of the track table; 0 or 0xFFFF: none.`,
-            children: list.flatMap((at, n) => (at === null ? [] : [field(`${what[0].toUpperCase()}${what.slice(1)} ${n}`, from + n * 2, 2, `at ${at.toLocaleString('en-US')}`)])),
+            ...field(
+                name,
+                from,
+                list.length * 2,
+                plural(list.filter((a) => a !== null).length, what),
+                `Where each ${what} is. The numbers count from the end of the track table, and 0 or 0xFFFF means there’s none.`
+            ),
+            children: entriesOf(list, from, 2, what, (at) => `at ${commas(at)}`, `Where this ${what} starts in the file. It’s stored as how far past the track table that is.`),
         });
 
         // An outline: each track, the program it starts, and what that one starts.
@@ -468,7 +496,7 @@ const parser: FormatParser = {
         return {
             title: 'AdLib music (Westwood ADL)',
             summary,
-            fields: [trackTable, offsetTable('Program offsets', programs, base, 'program'), offsetTable('Instrument offsets', instruments, base + programs.length * 2, 'instrument'), ...dataFields],
+            fields: [trackTable, offsetTable('Program offsets', programs, base, 'program'), offsetTable('Instrument offsets', instruments, base + programs.length * 2, 'instrument'), ...listed.fields],
             preview: items.length > 1 ? { kind: 'stack', items } : items[0].preview,
             // The player reaches no further; the usual checks look at anything after.
             end: Math.max(reach, covered),

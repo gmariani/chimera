@@ -1,11 +1,13 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import { pixelBuffer } from '../../core/limits';
-import type { Field, FormatParser, IndexedImage } from '../../core/types';
+import type { FormatParser, IndexedImage } from '../../core/types';
 import { BITFONT, bitFontKind } from './sniff';
 
 /**
  * Westwood's 1-bit fonts, three of them. A header, then glyphs all the same
- * size: a width byte, then the rows at 1 bit a pixel (leftmost in the high
+ * size: a width byte, then the rows at 1 bit per pixel (leftmost in the high
  * bit), each row the header's stride long.
  *
  * - "fonT" (TS, RA2's game.fnt): Unicode. A 28-byte header, then for each of
@@ -15,12 +17,21 @@ import { BITFONT, bitFontKind } from './sniff';
  * - "tNoF" (Nox): the same, with a 36-byte header and no separate font height.
  *
  * The width only limits what's shown, so pixels past it never appear: a place
- * data could hide. See https://moddingwiki.shikadi.net/wiki/Westwood_BitFont_Format
+ * data could hide. The fields' terms are the names in these pages. See https://moddingwiki.shikadi.net/wiki/Westwood_BitFont_Format
  * and https://moddingwiki.shikadi.net/wiki/Westwood_Unicode_BitFont_Format.
  */
 
 const MAX_SHOWN = 4096;
 const TABLE = 28;
+
+const codePoint = (cp: number) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+/** A character as it is, and its code point; just that when it can't be shown. */
+const charText = (cp: number) =>
+    cp === 32
+        ? `Space (${codePoint(cp)})`
+        : cp > 32 && cp < 0x110000 && !(cp >= 0x7f && cp < 0xa1) && !(cp >= 0xd800 && cp < 0xe000)
+          ? `“${String.fromCodePoint(cp)}” (${codePoint(cp)})`
+          : codePoint(cp);
 
 const parser: FormatParser = {
     parse(data) {
@@ -33,7 +44,6 @@ const parser: FormatParser = {
         const lines = b.u32(layout.lines);
         const height = layout.height < 0 ? lines : b.u32(layout.height);
         const glyphSize = b.u32(layout.glyphSize);
-        const width = b.u32(layout.width);
         const unicode = kind === 'fonT';
         const [first, last] = kind === 'FoNt' ? [b.u32(40), b.u32(44)] : kind === 'tNoF' ? [b.u16(32), b.u16(34)] : [0, 0];
         const count = unicode ? b.u32(20) : last - first + 1;
@@ -54,14 +64,14 @@ const parser: FormatParser = {
         let pastEnd = 0;
         if (unicode) {
             for (let cp = 0; cp < 65536; cp++) {
-                const n = b.u16(TABLE + cp * 2);
-                if (!n) continue;
-                if (n > count) {
+                const glyph = b.u16(TABLE + cp * 2);
+                if (!glyph) continue;
+                if (glyph > count) {
                     pastEnd++;
                     continue;
                 }
-                used[n - 1] = 1;
-                mapped.push([cp, glyphStart + (n - 1) * glyphSize]);
+                used[glyph - 1] = 1;
+                mapped.push([cp, glyphStart + (glyph - 1) * glyphSize]);
             }
         } else {
             used.fill(1);
@@ -121,19 +131,82 @@ const parser: FormatParser = {
         const palette = new Uint8Array(768);
         palette.set([255, 255, 255], 3);
 
-        const headerFields: Field[] = [field('ID', 0, 4, JSON.stringify(b.ascii(0, 4)))];
-        const named: [number, string, string | number, string?][] = [
-            [layout.width, unicode ? 'Ideograph width' : 'Width', width, unicode ? "The ideographic space's width (U+3000), for Japanese." : "Perhaps the space's width, if the font has none."],
-            [layout.stride, 'Stride', stride, 'Bytes in each row of every glyph.'],
-            [layout.lines, 'Lines', lines, 'Rows stored for each glyph.'],
-            ...(layout.height >= 0 ? [[layout.height, 'Height', height, "The font's height: below the lines is padding."] as [number, string, number, string]] : []),
-            ...(unicode ? [[20, 'Glyphs', count] as [number, string, number]] : []),
-            [layout.glyphSize, 'Glyph size', glyphSize, 'A width byte, then the rows.'],
-            ...layout.fixed.map(([at, value]) => [at, 'Unknown', b.u32(at), `Always ${value}.`] as [number, string, number, string]),
-        ];
-        for (const [at, name, value, note] of named.sort((x, y) => x[0] - y[0])) headerFields.push(field(name, at, 4, value, note));
-        if (kind === 'FoNt') headerFields.push(field('First character', 40, 4, first), field('Last character', 44, 4, last));
-        if (kind === 'tNoF') headerFields.push(field('First character', 32, 2, first), field('Last character', 34, 2, last));
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                const strideNote = 'How many bytes each row of a character takes.';
+                const linesNote = 'How many rows are stored for each character, in pixels.';
+                const sizeNote = 'How long each character is in the file: a byte for its width, then its rows.';
+                const spaceNote = 'Not certain. It may be how wide a space is when the font has none.';
+                r.fixed('Signature', 'Format', 4, `${unicode ? 'fonT: a Unicode font.' : kind === 'FoNt' ? 'FoNt: a font of Red Alert 2’s map editor.' : 'tNoF: a font of Nox.'}`);
+                if (unicode) {
+                    r.u32('Width of an East Asian space', 'IdeographWidth', { note: 'In pixels. The game uses it for that space (U+3000) in Japanese, when the font has no plain space.' });
+                    r.u32('Bytes per row', 'Stride', { note: strideNote });
+                    r.u32('Rows', 'Lines', { note: linesNote });
+                    r.u32('Height', 'FontHeight', { note: 'A line’s height, in pixels. What’s more than the stored rows is empty space below them.' });
+                    r.u32('Pictures', 'Count', { note: 'How many characters are drawn. Several characters can use one picture.' });
+                    r.u32('Size of a picture', 'SymbolDataSize', { show: bytesLabel, note: sizeNote });
+                } else if (kind === 'FoNt') {
+                    r.u32('Width', 'FontWidth?', { note: spaceNote });
+                    r.u32('Bytes per row', 'Stride', { note: strideNote });
+                    r.u32('Rows', 'Lines', { note: linesNote });
+                    r.u32('Height', 'FontHeight', { note: 'A line’s height, in pixels. What’s more than the stored rows is empty space below them.' });
+                    r.u32('Unknown', 'Dword10', { note: 'Always 1. It may say that more header follows the first 36 bytes.' });
+                    r.u32('Size of a picture', 'SymbolDataSize', { show: bytesLabel, note: sizeNote });
+                    r.u32('Unknown', 'Dword1C', { note: 'Always 36, which may be where the rest of the header starts.' });
+                    r.u32('Unknown', 'Dword20', { note: 'Always 48, which may be where the header ends.' });
+                    r.u32('Unknown', 'Dword24', { note: 'Always 0.' });
+                    r.u32('First character', 'StartSymbol', { show: charText, note: 'The characters are stored in order from this one.' });
+                    r.u32('Last character', 'EndSymbol', { show: charText, note: 'The last one stored.' });
+                } else {
+                    r.u32('Unknown', 'Dword04', { note: 'Always 1.' });
+                    r.u32('Width', 'FontWidth?', { note: spaceNote });
+                    r.u32('Bytes per row', 'Stride', { note: strideNote });
+                    r.u32('Rows', 'Lines', { note: `${linesNote} It’s also a line’s height.` });
+                    r.u32('Unknown', 'Dword14', { note: 'Always 1.' });
+                    r.u32('Size of a picture', 'SymbolDataSize', { show: bytesLabel, note: sizeNote });
+                    r.u32('Unknown', 'Dword1C', { note: 'Always 0.' });
+                    r.u16('First character', 'StartSymbol', { show: charText, note: 'The characters are stored in order from this one.' });
+                    r.u16('Last character', 'EndSymbol', { show: charText, note: 'The last one stored.' });
+                }
+            },
+            'The sizes every character shares.'
+        );
+        if (unicode) {
+            // Stretches of characters whose pictures follow one another, and of ones with none.
+            const map = new Listed('More of the map');
+            const glyph = (cp: number) => b.u16(TABLE + cp * 2);
+            for (let cp = 0; cp < 65536;) {
+                const from = cp;
+                const first = glyph(cp++);
+                while (cp < 65536 && glyph(cp) === (first ? first + cp - from : 0)) cp++;
+                const chars = cp - from === 1 ? charText(from) : `${codePoint(from)} to ${codePoint(cp - 1)}`;
+                map.add(
+                    field(
+                        chars,
+                        TABLE + from * 2,
+                        (cp - from) * 2,
+                        first ? (cp - from === 1 ? `Picture ${n(first)}` : `Pictures ${n(first)} to ${n(first + cp - from - 1)}`) : 'None',
+                        first ? 'The pictures these characters are drawn with, one number of 2 bytes each, counting from 1.' : 'Characters the font doesn’t have: each has a 0.'
+                    ),
+                    () => []
+                );
+            }
+            r.push({ ...field('Characters', TABLE, 65536 * 2, '65,536 numbers', 'Which picture each character in Unicode’s first 65,536 is drawn with.', 'UnicodeTable'), children: map.fields });
+        }
+        const glyphs = new Listed('More pictures');
+        for (let g = 0; g < count; g++) {
+            const at = glyphStart + g * glyphSize;
+            glyphs.add(field(unicode ? `Picture ${n(g + 1)}` : charText(first + g), at, glyphSize, `${data[at]} × ${lines}`, 'One character’s width and pixels.'), () => {
+                const e = new FieldReader(data, at);
+                e.u8('Width', 'SymbolWidth', { note: 'How much of each row is shown, in pixels.' });
+                e.bytes('Pixels', 'SymbolData', stride * lines, 'Row by row, one bit per pixel, the leftmost in the highest bit. A 1 is drawn.');
+                e.bytes('Left over', undefined, glyphSize - 1 - stride * lines, 'More than the rows take. It never shows.');
+                return e.fields;
+            });
+        }
 
         return {
             title: unicode ? 'Unicode font (TS/RA2)' : kind === 'FoNt' ? 'Font (RA2 map editor)' : 'Font (Nox)',
@@ -143,11 +216,7 @@ const parser: FormatParser = {
                 ['Height', `${height} pixels${height !== lines ? ` (${lines} stored)` : ''}`],
                 ...(unused ? [['Unused glyphs', unused.toLocaleString('en-US')] as [string, string]] : []),
             ],
-            fields: [
-                { name: 'Header', offset: 0, length: layout.header === TABLE + 65536 * 2 ? TABLE : layout.header, children: headerFields },
-                ...(unicode ? [field('Character map', TABLE, 65536 * 2, '65,536 glyph numbers', 'For each code point from U+0000, its glyph number plus one; 0 for none.')] : []),
-                field('Glyphs', glyphStart, glyphEnd - glyphStart, `${count.toLocaleString('en-US')} × ${bytesLabel(glyphSize)}`),
-            ],
+            fields: [...r.fields, { ...field('Pictures', glyphStart, glyphEnd - glyphStart, `${n(count)} of ${bytesLabel(glyphSize)}`, 'What each character looks like.'), children: glyphs.fields }],
             preview: { kind: 'images', frames, palette, transparentIndex: 0 },
             // Past the last glyph is nothing a font has; the usual checks look at it.
             end: glyphEnd,

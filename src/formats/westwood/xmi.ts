@@ -1,9 +1,13 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, plural } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { append, maxOf } from '../../core/math';
+import { eventField, readEvent } from '../midi/event-fields';
 import { readSmf } from '../midi/smf';
 import { songPreview } from '../midi/song-preview';
 import { DUNE2_MUSIC, dune2MusicPlays } from './dune2-music';
+import { type Chunk, chunkLength, chunkRest, chunkStart } from './iff-fields';
 
 /**
  * XMIDI (.xmi), the Miles Audio Interface Library's MIDI: the music of Dune II
@@ -20,6 +24,7 @@ import { DUNE2_MUSIC, dune2MusicPlays } from './dune2-music';
  * carries how long the note lasts (a MIDI variable-length number) and there
  * are no note-offs; and every event has its status byte. The counts in INFO,
  * TIMB and RBRN are little-endian, though IFF's chunk sizes are big-endian.
+ * The fields' terms are the specification's, and IFF's for the chunks.
  *
  * Each sequence is offered as a standard MIDI file: 60 ticks a beat at
  * 500,000 µs a beat is the player's 120 a second, and tempo events are set to
@@ -28,14 +33,6 @@ import { DUNE2_MUSIC, dune2MusicPlays } from './dune2-music';
  * libeastwood's notes on it (doc/xmidi.txt, https://github.com/libeastwood/libeastwood)
  * and ScummVM's parser (audio/midiparser_xmidi.cpp).
  */
-
-interface Chunk {
-    id: string;
-    at: number;
-    size: number;
-    start: number;
-    end: number;
-}
 
 /** The chunks from `from` to `to`, as far as they make sense. */
 function chunksIn(b: Bytes, from: number, to: number): Chunk[] {
@@ -258,6 +255,56 @@ const seconds = (ticks: number) => {
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
+const noNumber = (v: number) => `${v.toLocaleString('en-US')} ${v === 1 ? 'tick' : 'ticks'}`;
+const ticks = (v: number) => `${noNumber(v)} (${(v / 120).toLocaleString('en-US', { maximumFractionDigits: 2 })} s)`;
+
+/** The events in an EVNT chunk, one field each, `room` for how many. */
+function eventFields(data: Uint8Array, evnt: Chunk, room: { fields: number; files: number }): { fields: Field[]; spare: { fields: number; files: number } } {
+    const r = chunkStart(data, evnt);
+    const list = new Listed('More events', undefined, room);
+    let at = evnt.start;
+    let last = false;
+    while (at < evnt.end && !last) {
+        const e = new FieldReader(data, at);
+        let wait = 0;
+        while (e.at < evnt.end && data[e.at] < 0x80) wait += data[e.at++];
+        if (e.at > at) {
+            const size = e.at - at;
+            e.push(
+                field(
+                    'Wait',
+                    at,
+                    size,
+                    ticks(wait),
+                    `How long after the last event this one comes. A tick is a 120th of a second${size > 1 ? ', and these bytes add up' : ''}.`,
+                    'Interval count',
+                    wait
+                )
+            );
+        }
+        const said = readEvent(e, evnt.end, { xmidi: true, ticks: noNumber });
+        if (!said) break;
+        last = !!said.last;
+        const whole = eventField(e, at, said);
+        const inside = whole.children ?? [];
+        delete whole.children;
+        list.add(whole, () => inside);
+        at = e.at;
+    }
+    r.fields.push(...list.fields);
+    r.at = at;
+    return {
+        fields: chunkRest(
+            r,
+            evnt,
+            data,
+            !last ? 'Not read' : data.subarray(at, evnt.end).some((v) => v) ? 'After the end' : 'Padding',
+            last ? 'The music has ended, so the player never gets here.' : 'What’s here isn’t an event the player can read.'
+        ),
+        spare: list.spare,
+    };
+}
+
 const parser: FormatParser = {
     parse(data, context) {
         const b = new Bytes(data);
@@ -277,36 +324,41 @@ const parser: FormatParser = {
                 const info = inner.find((x) => x.id === 'INFO');
                 if (info && info.end - info.start >= 2) declared = b.u16(info.start);
                 else warnings.push('The XDIR directory has no INFO chunk saying how many sequences there are.');
-                fields.push({
-                    name: 'Directory (FORM XDIR)',
-                    offset: c.at,
-                    length: Math.min(8 + c.size + (c.size & 1), data.length - c.at),
-                    value: declared === null ? 'no count' : `${declared} sequences`,
-                    children: [
-                        field('ID', c.at, 4, '"FORM"'),
-                        field('Size', c.at + 4, 4, bytesLabel(c.size), 'Big-endian.'),
-                        field('Type', c.start, 4, '"XDIR"'),
-                        ...inner.map((x) =>
-                            x === info && declared !== null
-                                ? {
-                                      name: 'INFO chunk',
-                                      offset: x.at,
-                                      length: 8 + x.size,
-                                      children: [
-                                          field('ID', x.at, 4, '"INFO"'),
-                                          field('Size', x.at + 4, 4, bytesLabel(x.size)),
-                                          field('Sequences', x.start, 2, declared!, 'Little-endian, unlike the sizes.'),
-                                      ],
-                                  }
-                                : field(`${x.id} chunk`, x.at, 8 + x.size, bytesLabel(x.size), 'Not one XMIDI has.')
+                const r = chunkStart(data, c, 'XDIR: a directory of the music that follows.');
+                for (const x of inner) {
+                    const i = chunkStart(data, x);
+                    if (x === info && declared !== null) i.u16('Sequences', 'Number of sequences', { note: 'How many pieces of music there are. Its low byte comes first, unlike the sizes.' });
+                    r.push({
+                        ...field(
+                            x === info ? 'Count (INFO)' : `${x.id} chunk`,
+                            x.at,
+                            chunkLength(x, data),
+                            x === info && declared !== null ? plural(declared, 'sequence') : bytesLabel(x.size),
+                            x === info ? 'How many pieces of music the file has.' : 'Not a chunk that XMIDI has, so the player skips it.'
                         ),
-                    ],
+                        children: chunkRest(i, x, data, 'Contents', x === info ? 'More than the count, which is all that belongs here.' : 'What the chunk holds.'),
+                    });
+                    r.at = x.at + chunkLength(x, data);
+                }
+                fields.push({
+                    ...field(
+                        'Directory (FORM XDIR)',
+                        c.at,
+                        chunkLength(c, data),
+                        declared === null ? 'no count' : plural(declared, 'sequence'),
+                        'What’s in the file, so that a game can check before it plays.'
+                    ),
+                    children: chunkRest(r, c, data, 'Not a chunk', 'What’s here isn’t a chunk.'),
                 });
             } else if (c.id === 'CAT ' && type === 'XMID' && !cat) cat = c;
             else if (c.id === 'FORM' && type === 'XMID' && !cat && !single) single = c;
             else {
                 warnings.push(`There's a ${c.id.trim()} chunk${type ? ` of type ${type}` : ''} at ${c.at.toLocaleString('en-US')}, which an XMIDI file doesn't have; the player skips it.`);
-                fields.push(field(`${c.id.trim()} chunk`, c.at, Math.min(8 + c.size + (c.size & 1), data.length - c.at), bytesLabel(c.size), 'Not part of the music.'));
+                const r = chunkStart(data, c);
+                fields.push({
+                    ...field(`${c.id.trim()} chunk`, c.at, chunkLength(c, data), bytesLabel(c.size), 'Not part of the music, so the player skips it.'),
+                    children: chunkRest(r, c, data, 'Contents', 'What the chunk holds.'),
+                });
             }
             if (c.start + c.size > data.length) warnings.push(`The ${c.id.trim()} chunk says it's ${bytesLabel(c.size)}, but only ${bytesLabel(data.length - c.start)} are left.`);
         }
@@ -365,58 +417,120 @@ const parser: FormatParser = {
 
         // The sequences as fields, and each as a MIDI file.
         const container = cat ?? single!;
-        const sequenceFields: Field[] = sequences.map((s, i) => ({
-            name: `Sequence ${i}${music.includes(i) ? ` (${dune2MusicPlays(stem, i)})` : ''}`,
-            offset: s.form.at,
-            length: Math.min(8 + s.form.size + (s.form.size & 1), data.length - s.form.at),
-            value: s.evnt ? `${seconds(s.length)}, ${s.notes.toLocaleString('en-US')} notes` : 'no events',
-            children: [
-                field('ID', s.form.at, 4, '"FORM"'),
-                field('Size', s.form.at + 4, 4, bytesLabel(s.form.size), 'Big-endian.'),
-                field('Type', s.form.start, 4, '"XMID"'),
-                ...chunksIn(b, s.form.start + 4, s.form.end).map((c) => {
-                    const length = Math.min(8 + c.size + (c.size & 1), data.length - c.at);
-                    if (c.id === 'TIMB')
-                        return {
-                            name: 'Instruments (TIMB)',
-                            offset: c.at,
-                            length,
-                            value: `${s.timbres.length}`,
-                            note: 'What it needs from the driver’s instrument bank, each a patch and a bank. The count is little-endian.',
-                            children: s.timbres.map((t, k) => field(`Instrument ${k + 1}`, c.start + 2 + k * 2, 2, `patch ${t.patch}, bank ${t.bank}`)),
-                        };
-                    if (c.id === 'RBRN')
-                        return {
-                            name: 'Branch points (RBRN)',
-                            offset: c.at,
-                            length,
-                            value: `${s.branches.length}`,
-                            note: 'Places in the events the game can jump to. Little-endian.',
-                            children: s.branches.map((br, k) => field(`Branch ${br.index}`, c.start + 2 + k * 6, 6, `at ${br.offset.toLocaleString('en-US')}`)),
-                        };
-                    if (c.id === 'EVNT')
-                        return field(
-                            'Events (EVNT)',
-                            c.at,
-                            length,
-                            `${s.events.toLocaleString('en-US')} events on channel${s.channels.size === 1 ? '' : 's'} ${[...s.channels]
-                                .sort((x, y) => x - y)
-                                .map((ch) => ch + 1)
-                                .join(', ')}`,
-                            `${seconds(s.length)} long, in 120ths of a second.${s.tempos ? ` Its ${s.tempos} tempo event${s.tempos === 1 ? ' is' : 's are'} ignored by the player.` : ''}`
-                        );
-                    return field(`${c.id} chunk`, c.at, length, bytesLabel(c.size), 'Not one XMIDI has.');
-                }),
-            ],
-        }));
+        // Events broken down, over all the sequences: a file with four sound cards' music has tens of thousands.
+        let room = { fields: 60_000, files: 30_000 };
+        const chunkField = (s: Sequence, c: Chunk): Field => {
+            const length = chunkLength(c, data);
+            const r = chunkStart(data, c);
+            const list = new Listed('More entries', undefined, { fields: 4_000, files: 1_000 });
+            if (c.id === 'TIMB') {
+                r.u16('Instruments', 'Number of timbres', { note: 'How many instruments are listed. Its low byte comes first, unlike the size.' });
+                s.timbres.forEach((t, k) => {
+                    const i = new FieldReader(data, c.start + 2 + k * 2);
+                    list.add(field(`Instrument ${k + 1}`, i.at, 2, `patch ${t.patch}, bank ${t.bank}`, 'One instrument the sequence plays.'), () => {
+                        i.u8('Patch', 'Patch', { note: 'Which instrument, by its number in the bank.' });
+                        i.u8('Bank', 'Bank', { note: 'Which bank of instruments it’s from. 0 is the synthesizer’s own.' });
+                        return i.fields;
+                    });
+                });
+                r.fields.push(...list.fields);
+                r.at = Math.min(c.end, c.start + 2 + s.timbres.length * 2);
+                return {
+                    ...field(
+                        'Instruments (TIMB)',
+                        c.at,
+                        length,
+                        `${s.timbres.length}`,
+                        'The instruments the sequence needs, so that the driver can load them from its bank before it plays.',
+                        'Timbre list'
+                    ),
+                    children: chunkRest(r, c, data, 'Not listed', 'More than the instruments the chunk says it has.'),
+                };
+            }
+            if (c.id === 'RBRN') {
+                r.u16('Branch points', 'Number of branches', { note: 'How many places are listed. Its low byte comes first, unlike the size.' });
+                s.branches.forEach((br, k) => {
+                    const i = new FieldReader(data, c.start + 2 + k * 6);
+                    list.add(field(`Branch ${br.index}`, i.at, 6, `at ${br.offset.toLocaleString('en-US')}`, 'One place the game can make the music jump to.'), () => {
+                        i.u16('Number', 'Branch index', { note: 'What the game asks for it by.' });
+                        i.u32('Place', 'Offset', { show: (v) => `Byte ${v.toLocaleString('en-US')}`, note: 'Where it is, counted from the first event.' });
+                        return i.fields;
+                    });
+                });
+                r.fields.push(...list.fields);
+                r.at = Math.min(c.end, c.start + 2 + s.branches.length * 6);
+                return {
+                    ...field('Branch points (RBRN)', c.at, length, `${s.branches.length}`, 'Places the game can make the music jump to, such as when a battle starts.', 'Branch point offsets'),
+                    children: chunkRest(r, c, data, 'Not listed', 'More than the places the chunk says it has.'),
+                };
+            }
+            if (c.id === 'EVNT' && c.at === s.evnt?.at) {
+                const events = eventFields(data, c, room);
+                room = events.spare;
+                return {
+                    ...field(
+                        'Events (EVNT)',
+                        c.at,
+                        length,
+                        `${s.events.toLocaleString('en-US')} events on channel${s.channels.size === 1 ? '' : 's'} ${[...s.channels]
+                            .sort((x, y) => x - y)
+                            .map((ch) => ch + 1)
+                            .join(', ')}`,
+                        `The music itself, ${seconds(s.length)} of it. Each event says how long to wait, then what to do.${s.tempos ? ` Its ${s.tempos === 1 ? 'tempo event is' : `${s.tempos} tempo events are`} ignored by the player.` : ''}`,
+                        'Event list'
+                    ),
+                    children: events.fields,
+                };
+            }
+            return {
+                ...field(`${c.id} chunk`, c.at, length, bytesLabel(c.size), 'Not a chunk that XMIDI has, or one it has already, so the player skips it.'),
+                children: chunkRest(r, c, data, 'Contents', 'What the chunk holds.'),
+            };
+        };
+        const sequenceFields: Field[] = sequences.map((s, i) => {
+            const r = chunkStart(data, s.form, 'XMID: one piece of music.');
+            for (const c of chunksIn(b, s.form.start + 4, s.form.end)) {
+                r.push(chunkField(s, c));
+                r.at = c.at + chunkLength(c, data);
+            }
+            return {
+                ...field(
+                    `Sequence ${i}${music.includes(i) ? ` (${dune2MusicPlays(stem, i)})` : ''}`,
+                    s.form.at,
+                    chunkLength(s.form, data),
+                    s.evnt ? `${seconds(s.length)}, ${s.notes.toLocaleString('en-US')} notes` : 'no events',
+                    'One piece of music, which the game asks for by its number.'
+                ),
+                children: chunkRest(r, s.form, data, 'Not a chunk', 'What’s here isn’t a chunk.'),
+            };
+        });
+        let inside = sequenceFields[0]?.children;
+        if (cat) {
+            const r = chunkStart(data, cat, 'XMID: the pieces inside are XMIDI music.');
+            // Anything in the CAT that isn't a sequence is skipped by the player, and named here.
+            let next = 0;
+            for (const c of chunksIn(b, cat.start + 4, cat.end)) {
+                if (forms[next]?.at === c.at) r.push(sequenceFields[next++]);
+                else {
+                    const other = chunkStart(data, c);
+                    r.push({
+                        ...field(`${c.id.trim()} chunk`, c.at, chunkLength(c, data), bytesLabel(c.size), 'Not a piece of music, so the player skips it.'),
+                        children: chunkRest(other, c, data, 'Contents', 'What the chunk holds.'),
+                    });
+                }
+                r.at = c.at + chunkLength(c, data);
+            }
+            inside = chunkRest(r, cat, data, 'Not a chunk', 'What’s here isn’t a chunk.');
+        }
         fields.push({
-            name: cat ? 'Sequences (CAT XMID)' : 'Sequence (FORM XMID)',
-            offset: container.at,
-            length: Math.min(8 + container.size + (container.size & 1), data.length - container.at),
-            value: `${sequences.length}`,
-            children: cat
-                ? [field('ID', cat.at, 4, '"CAT "'), field('Size', cat.at + 4, 4, bytesLabel(cat.size), 'Big-endian.'), field('Type', cat.start, 4, '"XMID"'), ...sequenceFields]
-                : sequenceFields[0].children,
+            ...field(
+                cat ? 'Sequences (CAT XMID)' : 'Sequence (FORM XMID)',
+                container.at,
+                chunkLength(container, data),
+                `${sequences.length}`,
+                cat ? 'The pieces of music, one after another.' : 'One piece of music.'
+            ),
+            children: inside,
         });
 
         const pad = String(sequences.length - 1).length;

@@ -1,6 +1,6 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { FormatParser } from '../../core/types';
-import { expandPalette } from './vga';
+import { expandPalette, vgaColor } from './vga';
 
 /**
  * Westwood's palettes (.pal), from Tiberian Dawn to Red Alert 2: 256 colors,
@@ -38,16 +38,7 @@ const parser: FormatParser = {
                 ...(signed ? ([['Stored', 'with bit 5 copied to the top two bits, as in Eye of the Beholder: the VGA leaves them out']] as [string, string][]) : []),
             ],
             fields: [
-                ...Array.from({ length: 256 }, (_, i) => {
-                    const [r, g, b] = data.subarray(i * 3, i * 3 + 3);
-                    return field(
-                        `Color ${i}`,
-                        i * 3,
-                        3,
-                        signed ? `${r & 63}, ${g & 63}, ${b & 63}` : `${r}, ${g}, ${b}`,
-                        `#${[colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2]].map((v) => v.toString(16).padStart(2, '0')).join('')} on screen`
-                    );
-                }),
+                ...Array.from({ length: 256 }, (_, i) => vgaColor(data, 0, i)),
                 ...(data.length > 768 ? [field('Rest of the file', 768, data.length - 768, bytesLabel(data.length - 768), 'Not part of a palette.')] : []),
             ],
             preview: { kind: 'palette', colors },

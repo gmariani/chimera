@@ -97,7 +97,7 @@ describe('XMIDI music', () => {
         // The tempo event is set to MIDI's own 500,000 µs a beat, as the player ignores it.
         expect(smfNotes(r.entries![0].data).tempos).toEqual([500000]);
         const seq0 = r.fields[1].children!.find((f) => f.name === 'Sequence 0')!;
-        expect(seq0.children!.find((f) => f.name === 'Instruments (TIMB)')!.children![0].value).toBe('patch 5, bank 1');
+        expect(seq0.children!.find((f) => f.name === 'Instruments (TIMB)')!.children![3].value).toBe('patch 5, bank 1');
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
     });
 

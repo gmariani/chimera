@@ -1,4 +1,7 @@
-import { field } from '../../core/bytes';
+import { laidOut, sharers, someOf } from '../../core/blocks';
+import { bytesLabel, field } from '../../core/bytes';
+import { glimpse, n, quoted } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { FormatParser } from '../../core/types';
 import { dosText, dune2Text, looksCompressed } from './dune2-text';
 import { stringOffsets } from './sniff';
@@ -34,8 +37,28 @@ const parser: FormatParser = {
             return { offset, length: stop - offset + (end < 0 ? 0 : 1), text };
         });
         const end = strings.at(-1)!.offset + strings.at(-1)!.length;
-        const short = (s: string) => (s.length > 80 ? `${s.slice(0, 80)}…` : s);
         const width = String(strings.length - 1).length;
+
+        const places = new Listed('More offsets', undefined, { fields: 10_000, files: 10_000 });
+        offsets.forEach((o, i) => places.add(field(`String ${i}`, i * 2, 2, `Byte ${n(o)}`, 'Where this string starts in the file.', undefined, o), () => []));
+        // Several numbers can share a string: Westwood's tools stored each empty one once.
+        const texts = new Listed('More strings', undefined, { fields: 10_000, files: 10_000 });
+        const whole = [...sharers(offsets)].map(([at, which]) => {
+            const s = strings[which[0]];
+            const shared = which.length > 1;
+            return field(
+                shared ? `Strings ${someOf(which)}` : `String ${which[0]}`,
+                at,
+                s.length,
+                s.text ? quoted(glimpse(s.text)) : '(empty)',
+                `${shared ? 'One text that all these numbers share' : 'What the game shows for this number'}. It ends with a 0.`
+            );
+        });
+        for (const f of laidOut(data, whole, offsets[0], end, {
+            zeros: ['Padding', 'Zeros between one string and the next.'],
+            other: ['Not pointed to', 'No offset points here, so the game never shows it.'],
+        }))
+            texts.add(f, () => []);
 
         return {
             title: 'String table',
@@ -46,20 +69,26 @@ const parser: FormatParser = {
             ],
             fields: [
                 {
-                    name: `Offsets (${offsets.length})`,
-                    offset: 0,
-                    length: offsets.length * 2,
-                    note: 'Where each string starts. The first one is also the size of this table.',
-                    children: offsets.map((o, i) => field(`String ${i}`, i * 2, 2, o)),
+                    ...field(
+                        `Offsets (${offsets.length})`,
+                        0,
+                        offsets.length * 2,
+                        bytesLabel(offsets.length * 2),
+                        'Where each string starts. The first one is also the size of this table, which is how many there are.'
+                    ),
+                    children: places.fields,
                 },
                 {
-                    name: 'Strings',
-                    offset: offsets[0],
-                    length: end - offsets[0],
-                    note: compressed ? 'Compressed: each byte from 0x80 up is two letters.' : undefined,
-                    children: strings.map((s, i) => field(`String ${i}`, s.offset, s.length, JSON.stringify(short(s.text)))),
+                    ...field(
+                        'Strings',
+                        offsets[0],
+                        end - offsets[0],
+                        bytesLabel(end - offsets[0]),
+                        compressed ? 'The text itself. It’s packed: each byte from 0x80 up is two letters.' : 'The text itself, in DOS’s characters.'
+                    ),
+                    children: texts.fields,
                 },
-                ...(end < data.length ? [field('After the last string', end, data.length - end, undefined, 'Not pointed to by any offset.')] : []),
+                ...(end < data.length ? [field('After the last string', end, data.length - end, bytesLabel(data.length - end), 'Nothing points here, so the game never shows it.')] : []),
             ],
             preview: {
                 kind: 'text',

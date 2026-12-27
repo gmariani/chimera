@@ -13,7 +13,7 @@ export function readCsf(data: Uint8Array): Map<string, string> {
         at += 12 + name.length;
         for (let p = 0; p < pairs && at + 8 <= data.length; p++) {
             const wide = b.ascii(at, 4) === 'WRTS';
-            const length = b.u32(at + 4);
+            const length = Math.min(b.u32(at + 4), Math.floor((data.length - at - 8) / 2));
             if (p === 0) {
                 let text = '';
                 for (let c = 0; c < length; c++) text += String.fromCharCode(~b.u16(at + 8 + c * 2) & 0xffff);

@@ -1,6 +1,10 @@
+import { laidOut, someOf } from '../../core/blocks';
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, plural, quoted } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Field, FormatParser } from '../../core/types';
 import { dune2Text } from './dune2-text';
+import { type Chunk, chunkLength, chunkRest, chunkStart } from './iff-fields';
 
 /**
  * Dune II's mentat encyclopedia (MENTATA.ENG, MENTATH.ENG, MENTATO.ENG: one a
@@ -19,14 +23,6 @@ import { dune2Text } from './dune2-text';
  * (src/gui/mentat.c, GUI_Mentat_LoadHelpSubjects and GUI_Mentat_ShowHelp),
  * https://github.com/OpenDUNE/OpenDUNE.
  */
-
-interface Chunk {
-    id: string;
-    at: number;
-    size: number;
-    start: number;
-    end: number;
-}
 
 interface Topic {
     at: number;
@@ -88,7 +84,7 @@ const parser: FormatParser = {
 
         // Each topic's text: from where it says, to its NUL, inside DESC.
         const sections: string[] = [];
-        const textFields: Field[] = [];
+        const texts = new Map<number, { names: string[]; end: number; note: string }>();
         let pairs = 0;
         for (const t of topics) {
             if (t.textAt < desc.start || t.textAt >= desc.end) {
@@ -122,80 +118,100 @@ const parser: FormatParser = {
                 lines.push('', body);
                 sections.push(lines.join('\n'));
             }
-            textFields.push(
-                field(
-                    t.name,
-                    t.textAt,
-                    Math.min(stop + 1, desc.end) - t.textAt,
-                    `${bytesLabel(stop - t.textAt)}, compressed`,
-                    t.section === '0' ? 'For the briefing: a number, then a placeholder.' : `Animation ${picture || '(none)'}.`
-                )
-            );
+            const same = texts.get(t.textAt);
+            if (same) same.names.push(t.name);
+            else
+                texts.set(t.textAt, {
+                    names: [t.name],
+                    end: Math.min(stop + 1, desc.end),
+                    note: `${
+                        t.heading
+                            ? 'The game never shows a heading’s text.'
+                            : briefing
+                              ? 'For the briefing: only the number of the mission’s text, and a placeholder.'
+                              : `What the mentat says about it. First comes the animation to show, ${picture || 'which is missing'}, then a line of description, then the text.`
+                    } It’s packed: each byte from 0x80 up is two letters.`,
+                });
         }
 
         // What's in DESC that no topic points to.
-        textFields.sort((x, y) => x.offset - y.offset);
-        const descFields: Field[] = [];
-        let covered = desc.start;
-        let stray = 0;
-        for (const f of textFields) {
-            if (f.offset > covered) {
-                const gap = data.subarray(covered, f.offset);
-                if (gap.some((v) => v)) stray += gap.length;
-                descFields.push(field(gap.some((v) => v) ? 'Not pointed to' : 'Padding', covered, gap.length, bytesLabel(gap.length)));
-            }
-            descFields.push(f);
-            covered = Math.max(covered, f.offset + f.length);
-        }
-        if (covered < desc.end) {
-            const gap = data.subarray(covered, desc.end);
-            if (gap.some((v) => v)) stray += gap.length;
-            descFields.push(field(gap.some((v) => v) ? 'Not pointed to' : 'Padding', covered, gap.length, bytesLabel(gap.length)));
-        }
+        const textFields = [...texts].map(([from, t]) => field(someOf(t.names), from, t.end - from, `${bytesLabel(t.end - from)}, compressed`, t.note));
+        const descFields = laidOut(data, textFields, desc.start, desc.end, {
+            zeros: ['Padding', 'Zeros between one text and the next.'],
+            other: ['Not pointed to', 'No topic points here, so the game never shows it.'],
+        });
+        const stray = descFields.filter((f) => f.name === 'Not pointed to' && !texts.has(f.offset)).reduce((n, f) => n + f.length, 0);
         if (stray) warnings.push(`${bytesLabel(stray)} of the texts aren't pointed to by any topic, so the game never shows them.`);
 
-        const chunkField = (c: Chunk, value: string, children: Field[]): Field => ({
-            name: `${c.id} chunk`,
-            offset: c.at,
-            length: Math.min(8 + c.size + (c.size & 1), data.length - c.at),
-            value,
-            children: [field('ID', c.at, 4, JSON.stringify(c.id)), field('Size', c.at + 4, 4, bytesLabel(c.size), 'Big-endian.'), ...children],
-        });
+        const chunkField = (c: Chunk, value: string, note: string, read: (r: FieldReader) => void, rest: [string, string]): Field => {
+            const r = chunkStart(data, c);
+            read(r);
+            return { ...field(`${c.id} chunk`, c.at, chunkLength(c, data), value, note, c.id), children: chunkRest(r, c, data, ...rest) };
+        };
         const fields: Field[] = [
-            {
-                name: 'FORM header',
-                offset: 0,
-                length: 12,
-                children: [field('ID', 0, 4, '"FORM"', 'An IFF file.'), field('Size', 4, 4, bytesLabel(formSize), 'Big-endian. Everything after these 8 bytes.'), field('Type', 8, 4, '"MENT"')],
-            },
+            { ...field('FORM header', 0, 12, 'MENT', 'An IFF file, which is made of chunks.', 'FORM'), children: chunkStart(data, { at: 0 }, 'MENT: a mentat’s encyclopedia.').fields },
             ...chunks.map((c) => {
                 if (c === name)
                     return chunkField(
                         c,
-                        `${topics.length} topics`,
-                        topics.map((t) => ({
-                            name: t.name,
-                            offset: t.at,
-                            length: t.length,
-                            value: t.heading ? 'heading' : `topic, from mission ${Math.max(1, t.mission)}`,
-                            children: [
-                                field('Length', t.at, 1, t.length),
-                                field('Text at', t.at + 1, 4, t.textAt, 'Big-endian, from the start of the file.'),
-                                field('Heading', t.at + 5, 1, JSON.stringify(t.section), 'Which heading it’s under. "0" is the briefing’s: its topics show the mission’s own picture and text.'),
-                                field('Kind', t.at + 6, 1, t.heading ? '0: a heading' : '1: a topic'),
-                                field('Name', t.at + 7, t.length - 8, JSON.stringify(t.name), 'Ending in a NUL.'),
-                                field('Mission', t.at + t.length - 1, 1, t.mission, 'Listed from this mission on.'),
-                            ],
-                        }))
+                        plural(topics.length, 'topic'),
+                        'The topics, as the mentat lists them.',
+                        (r) => {
+                            const list = new Listed('More topics');
+                            for (const t of topics)
+                                list.add(
+                                    field(
+                                        t.name,
+                                        t.at,
+                                        t.length,
+                                        t.heading ? 'heading' : `topic, from mission ${Math.max(1, t.mission)}`,
+                                        t.heading ? 'A heading, which the topics under it are listed by.' : 'A topic to ask the mentat about.'
+                                    ),
+                                    () => {
+                                        const e = new FieldReader(data, t.at);
+                                        e.u8('Length', undefined, { show: bytesLabel, note: 'How long this entry is, this byte too.' });
+                                        e.big('Text', undefined, 4, { show: (v) => `Byte ${v.toLocaleString('en-US')}`, note: 'Where its text is, from the start of the file.' });
+                                        e.u8('Section', undefined, {
+                                            show: () => quoted(t.section),
+                                            note: 'The digit of the heading it’s under. 0 is the briefing’s, whose topics show the mission’s own picture and text.',
+                                        });
+                                        e.u8('Kind', undefined, { show: () => (t.heading ? 'Heading' : 'Topic'), note: 'The digit 0 for a heading, and 1 for a topic.' });
+                                        e.fixed('Name', undefined, t.length - 8, 'What the mentat’s list shows, ending with a 0.');
+                                        e.u8('Mission', undefined, { note: 'The mission it’s listed from. It’s left out of the list before then.' });
+                                        return e.fields;
+                                    }
+                                );
+                            r.fields.push(...list.fields);
+                            r.at = topics.length ? topics.at(-1)!.at + topics.at(-1)!.length : c.start;
+                        },
+                        ['Not a topic', 'What’s here can’t be a topic, so the list ends before it.']
                     );
-                if (c === desc) return chunkField(c, `${textFields.length} texts`, descFields);
+                if (c === desc)
+                    return chunkField(
+                        c,
+                        plural(textFields.length, 'text'),
+                        'What the mentat says about each topic.',
+                        (r) => {
+                            r.fields.push(...descFields);
+                            r.at = Math.max(r.at, c.end);
+                        },
+                        ['', '']
+                    );
                 if (c === info)
-                    return chunkField(c, `texts up to ${bytesLabel(readLength)}`, [
-                        field('Unknown', c.start, 8, 'The game doesn’t read these.'),
-                        field('Text length', c.start + 8, 4, bytesLabel(readLength), 'How much the game reads for a topic’s text. Big-endian.'),
-                    ]);
-                return chunkField(c, 'Not one the game reads', c.end > c.start ? [field('Data', c.start, c.end - c.start, bytesLabel(c.end - c.start))] : []);
+                    return chunkField(
+                        c,
+                        `texts up to ${bytesLabel(readLength)}`,
+                        'How the game reads the texts.',
+                        (r) => {
+                            if (c.end - c.start < 12) return;
+                            r.bytes('Unknown', undefined, 8, 'The game doesn’t read these.');
+                            r.big('Text length', undefined, 4, { show: bytesLabel, note: 'How much the game reads for any topic’s text. A longer text would be cut off.' });
+                        },
+                        ['Not read', 'The game doesn’t read these.']
+                    );
+                return chunkField(c, 'Not one the game reads', 'Not a chunk that the mentat’s files have, so the game skips it.', () => {}, ['Contents', 'What the chunk holds.']);
             }),
+            ...(chunksEnd < formEnd ? [field('Not a chunk', chunksEnd, formEnd - chunksEnd, bytesLabel(formEnd - chunksEnd), 'What’s here isn’t a chunk, so the game stops before it.')] : []),
         ];
 
         return {

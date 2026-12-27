@@ -38,7 +38,7 @@ describe('Westwood AUD', () => {
         expect(r.preview).toBeUndefined();
         expect(r.summary).toContainEqual(['Compression', 'Sonarc']);
         expect(r.summary).toContainEqual(['Format', '22,050 Hz, mono, 16-bit']);
-        expect(r.fields[1].children!.length).toBe(1);
+        expect(r.fields.filter((f) => /^Chunk/.test(f.name))).toHaveLength(1);
     });
 
     it('reads compression 0: plain 8-bit PCM, in chunks', () => {
@@ -57,7 +57,7 @@ describe('Westwood AUD', () => {
         expect(r.summary).toContainEqual(['Compression', 'None (PCM)']);
         expect([clip(r).sampleRate, clip(r).channels, clip(r).bits]).toEqual([11025, 1, 8]);
         expect(samples(clip(r))).toEqual([128, 200, 56, 129, 130]);
-        expect(r.fields[1].children!.length).toBe(2);
+        expect(r.fields.filter((f) => /^Chunk/.test(f.name))).toHaveLength(2);
     });
 
     it('reads plain 16-bit stereo PCM', () => {

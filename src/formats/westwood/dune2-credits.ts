@@ -33,6 +33,13 @@ const STYLE_NOTES = [
 ];
 /** What a row is called, by its first string's style. */
 const ROWS = ['Centered line', 'Small print', 'Title', 'Role', 'Name'];
+const ROW_NOTES = [
+    'A line in the middle of the screen.',
+    'A line of small print, such as who owns what.',
+    'A heading for the names that follow.',
+    'What someone did, and who it was, side by side.',
+    'A name, with nothing to its left because the role above it still stands.',
+];
 const quote = (s: string) => JSON.stringify(s);
 
 const parser: FormatParser = {
@@ -82,11 +89,12 @@ const parser: FormatParser = {
                 offset: row[0].at,
                 length: to - row[0].at,
                 value: row.map((s) => s.text.trim()).join(' · '),
+                note: ROW_NOTES[row[0].style],
                 children: row.flatMap((s) => [
                     ...(s.style ? [field('Style', s.at, 1, STYLES[s.style], STYLE_NOTES[s.style])] : []),
-                    field('Text', s.from, s.to - s.from, quote(s.text), s.style ? undefined : STYLE_NOTES[0]),
-                    ...(s.separator === 5 ? [field('Same row', s.to, 1, '0x05', 'The next string shares this row.')] : []),
-                    ...(s.separator === 13 ? [field('End of row', s.to, 1, 'CR')] : []),
+                    ...(s.to > s.from || !s.style ? [field('Text', s.from, s.to - s.from, quote(s.text), s.style ? 'What’s shown, in the game’s own characters.' : STYLE_NOTES[0])] : []),
+                    ...(s.separator === 5 ? [field('Same row', s.to, 1, '0x05', 'The next text goes on this same row.')] : []),
+                    ...(s.separator === 13 ? [field('End of row', s.to, 1, 'CR', 'A carriage return: what follows goes on the next row.')] : []),
                 ]),
             });
         }

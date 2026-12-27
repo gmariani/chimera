@@ -1,25 +1,27 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
 import type { Field, FormatParser, IndexedImage, Preview } from '../../core/types';
 import { type DecodeInfo, lcw, westwoodLzw, westwoodRle } from './compression';
 import { detect, extensionOf, namedFor } from '../index';
 import { cpsKind } from './sniff';
-import { expandPalette } from './vga';
+import { expandPalette, paletteField } from './vga';
 
 /**
  * Full-screen 320 × 200 pictures (title screens, backgrounds), 1991–1996: Eye
  * of the Beholder, Dune II, Kyrandia, Lands of Lore, C&C, Red Alert. A 10-byte
  * header, the palette, then the picture, compressed one of five ways. On the
- * PC the picture is a byte a pixel and the palette 256 6-bit colors; on the
+ * PC the picture is a byte per pixel and the palette 256 6-bit colors; on the
  * Amiga it's five bit planes and up to four 32-color palettes.
- * See https://moddingwiki.shikadi.net/wiki/Westwood_CPS_Format.
+ * See https://moddingwiki.shikadi.net/wiki/Westwood_CPS_Format, whose names
+ * the fields' terms are.
  */
 
 export const CPS_COMPRESSION = ['None', 'LZW, 12-bit', 'LZW, 14-bit', 'RLE', 'LCW'] as const;
 const PC_SIZE = 64000;
 const PLANE = 8000;
 
-/** Five bit planes of 8,000 bytes to a byte a pixel: bit 7 is the leftmost pixel, plane n gives bit n. */
+/** Five bit planes of 8,000 bytes to a byte per pixel: bit 7 is the leftmost pixel, plane n gives bit n. */
 function unplanar(planes: Uint8Array): Uint8Array {
     const out = new Uint8Array(PC_SIZE);
     for (let i = 0; i < PC_SIZE; i++) {
@@ -42,6 +44,36 @@ function amigaPalette(src: Uint8Array): Uint8Array {
         out[i * 3 + 2] = (v & 15) * 17;
     }
     return out;
+}
+
+const METHODS: Record<number, string> = {
+    0: 'Nothing: stored as it is',
+    1: 'LZW, in codes of up to 12 bits',
+    2: 'LZW, in codes of up to 14 bits',
+    3: 'RLE: runs of one value',
+    4: 'LCW: runs, and copies of what came before',
+};
+
+/** An Amiga palette as a field, each color with its red, green and blue. */
+function amigaPaletteField(data: Uint8Array, at: number, i: number): Field {
+    const css = amigaPalette(data.subarray(at, at + 64));
+    const colors = Array.from({ length: 32 }, (_, c) => {
+        const v = (data[at + c * 2] << 8) | data[at + c * 2 + 1];
+        const text = Array.from(css.subarray(c * 3, c * 3 + 3), (x) => x.toString(16).padStart(2, '0')).join('');
+        return field(
+            `Color ${c}`,
+            at + c * 2,
+            2,
+            `#${text} (red ${(v >> 8) & 15}, green ${(v >> 4) & 15}, blue ${v & 15})`,
+            `What a pixel of value ${c} looks like: its red, green and blue, from 0 to 15 each.`,
+            undefined,
+            v
+        );
+    });
+    return {
+        ...field(`Palette ${i + 1}`, at, 64, '32 colors', 'Colors as the Amiga has them. A picture with several palettes shows a quarter of itself in each, or flashes between them.'),
+        children: colors,
+    };
 }
 
 const parser: FormatParser = {
@@ -111,24 +143,29 @@ const parser: FormatParser = {
         let end = info.read;
         if (compression === 1 || compression === 2) while (end < data.length && end < info.read + 2 && data[end] === 0) end++;
 
-        const headerFields: Field[] = [
-            field('File size', 0, 2, bytesLabel(fileSize), 'Not counting these two bytes.'),
-            field(
-                'Compression',
-                2,
-                2,
-                compression,
-                `${method}. 0: none, 1: LZW 12-bit, 2: LZW 14-bit, 3: RLE, 4: LCW. TD's own code (Uncompress_Data) unpacks only 0 and 4; the others are Dune II's and the Amiga's.`
-            ),
-            field(
-                'Decoded size',
-                4,
-                4,
-                bytesLabel(size),
-                packed ? "Not a picture's size: a file packed this way." : amiga ? '40,000: five bit planes of 320 × 200; 40,064 with a palette after them.' : '320 × 200, a byte a pixel.'
-            ),
-            field('Palette size', 8, 2, paletteSize),
-        ];
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                r.u16('Size', 'FileSize', { show: bytesLabel, note: `How long the file is${fileSize === data.length ? '.' : ', not counting these 2 bytes.'}` });
+                r.pick('Packed with', 'CompressionType', 2, METHODS, 'How what follows is packed. Tiberian Dawn reads only LCW and unpacked files; the others are from earlier games.');
+                r.u32('Unpacked size', 'UncompressedSize', {
+                    show: bytesLabel,
+                    note: packed
+                        ? 'How long what’s inside is once unpacked. It isn’t a picture’s size: this is another file, packed this way.'
+                        : amiga
+                          ? 'How long the picture is once unpacked: 40,000 for five bit planes of 320 × 200, and 64 more with a palette after them.'
+                          : 'How long the picture is once unpacked: a byte for each of 320 × 200 pixels.',
+                });
+                r.u16('Palette size', 'PaletteSize', {
+                    show: (v) => (v ? bytesLabel(v) : 'No palette'),
+                    note: 'How long the palette after this header is. 768 is 256 colors; on the Amiga, each 64 is a palette of 32.',
+                });
+            },
+            'How the file is packed, and what it unpacks to.'
+        );
+        const how = compression ? `packed with ${METHODS[compression]}. Unpacked, it’s ${bytesLabel(written)}` : 'not packed';
 
         // Not a picture: a whole file packed in a picture's wrapping (Lands of Lore's sprites). What's inside is a file of its own.
         if (packed) {
@@ -145,9 +182,9 @@ const parser: FormatParser = {
                     ['Contents', `${format.id === 'raw' ? 'Unrecognized' : format.name}, ${bytesLabel(written)}`],
                 ],
                 fields: [
-                    { name: 'Header', offset: 0, length: 10, children: headerFields },
-                    ...(paletteSize ? [field('Palette', 10, paletteSize, "Never used: what's packed isn't a picture.")] : []),
-                    field('Packed data', start, end - start, bytesLabel(end - start), `${method}, to ${bytesLabel(written)}.`),
+                    ...r.fields,
+                    ...(paletteSize ? [field('Palette', 10, paletteSize, bytesLabel(paletteSize), "Never used: what's packed isn't a picture.")] : []),
+                    field('Packed file', start, end - start, bytesLabel(end - start), `The file inside, ${how}.`),
                 ],
                 entries: [{ name, label: name, offset: start, size: written, data: inner, meta: { Packed: bytesLabel(end - start) } }],
                 end,
@@ -175,10 +212,12 @@ const parser: FormatParser = {
                 : { kind: 'images', frames: [frame], palette: palettes[0] };
 
         const paletteFields: Field[] = amiga
-            ? palettes.slice(0, paletteSize / 64).map((_, i) => field(`Palette ${i + 1}`, 10 + i * 64, 64, '32 colors, 12-bit'))
-            : paletteSize
-              ? [field('Palette', 10, paletteSize, paletteSize === 768 ? '256 colors, 6-bit' : bytesLabel(paletteSize))]
-              : [];
+            ? palettes.slice(0, paletteSize / 64).map((_, i) => amigaPaletteField(data, 10 + i * 64, i))
+            : paletteSize === 768
+              ? [paletteField(data, 10, 256, 'Palette', undefined, 'The colors the picture is shown in.')]
+              : paletteSize
+                ? [field('Palette', 10, paletteSize, bytesLabel(paletteSize), 'A palette of an odd size, which no known game writes.')]
+                : [];
 
         return {
             title: 'Picture (CPS)',
@@ -189,9 +228,15 @@ const parser: FormatParser = {
                 ['Palette', palettes.length ? (palettes.length > 1 ? `${palettes.length} included` : 'Included') : 'Uses the game palette'],
             ],
             fields: [
-                { name: 'Header', offset: 0, length: 10, children: headerFields },
+                ...r.fields,
                 ...paletteFields,
-                field('Picture data', start, end - start, bytesLabel(end - start), compression ? `${method}, to ${bytesLabel(written)}.` : undefined),
+                field(
+                    'Pixels',
+                    start,
+                    end - start,
+                    bytesLabel(end - start),
+                    `The picture, ${how}. ${amiga ? 'It’s five bit planes one after another, each with one bit of every pixel’s value.' : 'It’s a byte per pixel, row by row.'}`
+                ),
             ],
             preview,
             // Past the picture's data is nothing a CPS has; the usual checks look at it.

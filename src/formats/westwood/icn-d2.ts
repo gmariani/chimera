@@ -1,4 +1,6 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import { checkBytes, checkCount } from '../../core/limits';
 import type { Field, FormatParser, IndexedImage } from '../../core/types';
 import { type DecodeInfo, lcw } from './compression';
@@ -9,8 +11,8 @@ import { type DecodeInfo, lcw } from './compression';
  * type "ICON", whose chunks are:
  *
  * - SINF: the tile size, in 8-pixel steps (2 × 2 for 16 × 16), then two
- *   values the game doesn't read (3, and the bits a pixel, 4).
- * - SSET: the tiles' pixels, two a byte (the left one in the high half),
+ *   values the game doesn't read (3, and the bits per pixel, 4).
+ * - SSET: the tiles' pixels, two per byte (the left one in the high half),
  *   behind the same small header a CPS picture has: a compression (0 for
  *   none, 4 for LCW), the decoded size, and a palette size.
  * - RPAL: palettes of 16 colors, each a color of the game palette (IBM.PAL).
@@ -28,6 +30,12 @@ const CHUNKS: Record<string, string> = {
     SSET: 'The tiles’ pixels',
     RPAL: 'The palettes',
     RTBL: 'Which palette each tile uses',
+};
+const NOTES: Record<string, string> = {
+    SINF: 'How big each tile is.',
+    SSET: 'What each tile looks like, in 16 colors.',
+    RPAL: 'Short palettes that give a tile’s 16 values their colors.',
+    RTBL: 'Which of the palettes each tile is drawn with.',
 };
 const MAX_SHOWN = 4096;
 
@@ -89,9 +97,9 @@ const parser: FormatParser = {
 
         // The tile size: the game only takes square tiles of 8 or 16 pixels (anything else, it draws nothing).
         if (sinf.size < 4) throw new Error(`The SINF chunk is ${bytesLabel(sinf.size)}; it needs 4.`);
-        const [across, down, shift, bits] = [data[sinf.start], data[sinf.start + 1], data[sinf.start + 2], data[sinf.start + 3]];
+        const [across, down, , bits] = data.subarray(sinf.start, sinf.start + 4);
         if (across !== down || across === 0 || across > 2) throw new Error(`The tiles would be ${across * 8} × ${down * 8}; Dune II only draws square tiles of 8 or 16 pixels.`);
-        if (bits !== 4) warnings.push(`SINF says ${bits} bits a pixel; the tiles are always 4 (the game reads them as 4 whatever this says).`);
+        if (bits !== 4) warnings.push(`SINF says ${bits} bits per pixel; the tiles are always 4 (the game reads them as 4 whatever this says).`);
         const width = across * 8;
         const height = down * 8;
         const tileBytes = (width * height) / 2;
@@ -115,9 +123,9 @@ const parser: FormatParser = {
             if (stored.length !== decodedSize) warnings.push(`The SSET header says ${bytesLabel(decodedSize)} of pixels, but ${bytesLabel(stored.length)} are there.`);
         } else {
             pixels4 = new Uint8Array(room);
-            const n = lcw(stored, pixels4, 0, info);
-            pixels4 = pixels4.subarray(0, n);
-            if (n !== decodedSize) warnings.push(`The tiles decompress to ${bytesLabel(n)}, but the SSET header says ${bytesLabel(decodedSize)}.`);
+            const written = lcw(stored, pixels4, 0, info);
+            pixels4 = pixels4.subarray(0, written);
+            if (written !== decodedSize) warnings.push(`The tiles decompress to ${bytesLabel(written)}, but the SSET header says ${bytesLabel(decodedSize)}.`);
             if (info.badRefs)
                 warnings.push(
                     `The LCW data copies from outside what it's decoded so far ${info.badRefs.toLocaleString('en-US')} time${info.badRefs === 1 ? '' : 's'}: it's damaged, or made to trip up a decoder.`
@@ -165,31 +173,77 @@ const parser: FormatParser = {
 
         const chunkFields: Field[] = chunks.map((c) => {
             const length = Math.min(8 + c.size + (c.size & 1), data.length - c.at);
-            const children: Field[] = [
-                field('ID', c.at, 4, JSON.stringify(c.id)),
-                field('Size', c.at + 4, 4, bytesLabel(c.size), 'Big-endian. Not counting these 8 bytes, or the byte that pads an odd size.'),
-            ];
-            if (c === sinf)
-                children.push(
-                    field('Tiles across', c.start, 1, `${across} (${width} pixels)`, 'In 8-pixel steps.'),
-                    field('Tiles down', c.start + 1, 1, `${down} (${height} pixels)`),
-                    field('Unknown', c.start + 2, 1, shift, 'The game doesn’t read it (3 in its own file).'),
-                    field('Bits a pixel', c.start + 3, 1, bits, 'The game doesn’t read it; the tiles are always 4.')
+            const r = new FieldReader(data, c.at);
+            r.fixed('Kind', 'ckID', 4, 'Four letters that say what the chunk holds.');
+            r.big('Size', 'ckSize', 4, { show: bytesLabel, note: 'How much it holds, most significant byte first. It leaves out these 8 bytes, and the byte that pads an odd size.' });
+            if (c === sinf) {
+                r.u8('Width of a tile', undefined, { show: () => `${width} pixels`, note: 'In steps of 8 pixels.' });
+                r.u8('Height of a tile', undefined, { show: () => `${height} pixels`, note: 'In steps of 8 pixels.' });
+                r.u8('Unknown', undefined, { note: 'The game doesn’t read it. It’s 3 in its own file.' });
+                r.u8('Bits per pixel', undefined, { note: 'The game doesn’t read it: tiles are always 4 bits per pixel.' });
+                if (c.end > r.at) r.bytes('Not used', undefined, c.end - r.at, 'More than the 4 bytes the game reads.');
+            } else if (c === sset) {
+                r.pick(
+                    'Packed with',
+                    'CompressionType',
+                    2,
+                    { 0: 'Nothing: stored as it is', 4: 'LCW: runs, and copies of what came before' },
+                    'How the pixels are packed. This small header is a CPS picture’s, less its first number.'
                 );
-            else if (c === sset)
-                children.push(
-                    field('Compression', c.start, 2, compression, compression === 4 ? 'LCW.' : 'None.'),
-                    field('Decoded size', c.start + 2, 4, bytesLabel(decodedSize)),
-                    field('Palette size', c.start + 6, 2, paletteSize),
-                    field('Pixels', dataStart, sset.end - dataStart, `${tiles.toLocaleString('en-US')} tiles`, `Two pixels a byte, the left in the high half; ${tileBytes} bytes a tile.`)
+                r.u32('Unpacked size', 'UncompressedSize', { show: bytesLabel, note: 'How long the pixels are once unpacked.' });
+                r.u16('Palette size', 'PaletteSize', {
+                    show: (v) => (v ? bytesLabel(v) : 'No palette'),
+                    note: 'A palette would come next. The game skips it: the palettes are in a chunk of their own.',
+                });
+                r.bytes('Palette', undefined, paletteSize, 'A palette the game skips.');
+                const about = `Two pixels per byte, the left one in the high half, ${tileBytes} bytes per tile.`;
+                const whole = r.push(
+                    field('Pixels', dataStart, sset.end - dataStart, `${n(tiles)} tiles`, `Every tile’s pixels, one tile after another${compression ? ', packed together' : ''}. ${about}`)
                 );
-            else if (c === rpal) children.push(field('Palettes', c.start, c.end - c.start, `${palettes} × 16 colors`, 'Each a color of the game palette.'));
-            else if (c === rtbl) children.push(field('Palette of each tile', c.start, c.end - c.start, `${(c.end - c.start).toLocaleString('en-US')} tiles`));
-            else if (c.end > c.start) children.push(field('Data', c.start, c.end - c.start, bytesLabel(c.end - c.start)));
-            if (c.size & 1 && c.end < data.length) children.push(field('Padding', c.end, 1, 'To an even length.'));
-            return { name: `${c.id} chunk`, offset: c.at, length, value: CHUNKS[c.id] ?? 'Not one the game reads', children };
+                if (!compression) {
+                    const list = new Listed('More tiles');
+                    for (let t = 0; t < tiles; t++) list.add(field(`Tile ${n(t)}`, dataStart + t * tileBytes, tileBytes, `${width} × ${height}`, `The pixels of tile ${n(t)}, row by row.`), () => []);
+                    if (pixels4.length > tiles * tileBytes || stored.length > pixels4.length)
+                        list.fields.push(
+                            field(
+                                'Left over',
+                                dataStart + tiles * tileBytes,
+                                stored.length - tiles * tileBytes,
+                                bytesLabel(stored.length - tiles * tileBytes),
+                                'Less than a whole tile, or past what the header says there is.'
+                            )
+                        );
+                    whole.children = list.fields;
+                }
+            } else if (c === rpal) {
+                for (let p = 0; p < palettes; p++) {
+                    const list = Array.from(data.subarray(c.start + p * 16, c.start + p * 16 + 16));
+                    r.push(
+                        field(
+                            `Palette ${p}`,
+                            c.start + p * 16,
+                            16,
+                            list.join(' '),
+                            'The color of the game’s palette for each of a tile’s 16 values. When the first is 0, that value is left see-through.'
+                        )
+                    );
+                }
+                r.at += palettes * 16;
+                if (c.end > r.at) r.bytes('Left over', undefined, c.end - r.at, 'Less than a whole palette of 16 colors.');
+            } else if (c === rtbl) {
+                const list = new Listed('More tiles');
+                for (let t = 0; t < c.end - c.start; t++)
+                    list.add(field(`Tile ${n(t)}`, c.start + t, 1, `Palette ${data[c.start + t]}`, 'The palette this tile is drawn with.', undefined, data[c.start + t]), () => []);
+                r.fields.push(...list.fields);
+            } else if (c.end > c.start) r.bytes('Contents', undefined, c.end - c.start, 'The game skips a chunk it doesn’t know.');
+            if (c.size & 1 && c.end < data.length) r.push(field('Padding', c.end, 1, '1 byte', 'Brings the next chunk to an even place.'));
+            return { ...field(`${c.id} chunk`, c.at, length, CHUNKS[c.id] ?? 'Not one the game reads', NOTES[c.id] ?? 'Something the game skips.', c.id), children: r.fields };
         });
 
+        const header = new FieldReader(data, 0);
+        header.fixed('Signature', 'ckID', 4, 'FORM: an IFF file.');
+        header.big('Size', 'ckSize', 4, { show: bytesLabel, note: 'How much comes after these 8 bytes, most significant byte first.' });
+        header.fixed('Kind of file', 'formType', 4, 'ICON: Dune II’s map tiles.');
         return {
             title: 'Map tiles (Dune II ICN)',
             summary: [
@@ -203,9 +257,11 @@ const parser: FormatParser = {
                     name: 'FORM header',
                     offset: 0,
                     length: 12,
-                    children: [field('ID', 0, 4, '"FORM"', 'An IFF file.'), field('Size', 4, 4, bytesLabel(formSize), 'Big-endian. Everything after these 8 bytes.'), field('Type', 8, 4, '"ICON"')],
+                    note: 'What kind of file it is. It’s an IFF file, made of chunks that each say what they hold and how long they are.',
+                    children: header.fields,
                 },
                 ...chunkFields,
+                ...(chunksEnd < formEnd ? [field('Not a chunk', chunksEnd, formEnd - chunksEnd, bytesLabel(formEnd - chunksEnd), 'Bytes inside the file’s FORM that don’t make a chunk.')] : []),
             ],
             preview: { kind: 'images', frames, transparentIndex: 0 },
             // Past the FORM is nothing the file has; the usual checks look at it.

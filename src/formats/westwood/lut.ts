@@ -1,3 +1,5 @@
+import { field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
 import type { Field, FormatParser, IndexedImage } from '../../core/types';
 import { VORTEX_SIZE } from './sniff';
 
@@ -47,13 +49,17 @@ const parser: FormatParser = {
         const frame = number ? Number(number[1]) : null;
         const stage = frame === null ? null : ['growing', 'spinning', 'shrinking'][Math.floor(frame / 16)];
 
+        const row = VORTEX_SIZE * 3;
         const fields: Field[] = Array.from({ length: VORTEX_SIZE }, (_, y) => ({
-            name: `Row ${y}`,
-            offset: y * VORTEX_SIZE * 3,
-            length: VORTEX_SIZE * 3,
+            ...field(`Row ${y}`, y * row, row, `${VORTEX_SIZE} pixels`, 'One row of the vortex, from the left.'),
             children: Array.from({ length: VORTEX_SIZE }, (_, x) => {
-                const at = (y * VORTEX_SIZE + x) * 3;
-                return { name: `Pixel ${x}, ${y}`, offset: at, length: 3, value: `from ${data[at]}, ${data[at + 1]}, shade ${data[at + 2]}` };
+                const at = y * row + x * 3;
+                const r = new FieldReader(data, at);
+                r.u8('Copied from, across', 'X', { note: 'Which pixel of the screen under the vortex shows here: how far from the left, 0 to 63.' });
+                r.u8('Copied from, down', 'Y', { note: 'How far from the top, 0 to 63.' });
+                r.u8('Brightness', 'B', { note: 'How bright it’s drawn: 0 is darkest, 15 as it is.' });
+                const from = data[at] === x && data[at + 1] === y ? 'In place' : `From ${data[at]}, ${data[at + 1]}`;
+                return { ...field(`Pixel ${x}, ${y}`, at, 3, `${from}, brightness ${data[at + 2]}`, 'One pixel: where on the screen it’s copied from, and how bright.'), children: r.fields };
             }),
         }));
 

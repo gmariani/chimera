@@ -59,6 +59,11 @@ const ROW = 16;
 /** Pixels between a building's states. */
 const GAP = 4;
 
+/** Groups with more tiles than this aren't broken down (the game's largest has 81). */
+const MAX_NAMED = 1000;
+
+const tileField = (t: number, i: number, at: number) => field(`Tile ${i + 1}`, at, 2, t, 'Its number in ICON.ICN, counting from 0.');
+
 /** Tile numbers as runs: "1–6, 9, 12–14". */
 function runs(tiles: number[]): string {
     const out: string[] = [];
@@ -158,9 +163,20 @@ const parser: FormatParser = {
             offset: 0,
             length: (count + 1) * 2,
             value: `${groupCount} groups`,
+            note: 'Where each group’s list of tiles starts.',
             children: [
-                field('Entries', 0, 2, count, `The groups and the end marker after them.`),
-                ...groups.map((g) => field(`Group ${g.number}: ${g.name}`, g.number * 2, 2, `word ${g.start.toLocaleString('en-US')}`, `Byte ${(g.start * 2).toLocaleString('en-US')}.`)),
+                field('Entries', 0, 2, count, 'How many numbers follow: a place for each group, and the end marker after them.'),
+                ...groups.map((g) =>
+                    field(
+                        `Group ${g.number}: ${g.name}`,
+                        g.number * 2,
+                        2,
+                        `Byte ${(g.start * 2).toLocaleString('en-US')}`,
+                        'Where the group’s tiles start. It’s stored as a count of 2-byte numbers from the start of the file.',
+                        undefined,
+                        g.start
+                    )
+                ),
                 field('End marker', count * 2, 2, word(count), 'Always 0. The game doesn’t read it.'),
             ],
         };
@@ -169,11 +185,32 @@ const parser: FormatParser = {
             .map((g) => {
                 const perState = g.size ? g.size[0] * g.size[1] : 0;
                 const children: Field[] = [];
+                // A crafted file's groups may hold more tiles than there's any use naming one by one.
+                if (g.tiles.length > MAX_NAMED)
+                    return {
+                        ...field(
+                            `Group ${g.number}: ${g.name}`,
+                            g.start * 2,
+                            (g.end - g.start) * 2,
+                            `${g.tiles.length.toLocaleString('en-US')} tiles`,
+                            'The numbers of its tiles in ICON.ICN, too many to list.'
+                        ),
+                    };
                 if (perState)
                     for (let s = 0; s * perState < g.tiles.length; s++) {
                         const tiles = g.tiles.slice(s * perState, (s + 1) * perState);
-                        children.push(field(`State ${s + 1}`, (g.start + s * perState) * 2, tiles.length * 2, tiles.join(' '), `Its ${g.size![0]} × ${g.size![1]} tiles, row by row.`));
+                        children.push({
+                            ...field(
+                                `State ${s + 1}`,
+                                (g.start + s * perState) * 2,
+                                tiles.length * 2,
+                                tiles.join(' '),
+                                `One look of the building, as it goes up, stands or moves: its ${g.size![0]} × ${g.size![1]} tiles, row by row.`
+                            ),
+                            children: tiles.map((t, i) => tileField(t, i, (g.start + s * perState + i) * 2)),
+                        });
                     }
+                else g.tiles.forEach((t, i) => children.push(tileField(t, i, (g.start + i) * 2)));
                 return {
                     name: `Group ${g.number}: ${g.name}`,
                     offset: g.start * 2,
@@ -181,12 +218,12 @@ const parser: FormatParser = {
                     value: perState
                         ? `${Math.ceil(g.tiles.length / perState)} state${g.tiles.length > perState ? 's' : ''} of ${g.size![0]} × ${g.size![1]} tiles`
                         : `${g.tiles.length} tile${g.tiles.length === 1 ? '' : 's'}`,
-                    note: `Tiles ${runs(g.tiles)}.`,
+                    note: `Its tiles in ICON.ICN: ${runs(g.tiles)}.`,
                     children,
                 };
             });
         const fields = [indexField, ...groupFields];
-        if (data.length & 1) fields.push(field('Unread byte', data.length - 1, 1, data[data.length - 1], 'Half a word.'));
+        if (data.length & 1) fields.push(field('Unread byte', data.length - 1, 1, data[data.length - 1], 'Half of a 2-byte number, which the game never reads.'));
 
         const all = groups.flatMap((g) => g.tiles);
         const pictures = found

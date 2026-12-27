@@ -105,7 +105,7 @@ describe('A ZIP’s fields', () => {
         expect([r.warnings, r.entries!.length]).toEqual([[], 3300]);
         tiles(r.fields, 0, data.length);
         expect(at(r.fields, 'Directory', 'More entries').value).toBe('300 more');
-        expect(at(r.fields, 'Directory', '2999.txt').note).toContain('too many files');
+        expect(at(r.fields, 'Directory', '2999.txt').note).toContain('Its parts aren’t shown: there are too many');
         expect(all(r.fields).length).toBeLessThan(50_000);
     });
 });

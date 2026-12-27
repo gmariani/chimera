@@ -3,6 +3,7 @@ import type { IndexedImage } from '../../core/types';
 import { format40, lcw } from './compression';
 import { SHP_FORMAT_LCW, SHP_FORMAT_XOR_LCW } from './sniff';
 import { Budget, checkCount, pixelBuffer } from '../../core/limits';
+import { blockEnds } from '../../core/blocks';
 import { append } from '../../core/math';
 
 /**
@@ -15,8 +16,12 @@ export interface ShpFrameHeader {
     offset: number;
     format: number;
     ref: number;
+    /** The reference's own format byte. */
+    refFormat: number;
     /** The frame this one is a delta against, or -1. */
     keyframe: number;
+    /** Where its data ends: where the next block of data starts, since frames may share theirs. */
+    end: number;
 }
 
 export interface Shp {
@@ -41,16 +46,21 @@ export function decodeShp(data: Uint8Array): Shp {
     const raw = Array.from({ length: count + 2 }, (_, i) => {
         const at = 14 + i * 8;
         const ref = b.u32(at + 4);
-        return { at, offset: b.u32(at) & 0xffffff, format: b.u32(at) >>> 24, ref: ref & 0xffffff, refShort: ref & 0xffff };
+        return { at, offset: b.u32(at) & 0xffffff, format: b.u32(at) >>> 24, ref: ref & 0xffffff, refShort: ref & 0xffff, refFormat: ref >>> 24 };
     });
     const table = 14 + (count + 2) * 8;
     const palette = raw[0].offset >= table + 768 ? data.subarray(table, table + 768) : undefined;
 
+    const ends = blockEnds(
+        raw.map((h) => h.offset).filter((o) => o >= table),
+        data.length
+    );
     const headers: ShpFrameHeader[] = [];
     const frames: IndexedImage[] = [];
     for (let i = 0; i < count; i++) {
         const h = raw[i];
-        const src = data.subarray(h.offset, raw[i + 1].offset);
+        const end = ends.get(h.offset) ?? h.offset;
+        const src = data.subarray(h.offset, end);
         budget.take(width * height);
         const pixels = pixelBuffer(width, height);
         let keyframe = -1;
@@ -67,12 +77,12 @@ export function decodeShp(data: Uint8Array): Shp {
             else warnings.push(`Frame ${i + 1} is a delta against a frame that isn't here (reference 0x${h.ref.toString(16).toUpperCase().padStart(6, '0')}).`);
             format40(src, pixels);
         }
-        headers.push({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, keyframe });
+        headers.push({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, refFormat: h.refFormat, keyframe, end });
         frames.push({ width, height, pixels });
     }
     append(
         headers,
-        raw.slice(count).map((h) => ({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, keyframe: -1 }))
+        raw.slice(count).map((h) => ({ at: h.at, offset: h.offset, format: h.format, ref: h.ref, refFormat: h.refFormat, keyframe: -1, end: ends.get(h.offset) ?? h.offset }))
     );
     return { width, height, headers, palette, frames, warnings };
 }

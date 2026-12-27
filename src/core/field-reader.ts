@@ -65,7 +65,7 @@ const maskOf = (width: number) => (width >= 32 ? 0xffffffff : 2 ** width - 1);
 export const bitsOf = (v: number, shift: number, width: number) => ((v >>> shift) & maskOf(width)) >>> 0;
 
 /** One value in a number's bits: its lowest bit, how many it takes, its plain name, its term, what it's for, and its value in words. */
-export type BitPart = [shift: number, width: number, name: string, term: string, note?: string, words?: Record<number, string> | ((v: number) => string)];
+export type BitPart = [shift: number, width: number, name: string, term: string | undefined, note?: string, words?: Record<number, string> | ((v: number) => string)];
 
 export interface Shown {
     note?: string;
@@ -145,6 +145,14 @@ export class FieldReader {
         return this.number(name, term, size, v, shown);
     }
 
+    f32(name: string, term: string | undefined, { note, show }: Shown = {}): number {
+        const v = this.at + 4 <= this.data.length ? new DataView(this.data.buffer, this.data.byteOffset + this.at, 4).getFloat32(0, true) : 0;
+        // A 32-bit float is good to about 7 digits; more would show its rounding.
+        if (!this.quiet) this.push(field(name, this.at + this.shift, 4, show ? show(v) : numberText(Number(v.toPrecision(6))), note, term, String(v)));
+        this.at += 4;
+        return v;
+    }
+
     f64(name: string, term: string | undefined, { note, show }: Shown = {}): number {
         const v = this.f64At(this.at);
         if (!this.quiet) this.push(field(name, this.at + this.shift, 8, show ? show(v) : numberText(v), note, term, String(v)));
@@ -208,7 +216,7 @@ export class FieldReader {
     }
 
     /** A string with `size` bytes of its own, 0s after it when it's shorter. */
-    fixed(name: string, term: string, size: number, note?: string): string {
+    fixed(name: string, term: string | undefined, size: number, note?: string): string {
         const text = textOf(this.data.subarray(this.at, this.at + size)).replace(/\0.*$/s, '');
         if (!this.quiet) this.push(field(name, this.at + this.shift, size, text || '(empty)', note, term, text));
         this.at += size;

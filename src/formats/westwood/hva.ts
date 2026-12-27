@@ -1,6 +1,9 @@
 import { Bytes, field } from '../../core/bytes';
+import { FieldReader } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { FormatParser } from '../../core/types';
 import { hvaLayout } from './sniff';
+import { transformFields } from './voxel-data';
 
 /**
  * TS and RA2 voxel animations (.hva), which move the limbs of the voxel model
@@ -11,7 +14,8 @@ import { hvaLayout } from './sniff';
  * (OpenRA.Mods.Cnc/FileFormats/HvaReader.cs, GPL 3:
  * https://github.com/OpenRA/OpenRA), with what the transforms mean from
  * ModEnc's page (https://modenc.renegadeprojects.com/HVA); checked against TS's
- * and RA2's files.
+ * and RA2's files. The header fields' terms are XCC's names for them
+ * (misc/cc_structures.h, GPL 3: https://github.com/OlafvdSpek/xcc).
  */
 const parser: FormatParser = {
     parse(data) {
@@ -21,7 +25,20 @@ const parser: FormatParser = {
         const { frames, sections } = layout;
         const names = Array.from({ length: sections }, (_, i) => b.asciiz(24 + i * 16).text.slice(0, 16));
         const matrices = 24 + sections * 16;
-        const row = (at: number) => [0, 1, 2, 3].map((i) => +b.f32(at + i * 4).toFixed(3)).join(', ');
+        const r = new FieldReader(data, 0);
+        r.fixed('Name', 'id', 16, 'Where the file was on the artist’s computer. The game doesn’t use it.');
+        r.u32('Frames', 'c_frames', { note: 'How many steps the animation has.' });
+        r.u32('Parts', 'c_sections', { note: 'How many parts of the model it moves.' });
+        const steps = new Listed('More frames');
+        for (let f = 0; sections && f < frames; f++) {
+            const at = matrices + f * sections * 48;
+            steps.add(field(`Frame ${f}`, at, sections * 48, `${sections} part${sections === 1 ? '' : 's'}`, 'Where each part of the model is, and which way it’s turned, at this step.'), () =>
+                names.map((name, s) => ({
+                    ...field(name || `Part ${s}`, at + s * 48, 48, '3 rows of 4 numbers', 'How the part is turned, sized and moved.', 't_hva_transform_matrix'),
+                    children: transformFields(data, at + s * 48),
+                }))
+            );
+        }
 
         return {
             title: 'Voxel animation (HVA)',
@@ -30,19 +47,16 @@ const parser: FormatParser = {
                 ['Sections', names.join(', ')],
             ],
             fields: [
-                field('Name', 0, 16, b.asciiz(0).text.slice(0, 16), "Where the file was on the artist's machine; unused."),
-                field('Frames', 16, 4, frames),
-                field('Sections', 20, 4, sections),
-                { name: 'Section names', offset: 24, length: sections * 16, children: names.map((n, i) => field(`Section ${i}`, 24 + i * 16, 16, n)) },
-                ...Array.from({ length: Math.min(frames, 500) }, (_, f) => ({
-                    name: `Frame ${f}`,
-                    offset: matrices + f * sections * 48,
-                    length: sections * 48,
-                    children: names.map((n, s) => {
-                        const at = matrices + (f * sections + s) * 48;
-                        return field(n, at, 48, `[${row(at)}] [${row(at + 16)}] [${row(at + 32)}]`, 'Rotation and scale in the first three columns, position in the last.');
-                    }),
-                })),
+                ...r.fields,
+                ...(sections
+                    ? [
+                          {
+                              ...field('Names of the parts', 24, sections * 16, `${sections} name${sections === 1 ? '' : 's'}`, 'The model’s parts, as the voxel model with the same name calls them.'),
+                              children: names.map((name, i) => field(`Part ${i}`, 24 + i * 16, 16, name || '(empty)', 'Sixteen characters at most, zeros after a shorter name.')),
+                          },
+                      ]
+                    : []),
+                ...steps.fields,
             ],
             warnings: [],
         };

@@ -1,4 +1,6 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n, plural } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Field, FormatParser, TableRow } from '../../core/types';
 import { TD_AIRCRAFT, TD_BUILDINGS, TD_HOUSES, TD_INFANTRY, TD_VEHICLES } from './td-types';
 import { TD_EVENT_SIZE, TD_RECORDING_HEADER, walkTdRecording, type RecordedFrame } from './sniff';
@@ -18,6 +20,7 @@ import { TD_EVENT_SIZE, TD_RECORDING_HEADER, walkTdRecording, type RecordedFrame
  * field), so the sizes here are the file's. The code that wrote the header isn't in the released source (it went with
  * attract mode), so only its player name is named. The same goes for animations: the released list has 14 more than
  * the 1995 game's before the move flash, so animations are given by number.
+ * The fields' terms are the names in that source (EVENT.H's EventClass).
  */
 
 /** The events (EventClass::EventNames, EVENT.CPP), in plain words. */
@@ -142,38 +145,173 @@ function describe(type: number, data: Uint8Array): string {
     }
 }
 
+const EVENT_NOTES = [
+    'Nothing at all.',
+    'The player allies with another house, or breaks an alliance.',
+    'The player tells one of their units to do something.',
+    'The player tells a unit to stop.',
+    'The player tells a unit to move out of the way.',
+    'The player gives up, and everything they have blows up.',
+    'The player tells a unit to unpack, such as an MCV into a construction yard.',
+    'The player puts a finished building on the map.',
+    'The player opens the options, which pauses the game.',
+    'The player changes how fast the game runs.',
+    'The player starts something being built.',
+    'The player puts what’s being built on hold.',
+    'The player cancels what’s being built.',
+    'The player picks which factory new units come out of.',
+    'The player fires a special weapon.',
+    'The player leaves the game.',
+    'The game shows a marker on the map, where the player clicked.',
+    'The player starts or stops a building being repaired.',
+    'The player sells a building.',
+    'The player changes the game’s special rules.',
+    'Network games: each side checks that it’s at the same frame.',
+    'Network games: a message to the other players.',
+    'Network games: how long to wait between a command and its effect.',
+    'Network games: a check that both sides’ games are still alike.',
+    'The player tells a unit what to go after next.',
+    'Network games: how fast each side can run.',
+    'Network games: how long each side takes for a frame.',
+];
+
+/** An event's own data, value by value: what its type has in the 7 bytes, and what's left of them. */
+function eventData(r: FieldReader, type: number): void {
+    const end = r.at + 7;
+    const what = (name: string, term: string, note: string) => r.u16(name, term, { show: target, note: `${note} The top 4 bits say what kind of thing it is, and the rest its number.` });
+    const kind = () => r.u8('Kind', 'Type', { show: (v) => RTTI[v] ?? `kind ${v}`, note: 'What sort of thing it is.' });
+    const spot = (name: string, term: string, note: string, none?: string) => r.u16(name, term, { show: (v) => (none && v === 0xffff ? none : `Cell ${cell(v)}`), note });
+    switch (type) {
+        case 1:
+            r.i32('House', 'Value', { show: (v) => TD_HOUSES[v] ?? `house ${v}`, note: 'Which house to ally with.' });
+            break;
+        case 2:
+            what('Unit', 'Whom', 'The unit that’s told what to do.');
+            r.u8('Order', 'Mission', { show: (v) => MISSIONS[v] ?? `mission ${v}`, note: 'What it’s told to do.' });
+            what('Target', 'Target', 'What to do it to.');
+            what('Destination', 'Destination', 'Where to go.');
+            break;
+        case 3:
+        case 4:
+        case 13:
+        case 17:
+        case 18:
+            what('What', 'Whom', 'The unit or building it’s about.');
+            break;
+        case 7:
+            kind();
+            spot('Place', 'Cell', 'Where its top left corner goes.', 'Out of its factory');
+            break;
+        case 9:
+            r.i32('Speed', 'Value', { note: 'The new speed.' });
+            break;
+        case 10:
+            kind();
+            r.i32('Type', 'ID', { show: (v) => typeName(r.u8At(r.at - 1), v), note: 'Which one of that kind to build.' });
+            break;
+        case 11:
+        case 12:
+            kind();
+            break;
+        case 14:
+            r.i32('Weapon', 'ID', { show: (v) => SPECIAL_WEAPONS[v] ?? `special weapon ${v}`, note: 'Which weapon to fire.' });
+            spot('Place', 'Cell', 'Where to fire it.');
+            break;
+        case 16:
+            r.u8('Animation', 'What', { note: 'Which marker to show, by its number in the game’s list.' });
+            r.u8('House', 'Owner', { show: (v) => TD_HOUSES[v] ?? `house ${v}`, note: 'Whose click it was.' });
+            r.u32('Place', 'Where', { show: (v) => `Cell ${coordinate(v)}`, note: 'Where on the map. It’s stored in 256ths of a cell, across and then down.' });
+            break;
+        case 20:
+        case 22:
+        case 23:
+            r.u32('Check', 'CRC', { hex: true, note: 'A number worked out from the whole state of the game. If two players’ differ, their games have gone separate ways.' });
+            r.u16('Commands', 'CommandCount', { note: 'How many commands this player has sent so far, so that a lost one is noticed.' });
+            r.u8('Delay', 'Delay', { show: (v) => plural(v, 'frame'), note: 'How long passes between a command and its effect, so it can reach every player in time.' });
+            break;
+        case 24:
+            what('Unit', 'Whom', 'The unit that’s told.');
+            what('Place', 'Where', 'What to remember for later.');
+            break;
+        case 25:
+            r.u16('Frames per second', 'DesiredFrameRate', { note: 'How fast every player’s game is to run.' });
+            r.u16('Delay', 'MaxAhead', { show: (v) => plural(v, 'frame'), note: 'How long passes between a command and its effect, so it can reach every player in time.' });
+            break;
+        case 26:
+            r.u16('Time taken', 'AverageTicks', { note: 'How long this player’s computer needs for a frame, on average, in ticks.' });
+            break;
+        case 19:
+            r.bytes('Options', 'Data', 7, 'The special rules, each on or off. They aren’t broken down here.');
+            break;
+    }
+    if (r.at < end) r.bytes('Not used', undefined, end - r.at, 'Every event has 7 bytes for its data, and this kind needs fewer. What’s here means nothing.');
+}
+
 /** Each frame's fields: the view, the selection and its check, and the events. */
 function frameFields(data: Uint8Array, f: RecordedFrame): Field[] {
-    const b = new Bytes(data);
-    const fields: Field[] = [
-        field('View', f.start, 4, coordinate(f.view), "The cell at the view's top left."),
-        field('Selected', f.start + 4, 4, f.selected.length.toLocaleString('en-US')),
-        field('Selection check', f.start + 8, 4, b.u32(f.start + 8), 'The sum of the selected objects; playback reselects them when its own selection adds up to something else.'),
-    ];
-    if (f.selected.length) fields.push(field('Selected objects', f.start + 12, f.selected.length * 2, f.selected.map(target).join(', ')));
+    const r = new FieldReader(data, f.start);
+    r.u32('View', 'DesiredTacticalCoord', { show: coordinate, note: 'The cell at the view’s top left. It’s stored in 256ths of a cell, across and then down.' });
+    r.u32('Selected', 'count', { note: 'How many units or buildings the player has selected.' });
+    r.u32('Selection check', 'sum', { note: 'The sum of the selected objects; playback reselects them when its own selection adds up to something else.' });
+    if (f.selected.length)
+        r.group(
+            'Selected objects',
+            undefined,
+            () => {
+                const list = new Listed('More of them', undefined, { fields: 500, files: 500 });
+                f.selected.forEach((t, i) =>
+                    list.add(
+                        field(`Object ${i + 1}`, f.start + 12 + i * 2, 2, target(t), 'One thing the player has selected. The top 4 bits say what kind it is, and the rest its number.', 'TARGET', t),
+                        () => []
+                    )
+                );
+                r.fields.push(...list.fields);
+                r.at += f.selected.length * 2;
+                const said = f.selected.slice(0, 12).map(target).join(', ');
+                return f.selected.length > 12 ? `${said} and ${n(f.selected.length - 12)} more` : said;
+            },
+            'What the player has selected, so playback can select the same.'
+        );
     if (f.eventsAt >= 0) {
-        fields.push({
-            ...field('Events', f.eventsAt, 4 + f.events * TD_EVENT_SIZE, f.events.toLocaleString('en-US')),
-            children: [
-                field('Count', f.eventsAt, 4, f.events),
-                ...Array.from({ length: f.events }, (_, i) => {
-                    const at = f.eventsAt + 4 + i * TD_EVENT_SIZE;
-                    const packed = b.u32(at + 1);
-                    const said = describe(data[at], data.subarray(at + 6, at + 13));
-                    return {
-                        ...field(EVENTS[data[at]], at, TD_EVENT_SIZE, said || undefined),
-                        children: [
-                            field('Type', at, 1, `${data[at]}: ${EVENTS[data[at]]}`),
-                            field('Frame, house, executed', at + 1, 4, `Frame ${(packed & 0x7ffffff).toLocaleString('en-US')}, house ${(packed >>> 27) & 15}${packed >>> 31 ? ', executed' : ''}`),
-                            field('Player ID', at + 5, 1, data[at + 5]),
-                            field('Data', at + 6, 7, said || undefined),
-                        ],
-                    };
-                }),
-            ],
-        });
+        r.at = f.eventsAt;
+        r.group(
+            'Events',
+            undefined,
+            () => {
+                r.u32('Count', 'count', { note: 'How many events there are in this frame.' });
+                for (let i = 0; i < f.events; i++) {
+                    const type = r.u8At(r.at);
+                    r.group(
+                        EVENTS[type],
+                        'EventClass',
+                        () => {
+                            const said = describe(type, data.subarray(r.at + 6, r.at + TD_EVENT_SIZE));
+                            r.u8('Type', 'Type', { show: (v) => `${v}: ${EVENTS[v]}`, note: 'What happens.' });
+                            r.bits(
+                                'When and who',
+                                undefined,
+                                4,
+                                [
+                                    [0, 27, 'Frame', 'Frame', 'The frame it takes effect in.'],
+                                    [27, 4, 'House', 'ID', 'Which house gave the command.', (v) => TD_HOUSES[v] ?? `House ${v}`],
+                                    [31, 1, 'Done', 'IsExecuted', 'The game has already carried it out.'],
+                                ],
+                                'When it takes effect, and who did it.',
+                                (v) => `Frame ${n(v & 0x7ffffff)}, house ${(v >>> 27) & 15}${v >>> 31 ? ', executed' : ''}`
+                            );
+                            r.u8('Player ID', 'MPlayerID', { note: 'Which player it’s from: their color in the high 4 bits, and the side they play as in the low 4.' });
+                            r.group('Data', 'Data', () => (eventData(r, type), said || undefined), 'What the event needs to know, which depends on its type.');
+                            return said || undefined;
+                        },
+                        EVENT_NOTES[type]
+                    );
+                }
+                return n(f.events);
+            },
+            'What happens in this frame: the player’s commands, and the network’s own.'
+        );
     }
-    return fields;
+    return r.fields;
 }
 
 /** No more fields than this are listed; long stretches where nothing changes are one each. */
@@ -191,16 +329,16 @@ const parser: FormatParser = {
         const nameBytes = data.subarray(6, 18);
         const name = new TextDecoder('latin1').decode(nameBytes.subarray(0, nameBytes.indexOf(0) < 0 ? 12 : nameBytes.indexOf(0)));
         const header: Field = {
-            ...field('Header', 0, TD_RECORDING_HEADER, bytesLabel(TD_RECORDING_HEADER)),
+            ...field('Header', 0, TD_RECORDING_HEADER, bytesLabel(TD_RECORDING_HEADER), 'Who was playing, and the settings to play it back with.'),
             children: [
-                field('Unknown', 0, 6),
-                field('Player name', 6, 12, name, "The recording player's name, as typed for a network game (12 bytes, NUL-terminated)."),
+                field('Unknown', 0, 6, bytesLabel(6), 'What it’s for isn’t known, as the code that wrote it was never released.'),
+                field('Player name', 6, 12, name, 'Who was playing: the name typed for a network game, ending with a 0.'),
                 field(
                     'Unknown',
                     18,
                     TD_RECORDING_HEADER - 18,
-                    undefined,
-                    "Settings the game kept to play the recording back. The code that wrote them isn't in the source EA released, so they aren't named."
+                    bytesLabel(TD_RECORDING_HEADER - 18),
+                    'Settings the game kept to play the recording back. The code that wrote them was never released, so they aren’t named.'
                 ),
             ],
         };
@@ -218,8 +356,8 @@ const parser: FormatParser = {
                 name: span === 1 ? `Frame ${from.index.toLocaleString('en-US')}` : `Frames ${from.index.toLocaleString('en-US')} to ${to.index.toLocaleString('en-US')}`,
                 offset: from.start,
                 length: to.end - from.start,
-                value: span === 1 ? undefined : `${span.toLocaleString('en-US')} frames`,
-                note: `Nothing happens: the view stays at ${coordinate(from.view)}${from.selected.length ? `, with ${from.selected.length.toLocaleString('en-US')} selected` : ''}.`,
+                value: span === 1 ? 'no commands' : `${span.toLocaleString('en-US')} frames`,
+                note: `No commands are given, and the view stays at ${coordinate(from.view)}${from.selected.length ? `, with ${from.selected.length.toLocaleString('en-US')} selected` : ''}.`,
             });
             quiet = null;
         };
@@ -247,6 +385,7 @@ const parser: FormatParser = {
                 offset: f.start,
                 length: f.end - f.start,
                 value: `${f.events.toLocaleString('en-US')} event${f.events === 1 ? '' : 's'}`,
+                note: 'One step of the game: what the player saw and had selected, and what happened.',
                 children: frameFields(data, f),
             });
         }

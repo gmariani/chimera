@@ -1,8 +1,10 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { AudioClip, Field, FormatParser, VideoFrame } from '../../core/types';
 import { decodeIma, decodeWestwood, imaSample, wav } from './adpcm';
 import { lcw } from './compression';
-import { expandPalette } from './vga';
+import { expandPalette, paletteField } from './vga';
 import { append } from '../../core/math';
 
 /**
@@ -24,35 +26,51 @@ import { append } from '../../core/math';
  * codebook blocks, one or many times. The Multimedia Wiki's VQA page
  * (https://wiki.multimedia.cx/index.php/VQA) has Dune 2000's movies as "version
  * 2, but HiColor"; the flag is the only thing in the header that tells.
+ *
+ * The header's and the frame index's names are Westwood's own (VQAFILE.H, in the
+ * Red Alert source Electronic Arts released, GPL 3:
+ * https://github.com/electronicarts/CnC_Red_Alert), and what the later movies
+ * keep in its spare bytes is from the wiki page.
  */
 
-const CHUNKS: Record<string, string> = {
-    VQHD: 'Video header: size, frame count, frame rate, sound format.',
-    FINF: 'Frame index: where each frame starts (in 2-byte units).',
-    VQFR: 'One frame: codebook updates, palette, and the block pointers.',
-    VQFL: 'Codebook and palette changes for the next frames.',
-    SND0: 'Uncompressed sound.',
-    SND1: 'Westwood ADPCM sound.',
-    SND2: 'IMA ADPCM sound.',
-    SN2J: 'Where the sound chunks are, for seeking.',
-    PINF: 'Palette info.',
-    CBF0: 'Full codebook.',
-    CBFZ: 'Full codebook, LCW-compressed.',
-    CBP0: 'A slice of the next codebook.',
-    CBPZ: 'A slice of the next codebook, LCW-compressed (once all the slices are joined).',
-    CPL0: 'Palette.',
-    CPLZ: 'Palette, LCW-compressed.',
-    VPTZ: 'Block pointers, LCW-compressed.',
-    VPT0: 'Block pointers.',
-    VPTR: 'Block pointers; in high-color movies, block commands.',
-    VPRZ: 'Block commands, LCW-compressed (high-color movies).',
-    CINF: 'Codebook info.',
-    CINH: 'Codebook info header.',
+/** Each kind of chunk: its plain name, and what it's for. */
+const CHUNKS: Record<string, [name: string, note: string]> = {
+    VQHD: ['Header', 'The movie’s size, speed and sound.'],
+    FINF: ['Index of frames', 'Where each frame starts, so a player can jump to one.'],
+    VQFR: ['Frame', 'One picture of the movie: what to add to the codebook, new colors, and which block goes where.'],
+    VQFL: ['Changes before a frame', 'A codebook and colors for the frames after this.'],
+    VQFK: ['Key frame', 'A frame that doesn’t need the ones before it.'],
+    SND0: ['Sound', 'A stretch of sound, not packed.'],
+    SND1: ['Sound', 'A stretch of sound, packed with Westwood’s own ADPCM.'],
+    SND2: ['Sound', 'A stretch of sound, packed with IMA ADPCM: 4 bits for each 16-bit sample.'],
+    SN2J: ['Before the sound', 'It isn’t known what this is for, and a player can skip it. It comes before some of the sound chunks.'],
+    PINF: ['Palette information', 'It isn’t known what its numbers mean, and a player can skip it.'],
+    PINH: ['Palette information header', 'Not needed to play the movie.'],
+    PIND: ['Palette information data', 'Not needed to play the movie.'],
+    CBF0: ['Whole codebook', 'Every block the next frames are built from, one after another.'],
+    CBFZ: ['Whole codebook', 'Every block the next frames are built from, packed with LCW.'],
+    CBP0: ['Part of the next codebook', 'One slice of the blocks for later frames. The new codebook is used once all its slices are here.'],
+    CBPZ: ['Part of the next codebook', 'One slice of the blocks for later frames, packed with LCW. The slices are joined, then unpacked, and the new codebook is used from then on.'],
+    CPL0: ['Palette', 'New colors for the movie, from this frame on.'],
+    CPLZ: ['Palette', 'New colors for the movie, from this frame on, packed with LCW.'],
+    VPT0: ['Which block goes where', 'A 2-byte number for each block of the picture: one in the codebook, or a single color. All the low bytes come first, then all the high ones.'],
+    VPTZ: [
+        'Which block goes where',
+        'A 2-byte number for each block of the picture: one in the codebook, or a single color. All the low bytes come first, then all the high ones, and it’s all packed with LCW.',
+    ],
+    VPTR: ['Which block goes where', 'Commands of 2 bytes that put blocks of the codebook in the picture, or leave what’s there.'],
+    VPRZ: ['Which block goes where', 'Commands of 2 bytes that put blocks of the codebook in the picture, or leave what’s there, packed with LCW.'],
+    CINF: ['Codebook information', 'Which frames bring a new codebook. A player that starts at the beginning doesn’t need it.'],
+    CINH: ['Codebook information header', 'Not needed to play the movie.'],
+    CIND: ['Codebook information data', 'Not needed to play the movie.'],
 };
+const OTHER: [string, string] = ['Other chunk', 'Not a kind .chimera knows. A player skips it.'];
 
 /** Children are only listed for these: a VQFR is a container of sub-chunks. */
 const CONTAINERS = new Set(['VQFR', 'VQFL']);
 const MAX_LISTED = 20_000;
+/** What's inside a chunk is broken down for as many of these fields as fit; past them, chunks are named whole. */
+const MOST_FIELDS = 30_000;
 
 interface Chunk {
     id: string;
@@ -352,6 +370,94 @@ function decodeSound(data: Uint8Array, chunks: Chunk[], rate: number, channels: 
     return { wav: wav(samples, rate, channels), sampleRate: rate, channels, bits: samples instanceof Int16Array ? 16 : 8, seconds };
 }
 
+/** The movie's header, by the names in VQAFILE.H. */
+function headerFields(r: FieldReader, end: number): void {
+    r.u16('Version', 'Version', { note: '1 in Kyrandia 3, 2 in the C&C games and Dune 2000, 3 in Tiberian Sun.' });
+    r.bits(
+        'Options',
+        'Flags',
+        2,
+        [
+            [0, 1, 'Has sound', 'VQAHDF_AUDIO', 'Sound chunks come between the frames.'],
+            [1, 1, 'Has a second sound track', 'VQAHDF_ALTAUDIO', 'Another sound track to choose from, in chunks of its own.'],
+            [2, 1, 'Drawn over another movie', 'Flags', 'Only some of the picture is its own; the rest is a movie behind it.'],
+            [4, 1, 'High color', 'Flags', 'The codebook holds colors of 15 bits, and there’s no palette.'],
+        ],
+        'What the movie has.'
+    );
+    r.u16('Frames', 'Frames', { note: 'How many pictures the movie has.' });
+    r.u16('Width', 'ImageWidth', { note: 'In pixels.' });
+    r.u16('Height', 'ImageHeight', { note: 'In pixels.' });
+    r.u8('Block width', 'BlockWidth', { note: 'The picture is a grid of small blocks, each looked up in a list of blocks (the codebook). This is a block’s width, in pixels.' });
+    r.u8('Block height', 'BlockHeight', { note: 'A block’s height, in pixels.' });
+    r.u8('Frames per second', 'FPS', { note: 'How fast it plays.' });
+    r.u8('Frames per codebook', 'Groupsize', { note: 'How many frames use one codebook. The next one comes in that many slices, one with each frame.' });
+    r.u16('Single colors', 'Num1Colors', { note: 'How many colors a block can be filled with instead of coming from the codebook. 0 in high-color movies.' });
+    r.u16('Blocks in the codebook', 'CBentries', { note: 'The most blocks a codebook here holds.' });
+    r.u16('Left', 'Xpos', { note: 'Where the movie goes over the one behind it: how far from the left, in pixels.' });
+    r.u16('Top', 'Ypos', { note: 'How far from the top, in pixels.' });
+    r.u16('Largest frame', 'MaxFramesize', { show: bytesLabel, note: 'The most room a frame’s list of blocks takes in the file.' });
+    r.u16('Samples per second', 'SampleRate', { note: 'The sound’s rate. 0 in some old movies, which play at 22,050.' });
+    r.u8('Channels', 'Channels', { note: '1 for mono, 2 for stereo.' });
+    r.u8('Bits per sample', 'BitsPerSample', { note: 'How fine the sound is: 8 or 16.' });
+    if (end - r.at >= 14) {
+        r.u16('Second track: samples per second', 'AltSampleRate', { note: 'The second sound track’s rate. 0 when there’s none.' });
+        r.u8('Second track: channels', 'AltChannels', { note: '1 for mono, 2 for stereo.' });
+        r.u8('Second track: bits per sample', 'AltBitsPerSample', { note: '8 or 16.' });
+        r.u16('Unknown', 'FutureUse', { note: 'Kept for later. High-color movies have 4 here.' });
+        r.u32('Largest codebook', 'FutureUse', { show: bytesLabel, note: 'Kept for later. The later movies have the most room a packed codebook takes here.' });
+        r.u32('Not used', 'FutureUse', { note: 'Kept for later.' });
+    }
+    if (end > r.at) r.bytes('Not used', undefined, end - r.at, 'More than the header has.');
+}
+
+/** What's in a chunk that isn't made of others. */
+function chunkFields(data: Uint8Array, c: Chunk): Field[] {
+    const r = new FieldReader(data, c.start - 8);
+    const note = CHUNKS[c.id]?.[1] ?? OTHER[1];
+    r.fixed('Kind', 'ID', 4, 'Four letters that say what the chunk holds.');
+    r.big('Size', 'Size', 4, { show: bytesLabel, note: 'How long the rest is, most significant byte first.' });
+    const size = c.end - c.start;
+    if (c.id === 'VQHD') headerFields(r, c.end);
+    else if (c.id === 'FINF') {
+        const list = new Listed('More frames');
+        for (let i = 0; i + 4 <= size; i += 4) {
+            const v = r.u32At(c.start + i);
+            const place = (v & 0x0fffffff) * 2;
+            const e = new FieldReader(data, c.start + i);
+            e.bits(
+                `Frame ${i / 4 + 1}`,
+                'VQAFINF_OFFSET',
+                4,
+                [
+                    [0, 28, 'Place', 'VQAFINF_OFFSET', 'Counted in steps of 2 bytes from the start of the file.', (x) => `Byte ${n(x * 2)}`],
+                    [29, 1, 'Sync', 'VQAFINF_SYNC', 'Westwood’s mark for a frame to line the sound up with.'],
+                    [30, 1, 'New palette', 'VQAFINF_PAL', 'The frame changes the colors.'],
+                    [31, 1, 'Key frame', 'VQAFINF_KEY', 'The frame doesn’t need the ones before it.'],
+                ],
+                'Where the frame starts, with its sound, and what’s special about it.',
+                () => `Byte ${n(place)}${v & 0x40000000 ? ', new palette' : ''}`
+            );
+            list.add(e.fields[0], () => e.fields[0].children ?? []);
+        }
+        r.fields.push(...list.fields);
+        r.at += size & ~3;
+        if (size & 3) r.bytes('Left over', undefined, size & 3, 'Less than a whole entry.');
+    } else if (c.id === 'CPL0' && size >= 3) {
+        const colors = Math.min(256, Math.floor(size / 3));
+        r.push(paletteField(data, r.at, colors, 'Colors', undefined, 'Each color of the palette, from 0.'));
+        r.at += colors * 3;
+        if (c.end > r.at) r.bytes('Left over', undefined, c.end - r.at, 'More than the palette’s 256 colors.');
+    } else if (c.id === 'SND1' && size >= 4) {
+        r.u16('Unpacked size', undefined, { show: bytesLabel, note: 'How long this stretch of sound is once unpacked.' });
+        r.u16('Packed size', undefined, { show: bytesLabel, note: 'How long it is here.' });
+        r.bytes('Sound', undefined, c.end - r.at, note);
+    } else r.bytes('Contents', undefined, size, note);
+    return r.fields;
+}
+
+const padding = (at: number) => field('Padding', at, 1, '1 byte', 'Brings the next chunk to an even place.');
+
 const parser: FormatParser = {
     parse(data) {
         const b = new Bytes(data);
@@ -360,36 +466,55 @@ const parser: FormatParser = {
         // Every chunk, for decoding; the structure tree lists the first MAX_LISTED.
         const top: Chunk[] = [];
         const frameChunks: Chunk[][] = [];
-        const listed: Field[] = [];
+        const listed = new Listed('More chunks', undefined, { fields: MOST_FIELDS, files: MAX_LISTED });
         let ahead: Chunk[] = [];
+        let end = Math.min(12, data.length);
         for (let at = 12; at + 8 <= data.length;) {
             const id = b.ascii(at, 4);
             const size = be(at + 4);
-            const end = Math.min(at + 8 + size, data.length);
-            top.push({ id, start: at + 8, end });
-            let children: Field[] | undefined;
-            if (CONTAINERS.has(id)) {
+            const chunk: Chunk = { id, start: at + 8, end: Math.min(at + 8 + size, data.length) };
+            top.push(chunk);
+            const [plain, note] = CHUNKS[id] ?? OTHER;
+            // The byte that brings an odd-sized chunk to an even place is shown as its last.
+            const odd = size & 1 && chunk.end < data.length ? 1 : 0;
+            const whole = field(plain, at, chunk.end + odd - at, bytesLabel(size), note, id);
+            // PINF and CINF hold a header (PINH, CINH) and data (PIND, CIND), as chunks inside them.
+            const nested = (id === 'PINF' || id === 'CINF') && b.ascii(at + 8, 4) === `${id.slice(0, 3)}H`;
+            if (CONTAINERS.has(id) || nested) {
                 const subs: Chunk[] = [];
-                children = [];
-                for (let s = at + 8; s + 8 <= end;) {
-                    const sid = b.ascii(s, 4);
+                for (let s = at + 8; s + 8 <= chunk.end;) {
                     const ssize = be(s + 4);
-                    subs.push({ id: sid, start: s + 8, end: Math.min(s + 8 + ssize, end) });
-                    children.push({ name: sid, offset: s, length: Math.min(8 + ssize, end - s), value: bytesLabel(ssize), note: CHUNKS[sid] });
+                    subs.push({ id: b.ascii(s, 4), start: s + 8, end: Math.min(s + 8 + ssize, chunk.end) });
                     s += 8 + ssize + (ssize & 1);
                 }
                 // A VQFL's changes apply ahead of the next frame.
                 if (id === 'VQFR') {
                     frameChunks.push([...ahead, ...subs]);
+                    whole.name = `Frame ${n(frameChunks.length)}`;
                     ahead = [];
-                } else {
+                } else if (!nested)
                     append(
                         ahead,
                         subs.filter((c) => !c.id.startsWith('VPT'))
                     );
-                }
-            }
-            if (listed.length < MAX_LISTED) listed.push({ name: id, offset: at, length: end - at, value: bytesLabel(size), note: CHUNKS[id], children });
+                listed.add(whole, () => {
+                    const r = new FieldReader(data, at);
+                    r.fixed('Kind', 'ID', 4, 'Four letters that say what the chunk holds.');
+                    r.big('Size', 'Size', 4, { show: bytesLabel, note: 'How long the chunks inside are, most significant byte first.' });
+                    for (const c of subs) {
+                        const pad = (c.end - c.start) & 1 && c.end < chunk.end ? 1 : 0;
+                        const [name, about] = CHUNKS[c.id] ?? OTHER;
+                        const children = chunkFields(data, c);
+                        if (pad) children.push(padding(c.end));
+                        r.push({ ...field(name, c.start - 8, c.end + pad - c.start + 8, bytesLabel(c.end - c.start), about, c.id), children });
+                        r.at = c.end + pad;
+                    }
+                    if (r.at < chunk.end) r.bytes('Left over', undefined, chunk.end - r.at, 'Too short to be a chunk.');
+                    if (odd) r.push(padding(chunk.end));
+                    return r.fields;
+                });
+            } else listed.add(whole, () => [...chunkFields(data, chunk), ...(odd ? [padding(chunk.end)] : [])]);
+            end = chunk.end + odd;
             at += 8 + size + (size & 1);
         }
 
@@ -409,33 +534,6 @@ const parser: FormatParser = {
         const channels = h >= 0 && b.u8(h + 26) === 2 ? 2 : 1;
         const bits = h >= 0 && b.u8(h + 27) === 8 ? 8 : 16;
         const flags = h >= 0 ? b.u16(h + 2) : 0;
-        if (vqhd) {
-            listed.find((c) => c.name === 'VQHD')!.children = [
-                field('Version', h, 2, b.u16(h), "2 for TD, RA and Dune 2000; 3 for Tiberian Sun's movies."),
-                field(
-                    'Flags',
-                    h + 2,
-                    2,
-                    `0x${flags.toString(16)}`,
-                    'Bit 0: has sound. Bit 2: drawn over another movie. Bit 4: high color (15-bit codebook, no palette), in Tiberian Sun and Dune 2000.'
-                ),
-                field('Frames', h + 4, 2, b.u16(h + 4)),
-                field('Width', h + 6, 2, b.u16(h + 6)),
-                field('Height', h + 8, 2, b.u16(h + 8)),
-                field('Block width', h + 10, 1, b.u8(h + 10)),
-                field('Block height', h + 11, 1, b.u8(h + 11)),
-                field('Frame rate', h + 12, 1, `${fps} fps`),
-                field('Codebook interval', h + 13, 1, b.u8(h + 13), 'A new codebook every this many frames, sent in that many slices.'),
-                field('Colors', h + 14, 2, b.u16(h + 14)),
-                field('Largest codebook', h + 16, 2, b.u16(h + 16), 'In blocks.'),
-                field('Unknown', h + 18, 6),
-                field('Sample rate', h + 24, 2, `${b.u16(h + 24)} Hz`),
-                field('Channels', h + 26, 1, b.u8(h + 26)),
-                field('Bits per sample', h + 27, 1, b.u8(h + 27)),
-                field('Unknown', h + 28, Math.max(0, vqhd.end - h - 28)),
-            ];
-        }
-
         const warnings: string[] = [];
         // Dune 2000's high-color movies are version 2, Tiberian Sun's version 3.
         const highColor = (header.version === 2 || header.version === 3) && (flags & 0x10) !== 0;
@@ -450,7 +548,6 @@ const parser: FormatParser = {
                 `None of the ${frameChunks.length.toLocaleString('en-US')} frames has the ${drawnFrom.join(' or ')} chunk a ${highColor ? 'high-color' : '256-color'} movie is drawn from (they hold ${found}), so there's no picture to show.`
             );
         }
-        if (listed.length >= MAX_LISTED) warnings.push(`Only the first ${MAX_LISTED} chunks are listed (${frameChunks.length} frames).`);
 
         let sound: AudioClip | undefined;
         try {
@@ -460,6 +557,17 @@ const parser: FormatParser = {
         }
         const decoder = !drawable ? null : highColor ? new HighColorDecoder(data, header, frameChunks) : new Decoder(data, header, frameChunks);
 
+        const form = new FieldReader(data, 0);
+        form.group(
+            'File header',
+            'FORM',
+            () => {
+                form.fixed('Signature', 'ID', 4, 'FORM: an IFF file, made of chunks that each say what they hold and how long they are.');
+                form.big('Size', 'Size', 4, { show: bytesLabel, note: 'How much comes after these 8 bytes, most significant byte first.' });
+                form.fixed('Kind of file', 'Type', 4, 'WVQA: one of Westwood’s movies.');
+            },
+            'What kind of file it is.'
+        );
         return {
             title: 'Video (VQA)',
             summary: [
@@ -468,16 +576,7 @@ const parser: FormatParser = {
                 ['Blocks', `${header.blockWidth} × ${header.blockHeight}${highColor ? ', high color (15-bit)' : `, a new codebook every ${header.interval} frames`}`],
                 ['Sound', sound ? `${sound.sampleRate} Hz, ${sound.channels === 2 ? 'stereo' : 'mono'}, ${top.find((c) => c.id.startsWith('SND'))?.id}` : 'None'],
             ],
-            fields: [
-                {
-                    name: 'FORM',
-                    offset: 0,
-                    length: 12,
-                    value: 'WVQA',
-                    children: [field('ID', 0, 4, 'FORM'), field('Size', 4, 4, bytesLabel(be(4)), 'Big-endian, like every IFF size.'), field('Type', 8, 4, 'WVQA')],
-                },
-                ...listed,
-            ],
+            fields: [...form.fields, ...listed.fields, ...(end < data.length ? [field('Left over', end, data.length - end, bytesLabel(data.length - end), 'Too short to be a chunk.')] : [])],
             preview: decoder
                 ? { kind: 'video', width: header.width, height: header.height, frameCount: frameChunks.length, fps: fps || 15, frame: (i) => decoder.frame(i), audio: sound }
                 : sound && { kind: 'audio', ...sound },

@@ -70,7 +70,17 @@ const parser: FormatParser = {
                     length: SIZE,
                     value: `${SIZE - kept} colors replaced`,
                     note: 'For each color of the game palette, the one drawn in its place.',
-                    children: identity.map((i) => field(palette ? `Color ${i} (${rgb(i)})` : `Color ${i}`, i, 1, data[i] === i ? `${i}: kept` : palette ? `${data[i]} (${rgb(data[i])})` : data[i])),
+                    children: identity.map((i) =>
+                        field(
+                            palette ? `Color ${i} (${rgb(i)})` : `Color ${i}`,
+                            i,
+                            1,
+                            data[i] === i ? `${i}: kept` : palette ? `${data[i]} (${rgb(data[i])})` : data[i],
+                            `What’s drawn where the picture has color ${i}.`,
+                            undefined,
+                            data[i]
+                        )
+                    ),
                 },
             ],
             preview: { kind: 'images', frames: [swatches(identity), swatches(data)], ...(palette ? { palette: expandPalette(palette.colors) } : {}) },

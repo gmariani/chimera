@@ -1,6 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, h, n, plural } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import { checkPixels } from '../../core/limits';
-import type { AudioClip, FormatParser, VideoFrame } from '../../core/types';
+import type { AudioClip, Field, FormatParser, VideoFrame } from '../../core/types';
 import { wav } from './adpcm';
 import type { BinkWasm } from './bink-wasm/bink.mjs';
 
@@ -10,7 +12,10 @@ import type { BinkWasm } from './bink-wasm/bink.mjs';
  * read here: a 44-byte header (4 bytes more in Bink 1's revision k and Bink 2's
  * i to k), then per sound track a size, its rate and flags, and an ID, then
  * where each frame starts (bit 0 marks a keyframe). Each frame holds, per sound
- * track, a 4-byte size and that much audio, then the video.
+ * track, a 4-byte size and that much audio, then the video. The layout is the
+ * MultimediaWiki's (https://wiki.multimedia.cx/index.php/Bink_Container) and
+ * FFmpeg's demuxer's (libavformat/bink.c); RAD never published names for the
+ * fields, so most have none here but plain ones; the flags have FFmpeg's.
  *
  * The packets are decoded by FFmpeg's Bink decoders, compiled to WebAssembly
  * (wasm/bink), which load only when a Bink file is opened. Bink 2's sound is the
@@ -23,6 +28,8 @@ const AUDIO_STEREO = 0x2000;
 const AUDIO_DCT = 0x1000;
 /** In the video flags: the movie has an alpha plane. */
 const ALPHA = 0x100000;
+/** Frames shown one by one in the structure, at most. */
+const LISTED_FRAMES = 2000;
 
 let wasm: BinkWasm | null = null;
 let loading: Promise<void> | null = null;
@@ -260,6 +267,168 @@ function sound(w: BinkWasm, data: Uint8Array, l: Layout, index = 0): AudioClip |
  */
 const trackTitle = (i: number, _count: number) => `Sound track ${i + 1}`;
 
+/** How a player is to stretch the picture (the wiki's). */
+const SCALING: Record<number, string> = {
+    0: 'As it is',
+    1: 'Twice as tall, each row shown twice',
+    2: 'Twice as tall, every other row black',
+    3: 'Twice as wide',
+    4: 'Twice as wide and as tall, each row shown twice',
+    5: 'Twice as wide and as tall, every other row black',
+};
+
+/** The header, the sound tracks, the frame index and the frames, down to each packet. */
+function binkFields(data: Uint8Array, l: Layout): Field[] {
+    const r = new FieldReader(data, 0);
+    const count = l.frames.length;
+    r.group(
+        'Header',
+        undefined,
+        () => {
+            r.fixed('Signature', undefined, 3, l.two ? 'KB2: a Bink 2 movie.' : 'BIK: a Bink movie.');
+            r.fixed('Version', undefined, 1, 'A letter for the version of the video’s format: later letters are later versions.');
+            r.u32('Size', undefined, { show: bytesLabel, note: 'How much comes after this field, to the end of the file.' });
+            r.u32('Frames', undefined, { note: 'How many pictures the movie has.' });
+            r.u32('Largest frame', undefined, { show: bytesLabel, note: 'How much memory a player sets aside to read any one frame.' });
+            r.u32('Frames (again)', undefined, { note: 'The number of frames a second time. Why it’s here twice isn’t known.' });
+            r.u32('Width', undefined, { show: (v) => plural(v, 'pixel'), note: 'How wide the picture is.' });
+            r.u32('Height', undefined, { show: (v) => plural(v, 'pixel'), note: 'How tall the picture is.' });
+            r.u32('Frame rate', undefined, { note: 'Divided by the next number, how many frames are shown per second.' });
+            r.u32('Frame rate divider', undefined, { note: 'What the frame rate is divided by, so that rates like 29.97 can be given exactly.' });
+            r.bits(
+                'Video options',
+                undefined,
+                4,
+                [
+                    [17, 1, 'Grayscale', 'BINK_FLAG_GRAY', 'The picture has no color.'],
+                    [20, 1, 'Transparency', 'BINK_FLAG_ALPHA', 'Each frame also says how see-through each pixel is.'],
+                    [28, 4, 'Scaling', undefined, 'How a player stretches the picture before showing it.', SCALING],
+                ],
+                'What the picture has, and how it’s shown.'
+            );
+            r.u32('Sound tracks', undefined, { note: 'How many sound tracks there are. A movie can have one for each language.' });
+        },
+        'What the movie is, and how to play it.'
+    );
+    if (l.base > 44) r.u32('Unknown', undefined, { hex: true, note: 'Added in Bink’s version k and Bink 2’s version i. What it’s for isn’t known.' });
+    l.tracks.forEach((_, i) =>
+        r.u32(`Track ${i} largest decoded size`, undefined, { show: bytesLabel, note: 'How much memory a player sets aside for this track’s sound in any one frame, once unpacked.' })
+    );
+    l.tracks.forEach((t, i) =>
+        r.group(
+            `Track ${i} format`,
+            undefined,
+            () => {
+                r.u16('Samples per second', undefined, { note: 'How often the sound was measured.' });
+                r.bits(
+                    'Options',
+                    undefined,
+                    2,
+                    [
+                        [12, 1, 'Packed with the DCT', 'BINK_AUD_USEDCT', 'The sound is packed as waves by a discrete cosine transform. Without this, by a Fourier transform (RDFT).'],
+                        [13, 1, 'Stereo', 'BINK_AUD_STEREO', 'Two channels.'],
+                        [14, 1, '16-bit', 'BINK_AUD_16BITS', 'The sound is best played with 16 bits for each sample.'],
+                        [15, 1, 'Unknown', undefined, 'Set in the games’ movies. What it’s for isn’t known.'],
+                    ],
+                    'How the sound is stored.'
+                );
+                return `${t.rate} Hz${t.flags & AUDIO_STEREO ? ', stereo' : ''}${t.flags & AUDIO_DCT ? ', DCT' : ', RDFT'}`;
+            },
+            'What this track’s sound is.'
+        )
+    );
+    l.tracks.forEach((_, i) => r.u32(`Track ${i} ID`, undefined, { note: 'The number a game asks for this track by.' }));
+
+    const indexAt = r.at;
+    const index = new Listed('More entries', undefined, { fields: 12_000, files: 4_000 });
+    for (let i = 0; i <= count; i++) {
+        const e = new FieldReader(data, indexAt + i * 4);
+        const at = e.u32At(e.at);
+        const last = i === count;
+        index.add(
+            field(
+                last ? 'End of the last frame' : `Frame ${i}`,
+                e.at,
+                4,
+                `Byte ${n(at & ~1)}${at & 1 ? ', keyframe' : ''}`,
+                last ? 'Where the last frame ends, which is also where the file does.' : 'Where this frame starts. Every start is an even number, so the lowest bit is free to mark a keyframe.',
+                undefined,
+                h(at, 8)
+            ),
+            () => {
+                e.bits(
+                    'Place',
+                    undefined,
+                    4,
+                    [
+                        [0, 1, 'Keyframe', undefined, 'This frame is a whole picture. Without this, it only says what changed since the frame before.'],
+                        [1, 31, 'Starts at', undefined, 'Where the frame is, from the start of the file.', (v) => `Byte ${n(v * 2)}`],
+                    ],
+                    undefined
+                );
+                return e.fields[0].children!;
+            }
+        );
+    }
+    r.push({
+        ...field('Frame index', indexAt, (count + 1) * 4, plural(count + 1, 'place'), 'Where each frame starts, and where the last one ends. A player uses it to jump to any frame.'),
+        children: index.fields,
+    });
+
+    // A field for each frame, up to a point: a long movie has tens of thousands.
+    l.frames.slice(0, LISTED_FRAMES).forEach((f, i) => {
+        const e = new FieldReader(data, f.start);
+        if (f.end - f.start > 0) {
+            l.tracks.forEach((_, t) => {
+                const left = f.end - e.at;
+                if (left <= 0) return;
+                if (left < 4) return e.bytes(`Track ${t} sound`, undefined, left, 'What’s left of the frame, which is too short for a size.');
+                const size = Math.min(e.u32At(e.at), left - 4);
+                e.group(
+                    `Track ${t} sound`,
+                    undefined,
+                    () => {
+                        e.u32('Size', undefined, { show: bytesLabel, note: 'How much sound for this track follows; 0 when the frame has none.' });
+                        if (size >= 4) {
+                            e.u32('Unpacked size', undefined, { show: bytesLabel, note: 'How long the sound is once unpacked.' });
+                            e.bytes('Packed sound', undefined, size - 4, 'Bink audio: the sound as waves, packed bit by bit.');
+                        } else e.bytes('Packed sound', undefined, size, 'Too short to be a piece of sound.');
+                        return size ? bytesLabel(size) : 'None in this frame';
+                    },
+                    'The sound to add to this track. It’s read ahead, so it may not be the sound heard with this picture.'
+                );
+            });
+            e.bytes(
+                'Video',
+                undefined,
+                f.end - e.at,
+                f.key ? 'The whole picture, packed bit by bit in blocks of pixels.' : 'What changed in the picture since the last frame, packed bit by bit in blocks of pixels.'
+            );
+        }
+        r.push({
+            ...field(
+                `Frame ${i}${f.key ? ' (keyframe)' : ''}`,
+                f.start,
+                f.end - f.start,
+                bytesLabel(f.end - f.start),
+                f.key ? 'A whole picture, which needs no other frame to be shown, and its sound.' : 'One picture, as what changed since the last, and its sound.'
+            ),
+            ...(e.fields.length ? { children: e.fields } : {}),
+        });
+    });
+    if (count > LISTED_FRAMES)
+        r.push(
+            field(
+                `Frames ${LISTED_FRAMES} to ${count - 1}`,
+                l.frames[LISTED_FRAMES].start,
+                l.frames[count - 1].end - l.frames[LISTED_FRAMES].start,
+                `${n(count - LISTED_FRAMES)} more frames`,
+                'The rest of the movie: there are too many frames to show one by one.'
+            )
+        );
+    return r.fields;
+}
+
 const parser: FormatParser = {
     parse(data) {
         const b = new Bytes(data);
@@ -303,39 +472,7 @@ const parser: FormatParser = {
                 ['Sound', l.tracks.length ? l.tracks.map((t) => `${t.rate} Hz ${t.flags & AUDIO_STEREO ? 'stereo' : 'mono'}, ${t.flags & AUDIO_DCT ? 'DCT' : 'RDFT'}`).join('; ') : 'None'],
                 ['Decoder', l.two ? "An unmerged Bink 2 decoder built into FFmpeg, and FFmpeg's Bink audio decoder, compiled to WebAssembly" : "FFmpeg's Bink decoders, compiled to WebAssembly"],
             ],
-            fields: [
-                {
-                    name: 'Header',
-                    offset: 0,
-                    length: 44,
-                    children: [
-                        field('ID', 0, 3, signature),
-                        field('Version', 3, 1, b.ascii(3, 1)),
-                        field('Size', 4, 4, bytesLabel(b.u32(4)), 'Of everything after this field.'),
-                        field('Frames', 8, 4, count),
-                        field('Largest frame', 12, 4, bytesLabel(b.u32(12))),
-                        field('Frames (again)', 16, 4, b.u32(16)),
-                        field('Width', 20, 4, l.width),
-                        field('Height', 24, 4, l.height),
-                        field('Frame rate dividend', 28, 4, dividend),
-                        field('Frame rate divider', 32, 4, divider),
-                        field('Video flags', 36, 4, `0x${l.flags.toString(16)}`, 'Bit 20: an alpha plane. Bit 17: grayscale.'),
-                        field('Sound tracks', 40, 4, l.tracks.length),
-                    ],
-                },
-                ...(l.base > 44 ? [field('Unknown', 44, 4, `0x${b.u32(44).toString(16).padStart(8, '0')}`, "Added in Bink 1's revision k and Bink 2's i; not documented.")] : []),
-                ...l.tracks.map((_, i) => field(`Track ${i} largest decoded size`, l.base + i * 4, 4, bytesLabel(b.u32(l.base + i * 4)))),
-                ...l.tracks.map((t, i) =>
-                    field(`Track ${i} format`, l.base + l.tracks.length * 4 + i * 4, 4, `${t.rate} Hz${t.flags & AUDIO_STEREO ? ', stereo' : ''}${t.flags & AUDIO_DCT ? ', DCT' : ', RDFT'}`)
-                ),
-                ...l.tracks.map((_, i) => field(`Track ${i} ID`, l.base + l.tracks.length * 8 + i * 4, 4, b.u32(l.base + l.tracks.length * 8 + i * 4))),
-                field('Frame index', l.base + l.tracks.length * 12, (count + 1) * 4, `${count + 1} offsets`, 'Where each frame starts; bit 0 marks a keyframe.'),
-                // A field a frame, up to a point: a long movie has tens of thousands.
-                ...l.frames.slice(0, 2000).map((f, i) => field(`Frame ${i}${f.key ? ' (keyframe)' : ''}`, f.start, f.end - f.start, bytesLabel(f.end - f.start))),
-                ...(count > 2000
-                    ? [field(`Frames 2000 to ${count - 1}`, l.frames[2000].start, l.frames[count - 1].end - l.frames[2000].start, `${(count - 2000).toLocaleString('en-US')} more frames`)]
-                    : []),
-            ],
+            fields: binkFields(data, l),
             end: count ? l.frames[count - 1].end : l.base + l.tracks.length * 12 + (count + 1) * 4,
             preview: player
                 ? {

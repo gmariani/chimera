@@ -1,5 +1,6 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
-import type { Field, FormatParser } from '../../core/types';
+import { FieldReader } from '../../core/field-reader';
+import type { FormatParser } from '../../core/types';
 import { type DecodeInfo, westwoodLzw, westwoodRle } from './compression';
 import { CMP_TYPES } from './sniff';
 import { egaPalette } from './vga';
@@ -8,7 +9,7 @@ import { egaPalette } from './vga';
  * The CMP pictures that came before CPS (A Nightmare on Elm Street,
  * DragonStrike): always 320 × 200, never a palette. A file size, a type byte
  * that gives the depth and compression, the decoded size for the LZW types,
- * then the picture. 4-bit pictures pack two pixels a byte (the left one in the
+ * then the picture. 4-bit pictures pack two pixels per byte (the left one in the
  * high half, as the EGA's packed modes do); type 2 stores them a column of
  * bytes at a time, top to bottom, which is turned back into rows here.
  * (Lands of Lore's .cmp sprites are something else: CPS-style packed files.)
@@ -19,6 +20,15 @@ const WIDTH = 320;
 const HEIGHT = 200;
 
 const METHOD = { rle: 'RLE', lzw12: 'LZW, 12-bit', lzw14: 'LZW, 14-bit' } as const;
+
+const TYPES: Record<number, string> = {
+    1: '16 colors, RLE across each row',
+    2: '16 colors, RLE down each column',
+    3: '256 colors, 12-bit LZW',
+    4: '256 colors, RLE',
+    5: 'Not known to be used; read as 256 colors, RLE',
+    6: '256 colors, 14-bit LZW',
+};
 
 const parser: FormatParser = {
     parse(data) {
@@ -41,7 +51,7 @@ const parser: FormatParser = {
         const stated = type.header === 5 ? b.u16(3) : null;
         if (stated !== null && stated !== 64000) warnings.push(`The decoded size is ${bytesLabel(stated)}; CMP pictures are always 64,000 bytes. 64,000 are read.`);
 
-        // A byte a pixel, or two pixels a byte.
+        // A byte per pixel, or two pixels per byte.
         const size = type.bits === 8 ? WIDTH * HEIGHT : (WIDTH * HEIGHT) / 2;
         const decoded = new Uint8Array(size);
         const info: DecodeInfo = { read: data.length, ended: true, badRefs: 0 };
@@ -60,7 +70,7 @@ const parser: FormatParser = {
         if (type.method !== 'rle') while (end < data.length && end < info.read + 2 && data[end] === 0) end++;
         if (typeByte === 4 && end === data.length - 1 && fileSize + 3 === data.length) end++;
 
-        // Back to rows, a byte a pixel.
+        // Back to rows, a byte per pixel.
         const pixels = new Uint8Array(WIDTH * HEIGHT);
         if (type.bits === 8) pixels.set(decoded);
         else {
@@ -73,11 +83,20 @@ const parser: FormatParser = {
             }
         }
 
-        const headerFields: Field[] = [
-            field('File size', 0, 2, bytesLabel(fileSize), typeByte === 4 ? 'Not counting these two bytes (and, for type 4, often one more).' : 'Not counting these two bytes.'),
-            field('Type', 2, 1, typeByte, `${type.bits}-bit, ${method}${type.down ? ', down each column' : ''}. 1, 2: 4-bit RLE (across, down); 3: 8-bit LZW-12; 4: 8-bit RLE; 6: 8-bit LZW-14.`),
-        ];
-        if (stated !== null) headerFields.push(field('Decoded size', 3, 2, bytesLabel(stated), 'Always 64,000.'));
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            undefined,
+            () => {
+                r.u16('Size', 'FileSize', {
+                    show: bytesLabel,
+                    note: `How long the file is, not counting these 2 bytes.${typeByte === 4 ? ' For this kind of picture it’s often one byte less again.' : ''}`,
+                });
+                r.pick('Kind of picture', 'Type', 1, TYPES, 'How many colors the picture has, and how its pixels are packed.');
+                if (stated !== null) r.u16('Unpacked size', undefined, { show: bytesLabel, note: 'How long the pixels are once unpacked. Always 64,000: a byte for each of 320 × 200.' });
+            },
+            'What the picture is. Its size isn’t stored, being always 320 × 200.'
+        );
 
         return {
             title: 'Picture (CMP)',
@@ -87,8 +106,14 @@ const parser: FormatParser = {
                 ['Compression', `${method}${type.down ? ', down each column' : ''}`],
             ],
             fields: [
-                { name: 'Header', offset: 0, length: type.header, children: headerFields },
-                field('Picture data', type.header, end - type.header, bytesLabel(end - type.header), `${method}, to ${bytesLabel(written)}.`),
+                ...r.fields,
+                field(
+                    'Pixels',
+                    type.header,
+                    end - type.header,
+                    bytesLabel(end - type.header),
+                    `The picture, packed with ${type.method === 'rle' ? 'runs of one value (RLE)' : `LZW, in codes of up to ${type.method === 'lzw12' ? 12 : 14} bits`}. Unpacked, it’s ${bytesLabel(written)}: ${type.bits === 8 ? 'a byte per pixel' : 'two pixels per byte, the left one in the high half'}${type.down ? ', down each column in turn' : ''}.`
+                ),
             ],
             preview: { kind: 'images', frames: [{ width: WIDTH, height: HEIGHT, pixels }], palette: type.bits === 4 ? egaPalette() : undefined },
             end,

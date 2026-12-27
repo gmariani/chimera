@@ -1,4 +1,5 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { h, n } from '../../core/field-reader';
 import type { Field, FormatParser } from '../../core/types';
 import { COMMANDS } from './adl-layout';
 import { drvLayout } from './drv-layout';
@@ -124,23 +125,34 @@ const parser: FormatParser = {
                     if (i === 0 && constant >= 0) version = `${constant >> 8}.${(constant & 0xff).toString(16).padStart(2, '0')}`;
                     if (i === 1 && constant >= 0) size = constant;
                     if (constant >= 0) value = i === 0 ? version : i === 1 ? bytesLabel(constant) : `${constant}`;
-                    note = takes ? `Takes ${plural(takes, 'value')}.` : undefined;
+                    note = constant >= 0 ? 'All its code does is give back this number.' : takes ? `Where its code starts. It takes ${plural(takes, 'value')}.` : undefined;
                 }
             }
-            return { name: `${i}: ${said}`, offset: entry, length: 2, value, note };
+            return field(`${i}: ${said}`, entry, 2, value, note ?? 'Where this function’s code starts.', undefined, h(at, 4));
         });
         if (size >= 0 && size !== data.length) warnings.push(`The driver says it's ${bytesLabel(size)}, but the file is ${bytesLabel(data.length)}.`);
         const supported = functionFields.filter((f) => f.note !== 'Not supported here: it returns at once.').length;
 
+        /** A jump's 3 bytes. */
+        const jump = (at: number): Field[] => [
+            field('Instruction', at, 1, 'Jump', 'The processor’s code for a jump.', 'JMP rel16', h(data[at], 2)),
+            field('Distance', at + 1, 2, `${n(word(at + 1))} bytes on`, 'How far to jump, from just after this.', undefined, word(at + 1)),
+        ];
         const fields: Field[] = [
-            field('Entry point', 0, 3, `jump to ${hex(dispatcher)}`, 'Where the game calls the driver, with a function’s number in BX.'),
-            field(
-                'Timer’s entry point',
-                3,
-                3,
-                `jump to ${hex(timer)}`,
-                rate ? `What Dune II’s timer calls, ${rate} times a second, to move the music on.` : 'What the game’s timer calls, to move the music on.'
-            ),
+            {
+                ...field('Entry point', 0, 3, `jump to ${hex(dispatcher)}`, 'Where the game calls the driver, with a function’s number in BX.'),
+                children: jump(0),
+            },
+            {
+                ...field(
+                    'Timer’s entry point',
+                    3,
+                    3,
+                    `jump to ${hex(timer)}`,
+                    rate ? `What Dune II’s timer calls, ${rate} times a second, to move the music on.` : 'What the game’s timer calls, to move the music on.'
+                ),
+                children: jump(3),
+            },
             {
                 name: 'Function table',
                 offset: table,
@@ -163,7 +175,17 @@ const parser: FormatParser = {
                 const at = word(commands.table + i * 2);
                 if (commands.table + i * 2 + 2 > data.length) break;
                 if (at >= data.length) warnings.push(`Music command 0x${(0x80 + i).toString(16).toUpperCase()}'s code is at ${hex(at)}, past the end of the file.`);
-                children.push(field(`0x${(0x80 + i).toString(16).toUpperCase()}: ${COMMANDS[i]?.[0] || 'Unnamed'}`, commands.table + i * 2, 2, `code at ${hex(at)}`));
+                children.push(
+                    field(
+                        `0x${(0x80 + i).toString(16).toUpperCase()}: ${COMMANDS[i]?.[0] || 'Unnamed'}`,
+                        commands.table + i * 2,
+                        2,
+                        `code at ${hex(at)}`,
+                        'Where the player’s code for this command starts.',
+                        undefined,
+                        h(at, 4)
+                    )
+                );
             }
             const last = (0x80 + commands.count - 1).toString(16).toUpperCase();
             fields.push({
@@ -177,15 +199,16 @@ const parser: FormatParser = {
         }
         if (notes) {
             const { at, counts } = notes;
-            fields.push(
-                field(
+            fields.push({
+                ...field(
                     'Note pitches',
                     at,
                     counts.length * 2,
                     `${plural(counts.length, 'note')}, ${pitch(counts[0])} to ${pitch(counts[counts.length - 1])}`,
                     `For each note, the PC timer’s count: the speaker sounds at ${PIT.toLocaleString('en-US')} Hz over it.`
-                )
-            );
+                ),
+                children: counts.map((count, i) => field(`Note ${i}`, at + i * 2, 2, pitch(count), `The timer counts down from ${n(count)} for each wave.`, undefined, count)),
+            });
         }
 
         // Everything else is the code and its data.

@@ -1,4 +1,6 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
+import { FieldReader, n } from '../../core/field-reader';
+import { Listed } from '../../core/listed';
 import type { Entry, FormatParser } from '../../core/types';
 import { imaWav, wav } from './adpcm';
 import { checkCount } from '../../core/limits';
@@ -12,7 +14,7 @@ import { checkCount } from '../../core/limits';
  * The layout is as XCC's structures give it (t_audio_idx_header and
  * t_audio_idx_entry in misc/cc_structures.h, Olaf van der Spek, GPL 3:
  * https://github.com/OlafvdSpek/xcc), with version 2's 36-byte entry; checked
- * against RA2's audio.idx and audio.bag.
+ * against RA2's audio.idx and audio.bag. The fields' terms are XCC's names.
  */
 
 const FLAG_STEREO = 1;
@@ -60,33 +62,50 @@ const parser: FormatParser = {
             if (beyond) warnings.push(`${beyond} sounds run past the end of ${bagName}.`);
         }
 
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Header',
+            't_audio_idx_header',
+            () => {
+                r.fixed('Signature', 'id', 4, 'GABA: ABAG backwards.');
+                r.u32('Version', 'two', { note: 'Which layout the entries have: 2 in Red Alert 2’s own.' });
+                r.u32('Sounds', 'c_sounds', { note: 'How many sounds are listed.' });
+            },
+            'What the file is, and how many sounds it lists.'
+        );
+        const list = new Listed('More sounds', undefined, { fields: 35_000, files: 5_000 });
+        for (const s of sounds)
+            list.add(field(s.name || '(no name)', s.at, size, `${bytesLabel(s.length)} at byte ${n(s.offset)}`, `One sound, and where it is in ${bagName}.`, 't_audio_idx_entry'), () => {
+                const e = new FieldReader(data, s.at);
+                e.fixed('Name', 'fname', 16, 'What the game’s rules call the sound.');
+                e.u32('Place', 'offset', { show: (v) => `Byte ${n(v)}`, note: `Where it starts in ${bagName}.` });
+                e.u32('Size', 'size', { show: bytesLabel, note: 'How long it is there.' });
+                e.u32('Samples per second', 'samplerate', { note: 'How often the sound was measured.' });
+                e.bits(
+                    'Options',
+                    'flags',
+                    4,
+                    [
+                        [0, 1, 'Stereo', 'flags', 'Two channels.'],
+                        [2, 1, '16-bit', 'flags', 'Each sample is 16 bits; 8 without this.'],
+                        [3, 1, 'IMA ADPCM', 'flags', 'Packed to 4 bits per sample; as it is without this.'],
+                    ],
+                    'What the samples are.'
+                );
+                if (version === 2)
+                    e.u32('Block size', 'chunk_size', {
+                        show: (v) => (v ? bytesLabel(v) : 'Not packed'),
+                        note: 'IMA ADPCM starts afresh every so often. This is how many bytes each such block takes.',
+                    });
+                return e.fields;
+            });
         return {
             title: 'Sound bank index (GABA)',
             summary: [
                 ['Sounds', String(count)],
                 ['Sound data', bag ? `${bagName}, ${bytesLabel(bag.length)}` : `In ${bagName}, not opened`],
             ],
-            fields: [
-                { name: 'Header', offset: 0, length: 12, children: [field('ID', 0, 4, 'GABA'), field('Version', 4, 4, version), field('Sounds', 8, 4, count)] },
-                ...sounds.map((s) => ({
-                    name: s.name,
-                    offset: s.at,
-                    length: size,
-                    children: [
-                        field('Name', s.at, 16, s.name),
-                        field('Offset', s.at + 16, 4, s.offset, `In ${bagName}.`),
-                        field('Size', s.at + 20, 4, bytesLabel(s.length)),
-                        field('Sample rate', s.at + 24, 4, `${s.rate} Hz`),
-                        field(
-                            'Flags',
-                            s.at + 28,
-                            4,
-                            [s.flags & FLAG_STEREO ? 'stereo' : 'mono', s.flags & FLAG_16BIT ? '16-bit' : '8-bit', s.flags & FLAG_IMA && 'IMA ADPCM'].filter(Boolean).join(', ')
-                        ),
-                        ...(version === 2 ? [field('Block size', s.at + 32, 4, s.chunk, 'Bytes per IMA ADPCM block.')] : []),
-                    ],
-                })),
-            ],
+            fields: [...r.fields, ...list.fields],
             entries,
             links: context.find ? [link] : undefined,
             wanted: bag ? undefined : `The sounds themselves are in ${bagName.toUpperCase()}, next to this file. Open the archive it's in (or the file) to play and save them.`,

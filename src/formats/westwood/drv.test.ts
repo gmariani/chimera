@@ -39,9 +39,9 @@ describe('Westwood sound drivers (DRV)', () => {
         ]);
         const functions = find(r.fields, 'Function table')!.children!;
         expect(functions.slice(0, 3).map((f) => [f.name, f.value, f.note])).toEqual([
-            ['0: The driver’s version', '1.00', undefined],
-            ['1: The driver’s size', '117 bytes', undefined],
-            ['2: Start the driver', 'code at 0x0017', 'Takes 2 values.'],
+            ['0: The driver’s version', '1.00', 'All its code does is give back this number.'],
+            ['1: The driver’s size', '117 bytes', 'All its code does is give back this number.'],
+            ['2: Start the driver', 'code at 0x0017', 'Where its code starts. It takes 2 values.'],
         ]);
         expect(functions[13].note).toBe('Takes 3 values, and does nothing with them.');
         expect(functions[5].note).toBe('Not supported here: it returns at once.');
