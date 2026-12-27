@@ -2,9 +2,9 @@ import { FieldReader, glimpse, h, n, plural, quoted, textOf, type BitPart } from
 import type { Field } from '../../core/types';
 
 /**
- * MIDI's events as fields: what each says, byte by byte. For XMIDI, whose
- * events are MIDI's with a few differences, and which has controllers of its
- * own. The terms are the names in the MIDI 1.0 specification (MIDI
+ * MIDI's events as fields: what each says, byte by byte. For MIDI files, and
+ * for XMIDI, whose events are MIDI's with a few differences, and which has
+ * controllers of its own. The terms are the names in the MIDI 1.0 specification (MIDI
  * Manufacturers Association), and for XMIDI's own controllers those in the
  * XMIDI specification (Miles Design, release 1.02).
  */
@@ -53,6 +53,26 @@ const XMIDI_CONTROLLERS: Record<number, [name: string, note: string]> = {
     119: ['Callback Trigger', 'Tells the game that the music has reached this place, with a number for which.'],
     120: ['Sequence Branch Index', 'Marks a place that the game can jump to, by this number.'],
 };
+
+/** General MIDI's instruments, by program number from 0. */
+const GENERAL_MIDI = (
+    'Acoustic grand piano|Bright acoustic piano|Electric grand piano|Honky-tonk piano|Electric piano 1|Electric piano 2|Harpsichord|Clavinet|' +
+    'Celesta|Glockenspiel|Music box|Vibraphone|Marimba|Xylophone|Tubular bells|Dulcimer|' +
+    'Drawbar organ|Percussive organ|Rock organ|Church organ|Reed organ|Accordion|Harmonica|Tango accordion|' +
+    'Nylon guitar|Steel guitar|Jazz guitar|Clean electric guitar|Muted electric guitar|Overdriven guitar|Distortion guitar|Guitar harmonics|' +
+    'Acoustic bass|Fingered bass|Picked bass|Fretless bass|Slap bass 1|Slap bass 2|Synth bass 1|Synth bass 2|' +
+    'Violin|Viola|Cello|Contrabass|Tremolo strings|Pizzicato strings|Orchestral harp|Timpani|' +
+    'String ensemble 1|String ensemble 2|Synth strings 1|Synth strings 2|Choir aahs|Voice oohs|Synth voice|Orchestra hit|' +
+    'Trumpet|Trombone|Tuba|Muted trumpet|French horn|Brass section|Synth brass 1|Synth brass 2|' +
+    'Soprano sax|Alto sax|Tenor sax|Baritone sax|Oboe|English horn|Bassoon|Clarinet|' +
+    'Piccolo|Flute|Recorder|Pan flute|Blown bottle|Shakuhachi|Whistle|Ocarina|' +
+    'Square lead|Sawtooth lead|Calliope lead|Chiff lead|Charang lead|Voice lead|Fifths lead|Bass and lead|' +
+    'New age pad|Warm pad|Polysynth pad|Choir pad|Bowed pad|Metallic pad|Halo pad|Sweep pad|' +
+    'Rain|Soundtrack|Crystal|Atmosphere|Brightness|Goblins|Echoes|Sci-fi|' +
+    'Sitar|Banjo|Shamisen|Koto|Kalimba|Bagpipe|Fiddle|Shanai|' +
+    'Tinkle bell|Agogo|Steel drums|Woodblock|Taiko drum|Melodic tom|Synth drum|Reverse cymbal|' +
+    'Guitar fret noise|Breath noise|Seashore|Bird tweet|Telephone ring|Helicopter|Applause|Gunshot'
+).split('|');
 
 const META: Record<number, [name: string, term: string, note: string]> = {
     0x00: ['Number', 'Sequence Number', 'The number of this sequence.'],
@@ -107,20 +127,34 @@ export interface EventSaid {
     value: string;
     note: string;
     term: string;
+    /** Its status byte is left out: it's the last one's again. */
+    leftOut?: boolean;
     /** It's the end-of-track event. */
     last?: boolean;
 }
 
-/** The event at the reader, its bytes as fields; null when it can't be read (it runs past `end`, or isn't one MIDI has). */
-export function readEvent(r: FieldReader, end: number, { xmidi, ticks }: { xmidi: boolean; ticks: (v: number) => string }): EventSaid | null {
+/**
+ * The event at the reader, its bytes as fields; null when it can't be read (it runs past `end`, or isn't one MIDI has).
+ * `running` is the status byte of the last channel message, for a MIDI file's events that leave their own out.
+ */
+export function readEvent(r: FieldReader, end: number, { xmidi, ticks, running = 0 }: { xmidi: boolean; ticks: (v: number) => string; running?: number }): EventSaid | null {
     if (r.at >= end) return null;
-    const status = r.u8At(r.at);
+    const own = r.u8At(r.at);
+    const leftOut = own < 0x80 && running >= 0x80;
+    const status = leftOut ? running : own;
     const message = MESSAGES[status >> 4];
     if (message) {
-        if (r.at + 1 + message.size > end) return null;
-        r.bits('Event', 'Status byte', 1, STATUS, 'The top bit is always set, which tells it apart from a value.', (v) => `${message.name}, channel ${(v & 15) + 1}`);
+        if (r.at + (leftOut ? 0 : 1) + message.size > end) return null;
+        if (!leftOut) r.bits('Event', 'Status byte', 1, STATUS, 'The top bit is always set, which tells it apart from a value.', (v) => `${message.name}, channel ${(v & 15) + 1}`);
         const channel = `channel ${(status & 15) + 1}`;
-        const said = (value: string, more: Partial<EventSaid> = {}): EventSaid => ({ name: message.name, value: `${value}, ${channel}`, note: message.note, term: message.term, ...more });
+        const said = (value: string, more: Partial<EventSaid> = {}): EventSaid => ({
+            name: message.name,
+            value: `${value}, ${channel}`,
+            note: message.note,
+            term: message.term,
+            ...(leftOut ? { leftOut } : {}),
+            ...more,
+        });
         const a = r.u8At(r.at);
         const b = r.u8At(r.at + 1);
         switch (status >> 4) {
@@ -135,15 +169,23 @@ export function readEvent(r: FieldReader, end: number, { xmidi, ticks }: { xmidi
                 return said(length === null ? noteName(a) : `${noteName(a)} for ${ticks(length)}`);
             }
             case 0xb: {
-                const own = xmidi ? XMIDI_CONTROLLERS[a] : undefined;
-                const [name, note] = own ?? CONTROLLERS[a] ?? [`Controller ${a}`, 'What it does is up to the synthesizer.'];
-                r.u8('Setting', 'Control number', { show: () => name, note: own ? 'Which setting to change. This one is XMIDI’s own.' : 'Which setting to change.' });
+                const xmidis = xmidi ? XMIDI_CONTROLLERS[a] : undefined;
+                const [name, note] = xmidis ?? CONTROLLERS[a] ?? [`Controller ${a}`, 'What it does is up to the synthesizer.'];
+                r.u8('Setting', 'Control number', { show: () => name, note: xmidis ? 'Which setting to change. This one is XMIDI’s own.' : 'Which setting to change.' });
                 r.u8('Value', 'Control value', { note });
                 return said(`${name} ${b}`);
             }
             case 0xc:
-                r.u8('Instrument', 'Program number', { note: 'Which instrument, by number. It’s stored as one less than most lists of instruments number it.' });
-                return said(`${a}`);
+                // XMIDI's is its driver's own numbering (the MT-32's, or a bank of the game's), and channel 10's a set of drums.
+                if (xmidi || (status & 15) === 9) {
+                    r.u8('Instrument', 'Program number', { note: 'Which instrument, by number. It’s stored as one less than most lists of instruments number it.' });
+                    return said(`${a}`);
+                }
+                r.u8('Instrument', 'Program number', {
+                    show: (v) => GENERAL_MIDI[v] ?? n(v),
+                    note: 'Which instrument, by its number in General MIDI. It’s stored as one less than that list numbers it.',
+                });
+                return said(GENERAL_MIDI[a] ?? `${a}`);
             case 0xe: {
                 const bend = (r.u8At(r.at) & 0x7f) + (r.u8At(r.at + 1) & 0x7f) * 128 - 8192;
                 r.u8('Low part', 'LSB', { note: 'The low 7 bits of how far to bend.' });
@@ -227,5 +269,14 @@ export function readEvent(r: FieldReader, end: number, { xmidi, ticks }: { xmidi
 
 /** An event with the fields that `inside` reads, or null when it can't be read. */
 export function eventField(r: FieldReader, from: number, said: EventSaid): Field {
-    return { name: said.name, offset: from + r.shift, length: r.at - from, value: said.value || undefined, note: said.note, term: said.term, ...(r.fields.length ? { children: r.fields } : {}) };
+    return {
+        name: said.name,
+        offset: from + r.shift,
+        length: r.at - from,
+        value: said.value || undefined,
+        note: said.note,
+        term: said.term,
+        ...(said.leftOut ? { facts: [['Status byte', 'Left out: it’s the last event’s again (“running status”)']] } : {}),
+        ...(r.fields.length ? { children: r.fields } : {}),
+    };
 }

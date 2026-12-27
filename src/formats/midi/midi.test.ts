@@ -33,9 +33,9 @@ describe('Standard MIDI files', () => {
             ['Tracks', '2'],
             ['Length', '0:01'],
             ['Notes', '2 on 1 channel (1)'],
-            ['Time', '480 ticks a beat, 2 tempo changes'],
+            ['Time', '480 ticks per beat, 2 tempo changes'],
         ]);
-        expect(r.fields.map((f) => f.name)).toEqual(['Header (MThd)', 'Track 1', 'Track 2: "Melody"']);
+        expect(r.fields.map((f) => f.name)).toEqual(['Header (MThd)', 'Track 1', 'Track 2: “Melody”']);
         // By hand, from the specification: 480 ticks at 500,000 µs a beat is half a second; from tick 480, a beat is 250,000 µs.
         const notes = song(data).song.events.filter((e) => e.status >> 4 === 0x8 || e.status >> 4 === 0x9);
         expect(notes.map((e) => [e.time, e.status, e.a, e.b])).toEqual([

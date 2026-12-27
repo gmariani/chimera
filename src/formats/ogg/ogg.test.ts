@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detect } from '../index';
+import { expectTiled, fieldAt } from '../../testing/fields.test-util';
 import ogg, { pageCrc } from './index';
 
 const enc = new TextEncoder();
@@ -110,7 +111,7 @@ describe('Ogg', () => {
         expect(rows).toMatchObject({
             Codec: 'Vorbis',
             Length: '2.00 s',
-            'Sample rate': '44100 Hz',
+            'Sample rate': '44,100 Hz',
             Channels: '2',
             TITLE: 'Hell March (Remastered)',
             ARTIST: 'Frank Klepacki; Someone Else',
@@ -132,15 +133,18 @@ describe('Ogg', () => {
         const parsed = parse(data);
         expect(parsed.warnings).toEqual([]);
         expect(Object.fromEntries(parsed.summary).TITLE).toBe('Span');
-        const tags = parsed.fields[0].children!.find((f) => f.name === 'Tags')!;
-        const title = tags.children!.find((f) => f.name === 'TITLE')!;
+        const title = fieldAt(parsed.fields, 'Page 2', 'Comments (part)', 'Title');
+        // The long tag is in pages 2 and 3, and its text is broken where they meet.
+        expect(fieldAt(parsed.fields, 'Page 2', 'Comments (part)').children!.at(-1)!.name).toBe('COMMENT (part)');
+        expect(fieldAt(parsed.fields, 'Page 3', 'Comments (part)', 'COMMENT (part)').offset).toBe(data.length - c.length);
+        expectTiled(parsed.fields, 0, data.length);
         expect(new TextDecoder().decode(data.subarray(title.offset + 4, title.offset + title.length))).toBe('TITLE=Span');
     });
 
     it('describes a picture tag instead of showing it', () => {
         const parsed = parse(vorbisFile(['METADATA_BLOCK_PICTURE=AAAA']));
         expect(Object.keys(Object.fromEntries(parsed.summary))).not.toContain('METADATA_BLOCK_PICTURE');
-        expect(parsed.fields[0].children!.find((f) => f.name === 'Tags')!.children!.at(-1)!.value).toMatch(/Base64/);
+        expect(fieldAt(parsed.fields, 'Page 2', 'Comments', 'Picture').value).toMatch(/Base64/);
     });
 
     it('reads Opus, taking the pre-skip off the length', () => {
@@ -155,7 +159,7 @@ describe('Ogg', () => {
             page({ sequence: 1, granule: -1, packets: [concat(enc.encode('OpusTags'), commentBlock(['TITLE=Op']))] }),
             page({ flags: 4, sequence: 2, granule: 48312, packets: [new Uint8Array(4)] })
         );
-        expect(summary(data)).toMatchObject({ Codec: 'Opus', 'Sample rate': '48000 Hz', Length: '1.00 s', TITLE: 'Op' });
+        expect(summary(data)).toMatchObject({ Codec: 'Opus', 'Sample rate': '48,000 Hz', Length: '1.00 s', TITLE: 'Op' });
     });
 
     it('reads FLAC in Ogg: rate, channels and bits from the packed fields', () => {
@@ -172,7 +176,7 @@ describe('Ogg', () => {
             page({ sequence: 1, granule: -1, packets: [comment] }),
             page({ flags: 4, sequence: 2, granule: 44100, packets: [new Uint8Array(4)] })
         );
-        expect(summary(data)).toMatchObject({ Codec: 'FLAC', 'Sample rate': '44100 Hz', Channels: '2', Length: '1.00 s', TITLE: 'Fl' });
+        expect(summary(data)).toMatchObject({ Codec: 'FLAC', 'Sample rate': '44,100 Hz', Channels: '2', Length: '1.00 s', TITLE: 'Fl' });
         expect(parse(data).preview).toMatchObject({ kind: 'audio', bits: 16 });
     });
 

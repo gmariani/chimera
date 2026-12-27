@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fieldAt } from '../testing/fields.test-util';
 import wav from './wav';
 
 const fromHex = (text: string) => Uint8Array.from(text.match(/../g)!, (b) => parseInt(b, 16));
@@ -22,7 +23,7 @@ describe('Microsoft ADPCM', () => {
             expect.arrayContaining([
                 ['Format', 'Microsoft ADPCM'],
                 ['Channels', 'Stereo'],
-                ['Sample rate', '8000 Hz'],
+                ['Sample rate', '8,000 Hz'],
             ])
         );
         if (parsed.preview?.kind !== 'audio') throw new Error('expected audio');
@@ -38,7 +39,6 @@ describe('Microsoft ADPCM', () => {
 
     it('lists the predictor coefficients in its format chunk', () => {
         const parsed = wav.parse(file, { name: null, names: [] });
-        const fmt = parsed.fields.find((f) => f.name === 'fmt ')!;
-        expect(fmt.children!.find((c) => c.name === 'Coefficients')?.value).toBe('256 0, 512 -256, 0 0, 192 64, 240 0, 460 -208, 392 -232');
+        expect(fieldAt(parsed.fields, 'Format', 'Predictor pairs').value).toBe('256 0, 512 -256, 0 0, 192 64, 240 0, 460 -208, 392 -232');
     });
 });

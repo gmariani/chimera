@@ -1,5 +1,9 @@
 import { Bytes, bytesLabel, field, hex } from '../../core/bytes';
+import { Budget, FieldReader, n, plural } from '../../core/field-reader';
+import { placeField } from '../../core/placing';
 import type { Field, FormatParser } from '../../core/types';
+import { cut, identify, isFlacBlock, isPicture } from './codecs';
+import type { Codec, PacketSaid } from './codecs';
 
 /**
  * Ogg: a chain of pages, each a 27-byte header, a table of segment lengths and
@@ -7,32 +11,22 @@ import type { Field, FormatParser } from '../../core/types';
  * can run across pages. Pages of several streams can be mixed, told apart by
  * serial number. A stream's first packets say what's in it: Vorbis, Opus or FLAC
  * sound, which the browser plays; Speex and Theora, which are only described.
- * Those packets also hold the tags, as "KEY=value" text.
+ * What the packets hold is in codecs.ts, with its sources.
  *
- * The pages are RFC 3533's (https://www.rfc-editor.org/rfc/rfc3533). The first
- * packets are each codec's own: Vorbis's identification and comment headers from
- * the Vorbis I specification (https://xiph.org/vorbis/doc/Vorbis_I_spec.html),
- * Opus's from RFC 7845 (https://www.rfc-editor.org/rfc/rfc7845), FLAC's from
- * Xiph's Ogg mapping (https://xiph.org/flac/ogg_mapping.html) and RFC 9639's
- * STREAMINFO (https://www.rfc-editor.org/rfc/rfc9639), Speex's from its
- * SpeexHeader (speex_header.h, https://github.com/xiph/speex), and Theora's from
- * the Theora specification (https://www.theora.org/doc/Theora.pdf).
+ * The pages, and the names of their fields, are RFC 3533's
+ * (https://www.rfc-editor.org/rfc/rfc3533).
  */
 
-/** At most this many pages are listed. */
-const MAX_PAGES = 2000;
-/** Longest tag value shown. */
-const MAX_VALUE = 200;
-/** Enough packets to reach every codec's identification and tags. */
+/** Pages shown one by one, at most. */
+const MAX_PAGES = 3000;
+/** Streams whose headers are read, at most: a file built to have a page of each could have millions. */
+const MAX_STREAMS = 1000;
+/** Enough packets to reach every codec's identification, tags and setup. */
 const HEADER_PACKETS = 3;
+/** FLAC can have more: one for each metadata block. */
+const MAX_HEADER_PACKETS = 200;
 
 const PLAYABLE = new Set(['Vorbis', 'Opus', 'FLAC']);
-const VIDEO = new Set(['Theora']);
-const FLAGS: [number, string][] = [
-    [1, 'continues a packet'],
-    [2, 'first of its stream'],
-    [4, 'last of its stream'],
-];
 
 /** Ogg's CRC: unlike ZIP's it's unreflected (polynomial 04C11DB7), starts at 0 and isn't inverted at the end. */
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, i) => {
@@ -54,44 +48,45 @@ export function pageCrc(data: Uint8Array, offset: number, length: number): numbe
 /** A packet's pieces in the file; pages come between them when it spans several. */
 type Packet = [offset: number, length: number][];
 
+/** What one page has of a packet. */
+interface Piece {
+    /** Which of its stream's packets it is, or -1 when the page with its start is missing. */
+    packet: number;
+    offset: number;
+    length: number;
+    /** How much of the packet came before. */
+    from: number;
+    /** Whether the packet ends here. */
+    ends: boolean;
+}
+
 interface Stream {
     serial: number;
-    pages: number;
-    bytes: number;
     packets: number;
     lastGranule: number;
     ended: boolean;
     nextSequence: number;
+    /** The first packets, which are the headers. */
     head: Packet[];
-    partial: Packet | null;
+    /** Whether the packets are still kept as headers. */
+    heading: boolean;
+    /** The packet that goes on in the next page. */
+    open: Packet | null;
+    openBytes: number;
 }
 
-interface Codec {
-    name: string;
-    rate: number;
-    channels: number;
-    /** Bits per sample, for the codecs that keep it. */
-    bits: number;
-    /** Samples at the start of the stream that aren't played. */
-    skip: number;
-    tags: [string, string][];
-    fields: Field[];
-}
-
-/** A file range for part of a packet (a part that spans pages includes the page headers between). */
-function place(packet: Packet, at: number, length: number): { offset: number; length: number } {
-    let passed = 0;
-    let start = -1;
-    for (const [offset, size] of packet) {
-        if (start < 0 && at < passed + size) start = offset + at - passed;
-        if (start >= 0 && at + length <= passed + size) return { offset: start, length: offset + at + length - passed - start };
-        passed += size;
-    }
-    return { offset: start < 0 ? (packet[0]?.[0] ?? 0) : start, length: 0 };
+interface Page {
+    offset: number;
+    header: number;
+    length: number;
+    stream: Stream;
+    crcOk: boolean;
+    pieces: Piece[];
 }
 
 function joined(data: Uint8Array, packet: Packet): Uint8Array {
-    const out = new Uint8Array(packet.reduce((n, [, size]) => n + size, 0));
+    if (packet.length === 1) return data.subarray(packet[0][0], packet[0][0] + packet[0][1]);
+    const out = new Uint8Array(packet.reduce((sum, [, size]) => sum + size, 0));
     let at = 0;
     for (const [offset, size] of packet) {
         out.set(data.subarray(offset, offset + size), at);
@@ -100,156 +95,141 @@ function joined(data: Uint8Array, packet: Packet): Uint8Array {
     return out;
 }
 
-const latin1 = (bytes: Uint8Array, at: number, length: number) => new TextDecoder('latin1').decode(bytes.subarray(at, at + length));
+const isPage = (data: Uint8Array, at: number) => data[at] === 0x4f && data[at + 1] === 0x67 && data[at + 2] === 0x67 && data[at + 3] === 0x53;
 
-const isPicture = (key: string) => /^(METADATA_BLOCK_PICTURE|COVERART)$/i.test(key);
-
-/** A Vorbis comment block, as Vorbis, Opus, FLAC, Speex and Theora all store tags: a vendor string, then "KEY=value" strings. */
-function comments(data: Uint8Array, packet: Packet, start: number, warnings: string[]): { tags: [string, string][]; fields: Field[] } {
-    const bytes = joined(data, packet);
-    const b = new Bytes(bytes);
-    const utf8 = new TextDecoder();
-    const at = (name: string, offset: number, length: number, value?: string | number, note?: string) => {
-        const range = place(packet, offset, length);
-        return field(name, range.offset, range.length, value, note);
-    };
-    const tags: [string, string][] = [];
-    const fields: Field[] = [];
-
-    const vendorLength = b.u32(start);
-    if (start + 4 + vendorLength > bytes.length) {
-        warnings.push('The tags run past the end of their packet.');
-        return { tags, fields };
-    }
-    const vendor = utf8.decode(bytes.subarray(start + 4, start + 4 + vendorLength));
-    fields.push(at('Vendor', start, 4 + vendorLength, vendor, 'The software that wrote the stream.'));
-
-    const count = b.u32(start + 4 + vendorLength);
-    let offset = start + 8 + vendorLength;
-    for (let i = 0; i < count; i++) {
-        const length = b.u32(offset);
-        if (offset + 4 + length > bytes.length) {
-            warnings.push('The tags run past the end of their packet.');
-            break;
-        }
-        const text = utf8.decode(bytes.subarray(offset + 4, offset + 4 + length));
-        const equals = text.indexOf('=');
-        const key = equals < 0 ? text : text.slice(0, equals);
-        const value = equals < 0 ? '' : text.slice(equals + 1);
-        tags.push([key, value]);
-        const shown = isPicture(key) ? `${bytesLabel(value.length)} of Base64 (a picture)` : value.length > MAX_VALUE ? `${value.slice(0, MAX_VALUE)}…` : value;
-        fields.push(at(key, offset, 4 + length, shown));
-        offset += 4 + length;
-    }
-    return { tags, fields: [{ ...at('Tags', start, offset - start), value: `${tags.length} tag${tags.length === 1 ? '' : 's'}`, children: fields }] };
+/** Whether a stream's headers go on after the last one kept: up to three, and for FLAC until its first frame. */
+function headersGoOn(data: Uint8Array, { head }: Stream): boolean {
+    if (head.length < HEADER_PACKETS) return true;
+    const [first] = head[0][0] ?? [0];
+    const [last, size] = head.at(-1)![0] ?? [0, 0];
+    return data[first] === 0x7f && data[first + 1] === 0x46 && head.length < MAX_HEADER_PACKETS && isFlacBlock(data.subarray(last, last + size));
 }
 
-/** Works out the codec from a stream's first packets. */
-function identify(data: Uint8Array, stream: Stream, warnings: string[]): Codec {
-    const [first, second, third] = stream.head;
-    const bytes = first ? joined(data, first) : new Uint8Array();
-    const b = new Bytes(bytes);
-    const at = (packet: Packet, name: string, offset: number, length: number, value?: string | number, note?: string) => {
-        const range = place(packet, offset, length);
-        return field(name, range.offset, range.length, value, note);
-    };
-    const whole = (packet: Packet | undefined, name: string, value?: string) => {
-        if (!packet) return [];
-        const size = packet.reduce((n, [, s]) => n + s, 0);
-        return [at(packet, name, 0, size, value ?? bytesLabel(size))];
-    };
-    const tagsFrom = (packet: Packet | undefined, start: number) => (packet ? comments(data, packet, start, warnings) : { tags: [], fields: [] });
-
-    if (bytes[0] === 1 && latin1(bytes, 1, 6) === 'vorbis') {
-        const tags = tagsFrom(second, 7);
-        const [rate, channels] = [b.u32(12), b.u8(11)];
-        const fields = [
-            at(first, 'Packet type', 0, 7, '1, "vorbis" (identification)'),
-            at(first, 'Vorbis version', 7, 4, b.u32(7)),
-            at(first, 'Channels', 11, 1, channels),
-            at(first, 'Sample rate', 12, 4, `${rate} Hz`),
-            at(first, 'Highest bit rate', 16, 4, bitRate(b.i32(16))),
-            at(first, 'Nominal bit rate', 20, 4, bitRate(b.i32(20))),
-            at(first, 'Lowest bit rate', 24, 4, bitRate(b.i32(24))),
-            at(first, 'Block sizes', 28, 1, `${1 << (b.u8(28) & 15)} and ${1 << (b.u8(28) >> 4)} samples`),
-            ...tags.fields,
-            ...whole(third, 'Setup', 'The codebooks, read by the decoder.'),
-        ];
-        return { name: 'Vorbis', rate, channels, bits: 0, skip: 0, tags: tags.tags, fields };
-    }
-    if (latin1(bytes, 0, 8) === 'OpusHead') {
-        const tags = tagsFrom(second, 8);
-        const skip = b.u16(10);
-        const fields = [
-            at(first, 'Signature', 0, 8, 'OpusHead'),
-            at(first, 'Version', 8, 1, b.u8(8)),
-            at(first, 'Channels', 9, 1, b.u8(9)),
-            at(first, 'Pre-skip', 10, 2, `${skip} samples`, "Samples at the start that aren't played."),
-            at(first, 'Original sample rate', 12, 4, `${b.u32(12)} Hz`, 'Opus always decodes at 48,000 Hz; this is only what the source was.'),
-            at(first, 'Output gain', 16, 2, `${(new DataView(bytes.buffer).getInt16(16, true) / 256).toFixed(2)} dB`),
-            at(first, 'Channel mapping', 18, 1, b.u8(18)),
-            ...tags.fields,
-        ];
-        return { name: 'Opus', rate: 48000, channels: b.u8(9), bits: 0, skip, tags: tags.tags, fields };
-    }
-    if (bytes[0] === 0x7f && latin1(bytes, 1, 4) === 'FLAC') {
-        // Past the Ogg mapping's 13 bytes and the block's 4-byte header: 10 bytes of sizes, then 20 bits of rate, 3 of channels, 5 of bits.
-        const rate = (b.u8(27) << 12) | (b.u8(28) << 4) | (b.u8(29) >> 4);
-        const channels = ((b.u8(29) >> 1) & 7) + 1;
-        const bits = (((b.u8(29) & 1) << 4) | (b.u8(30) >> 4)) + 1;
-        const tags = second && (joined(data, second)[0] & 0x7f) === 4 ? tagsFrom(second, 4) : { tags: [], fields: [] };
-        const fields = [
-            at(first, 'Signature', 0, 5, '7F, "FLAC"'),
-            at(first, 'Mapping version', 5, 2, `${b.u8(5)}.${b.u8(6)}`),
-            at(first, 'Marker', 9, 4, 'fLaC'),
-            at(first, 'Stream information', 13, 38, `${rate} Hz, ${channels} channel${channels === 1 ? '' : 's'}, ${bits}-bit`),
-            ...tags.fields,
-        ];
-        return { name: 'FLAC', rate, channels, bits, skip: 0, tags: tags.tags, fields };
-    }
-    if (latin1(bytes, 0, 8) === 'Speex   ') {
-        const tags = tagsFrom(second, 0);
-        const [rate, channels] = [b.u32(36), b.u32(48)];
-        return {
-            name: 'Speex',
-            rate,
-            channels,
-            bits: 0,
-            skip: 0,
-            tags: tags.tags,
-            fields: [at(first, 'Signature', 0, 8, 'Speex'), at(first, 'Sample rate', 36, 4, `${rate} Hz`), at(first, 'Channels', 48, 4, channels), ...tags.fields],
-        };
-    }
-    if (bytes[0] === 0x80 && latin1(bytes, 1, 6) === 'theora') {
-        const tags = tagsFrom(second, 7);
-        return { name: 'Theora', rate: 0, channels: 0, bits: 0, skip: 0, tags: tags.tags, fields: [at(first, 'Packet type', 0, 7, '80, "theora" (identification)'), ...tags.fields] };
-    }
-    return { name: 'Unknown', rate: 0, channels: 0, bits: 0, skip: 0, tags: [], fields: whole(first, 'First packet') };
+/** Where a page's position is in its stream, in the codec's own count, and in seconds. */
+function position(codec: Codec, granule: number): string {
+    if (granule === -1) return 'None';
+    if (!codec.rate) return n(granule);
+    // Theora's position is in two parts: the last key frame's number, then the frames since.
+    const count = codec.kind === 'video' ? Math.floor(granule / 2 ** codec.shift) + (granule % 2 ** codec.shift) : granule;
+    return `${plural(count, codec.kind === 'video' ? 'frame' : 'sample')}, ${secondsAt(codec, granule).toFixed(2)} s`;
 }
 
-function bitRate(value: number): string {
-    return value > 0 ? `${(value / 1000).toFixed(0)} kbit/s` : 'Not given';
+function secondsAt(codec: Codec, granule: number): number {
+    if (!codec.rate || granule <= 0) return 0;
+    if (codec.kind === 'video') return (Math.floor(granule / 2 ** codec.shift) + (granule % 2 ** codec.shift)) / codec.rate;
+    return Math.max(0, granule - codec.skip) / codec.rate;
+}
+
+/** A page's header: which stream it's from, how far that has got, and how long its packets are. */
+function pageHeader(data: Uint8Array, page: Page, codec: Codec): Field {
+    const r = new FieldReader(data, page.offset);
+    r.group(
+        'Page header',
+        undefined,
+        () => {
+            r.fixed('Signature', 'capture_pattern', 4, 'Starts every page, so a player can find the next one after damage.');
+            r.u8('Version', 'stream_structure_version', { note: 'Always 0.' });
+            r.bits(
+                'Flags',
+                'header_type_flag',
+                1,
+                [
+                    [0, 1, 'Goes on from the page before', 'continued packet', 'Its first packet started on an earlier page.'],
+                    [1, 1, 'First page of its stream', 'bos', 'The beginning of the stream.'],
+                    [2, 1, 'Last page of its stream', 'eos', 'The end of the stream.'],
+                ],
+                'Where the page is in its stream.'
+            );
+            const granule = granuleAt(data, r.at);
+            r.push(
+                field(
+                    'Position',
+                    r.at,
+                    8,
+                    position(codec, granule),
+                    granule === -1 ? 'No packet ends on this page, so there’s nothing to count.' : 'How far the stream has got by the end of this page. Players use it to jump around.',
+                    'granule_position',
+                    String(granule)
+                )
+            );
+            r.at += 8;
+            r.u32('Stream', 'bitstream_serial_number', { note: 'Which stream the page belongs to: any number, as long as each stream has its own.', hex: true });
+            r.u32('Page number', 'page_sequence_number', { note: 'Counts the stream’s pages from 0, so a missing one shows.' });
+            r.u32('Checksum', 'CRC_checksum', { note: 'Shows damage to the page.', show: (v) => `0x${hex(v)}${page.crcOk ? '' : ' (wrong)'}` });
+            const count = r.u8('Segments', 'number_page_segments', { note: 'How many lengths are in the table below.' });
+            if (count) {
+                const shown = [...data.subarray(r.at, r.at + Math.min(count, 16))].join(', ');
+                r.push(
+                    field(
+                        'Segment lengths',
+                        r.at,
+                        count,
+                        count > 16 ? `${shown}…` : shown,
+                        'How long the packets are, in pieces of up to 255 bytes. A packet goes on until a piece that’s shorter than 255.',
+                        'segment_table'
+                    )
+                );
+                r.at += count;
+            }
+            return bytesLabel(page.header);
+        },
+        'Which stream the page is from, how far it has got, and how long its packets are.'
+    );
+    return r.fields[0];
+}
+
+const granuleAt = (data: Uint8Array, at: number) => Number(new DataView(data.buffer, data.byteOffset + at, 8).getBigInt64(0, true));
+
+/** What a page has of one packet. */
+function pieceField(data: Uint8Array, piece: Piece, codec: Codec): Field {
+    const { packet, offset, length, from, ends } = piece;
+    if (packet < 0) return field('Rest of a packet', offset, length, bytesLabel(length), 'Its start was on a page that’s missing.');
+    const head: PacketSaid | undefined = codec.heads[packet];
+    const said = head ?? (from ? { ...codec.data(new Uint8Array()), value: '', parts: [] } : codec.data(data.subarray(offset, offset + length)));
+    const whole = !from && ends;
+    const name = head ? said.name : `${said.name} ${n(packet - codec.heads.length + 1)}`;
+    const note = whole ? said.note : from ? `${ends ? 'The rest' : 'More'} of a packet that started on an earlier page.` : `${said.note} It goes on in the stream’s next page.`;
+    const children = said.parts.flatMap((f) => placeField(f, { to: offset, from: head ? from : 0, size: length }) ?? []);
+    return {
+        ...field(whole ? name : `${name} (part)`, offset, length, [said.value, head && whole ? '' : bytesLabel(length)].filter(Boolean).join(', '), note, said.term),
+        ...(children.length ? { children } : {}),
+    };
+}
+
+/** What a page holds, in a few words. */
+function pageSays(page: Page, codec: Codec, streams: number, granule: number): string {
+    const heads = page.pieces.filter((p) => p.packet >= 0 && p.packet < codec.heads.length).map((p) => `${codec.heads[p.packet].name.toLowerCase()}${p.from || !p.ends ? ' (part)' : ''}`);
+    const others = page.pieces.length - heads.length;
+    const when = others && codec.rate && granule > 0 ? `to ${secondsAt(codec, granule).toFixed(2)} s` : '';
+    const text = [streams > 1 ? codec.name : '', ...heads, others ? plural(others, 'packet') : '', when].filter(Boolean).join(', ') || 'Empty';
+    return text[0].toUpperCase() + text.slice(1);
 }
 
 const parser: FormatParser = {
     parse(data) {
         const b = new Bytes(data);
-        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-        const isPage = (at: number) => data[at] === 0x4f && data[at + 1] === 0x67 && data[at + 2] === 0x67 && data[at + 3] === 0x53;
         const warnings: string[] = [];
         const streams = new Map<number, Stream>();
-        const pageFields: Field[] = [];
+        /** The first pages, and the bytes between that aren't any. */
+        const listed: (Page | Field)[] = [];
         let pages = 0;
         let badCrcs = 0;
         let gaps = 0;
+        let mismatched = 0;
+        let versions = 0;
         let at = 0;
+        /** Where the pages that aren't listed start. */
+        let unlisted = -1;
+        let unlistedPages = 0;
 
         while (at + 27 <= data.length) {
-            if (!isPage(at)) {
+            if (!isPage(data, at)) {
                 let next = at + 1;
-                while (next + 27 <= data.length && !isPage(next)) next++;
+                while (next + 27 <= data.length && !isPage(data, next)) next++;
                 if (next + 27 > data.length) break;
-                warnings.push(`Bytes ${at} to ${next} aren't an Ogg page.`);
+                if (warnings.length < 100) warnings.push(`Bytes ${n(at)} to ${n(next)} aren't an Ogg page.`);
+                if (listed.length < MAX_PAGES) listed.push(field('Not a page', at, next - at, bytesLabel(next - at), 'Bytes that belong to no page. Players skip to the next page’s signature.'));
+                else if (unlisted < 0) unlisted = at;
                 at = next;
                 continue;
             }
@@ -258,114 +238,153 @@ const parser: FormatParser = {
             let bodyLength = 0;
             for (let i = 0; i < segments; i++) bodyLength += b.u8(at + 27 + i);
             if (at + headerLength + bodyLength > data.length) {
-                warnings.push(`The page at byte ${at} runs past the end of the file; stopped there.`);
+                warnings.push(`The page at byte ${n(at)} runs past the end of the file; stopped there.`);
                 break;
             }
 
             const flags = data[at + 5];
-            const granule = Number(view.getBigInt64(at + 6, true));
+            const granule = granuleAt(data, at + 6);
             const [serial, sequence, crc] = [b.u32(at + 14), b.u32(at + 18), b.u32(at + 22)];
             const crcOk = pageCrc(data, at, headerLength + bodyLength) === crc;
             if (!crcOk) badCrcs++;
+            if (data[at + 4]) versions++;
 
             let stream = streams.get(serial);
             if (!stream) {
-                stream = { serial, pages: 0, bytes: 0, packets: 0, lastGranule: -1, ended: false, nextSequence: sequence, head: [], partial: null };
+                stream = { serial, packets: 0, lastGranule: -1, ended: false, nextSequence: sequence, head: [], heading: true, open: null, openBytes: 0 };
                 streams.set(serial, stream);
             }
+            /** Ends the packet that's open, or gives up on it when its next page is missing. */
+            const close = (s: Stream) => {
+                if (!s.open) return;
+                if (s.heading) {
+                    s.head.push(s.open);
+                    s.heading = headersGoOn(data, s);
+                }
+                s.packets++;
+                s.open = null;
+                s.openBytes = 0;
+            };
+            const continues = !!(flags & 1);
             if (sequence !== stream.nextSequence) {
                 gaps++;
-                stream.partial = null;
+                close(stream);
+            } else if (stream.packets + (stream.open ? 1 : 0) && continues !== !!stream.open) {
+                mismatched++;
+                if (!continues) close(stream);
             }
-            stream.nextSequence = sequence + 1;
-            stream.pages++;
-            stream.bytes += headerLength + bodyLength;
+            stream.nextSequence = (sequence + 1) >>> 0;
             if (granule !== -1) stream.lastGranule = granule;
             if (flags & 4) stream.ended = true;
 
             // Join the segments into packets, keeping where the first few are.
+            const page: Page = { offset: at, header: headerLength, length: headerLength + bodyLength, stream, crcOk, pieces: [] };
+            const keep = listed.length < MAX_PAGES;
+            let lost = continues && !stream.open;
             let bodyAt = at + headerLength;
             let run = 0;
             for (let i = 0; i < segments; i++) {
                 const lace = data[at + 27 + i];
                 run += lace;
                 if (lace === 255 && i < segments - 1) continue;
-                const closes = lace < 255;
-                if (stream.head.length < HEADER_PACKETS && run > 0) (stream.partial ??= []).push([bodyAt, run]);
+                const ends = lace < 255;
+                if (keep) page.pieces.push({ packet: lost ? -1 : stream.packets, offset: bodyAt, length: run, from: stream.openBytes, ends });
+                if (!lost) {
+                    stream.open ??= [];
+                    if (run > 0 && stream.heading) stream.open.push([bodyAt, run]);
+                    stream.openBytes += run;
+                    if (ends) close(stream);
+                }
+                if (ends) lost = false;
                 bodyAt += run;
                 run = 0;
-                if (!closes) break;
-                stream.packets++;
-                if (stream.head.length < HEADER_PACKETS) stream.head.push(stream.partial ?? []);
-                stream.partial = null;
             }
 
             pages++;
-            if (pageFields.length < MAX_PAGES) {
-                const named = FLAGS.filter(([bit]) => flags & bit).map(([, name]) => name);
-                pageFields.push({
-                    name: `Page ${pages}`,
-                    offset: at,
-                    length: headerLength + bodyLength,
-                    value: bytesLabel(bodyLength),
-                    children: [
-                        field('Signature', at, 4, 'OggS'),
-                        field('Version', at + 4, 1, data[at + 4]),
-                        field('Flags', at + 5, 1, named.length ? `${flags} (${named.join(', ')})` : flags),
-                        field('Granule position', at + 6, 8, granule === -1 ? 'None (no packet ends on this page)' : granule, 'How far the stream has got by this page, in samples for sound.'),
-                        field('Serial number', at + 14, 4, hex(serial), 'Which stream the page belongs to.'),
-                        field('Sequence number', at + 18, 4, sequence),
-                        field('CRC', at + 22, 4, crcOk ? hex(crc) : `${hex(crc)} (wrong)`),
-                        field('Segments', at + 26, 1, segments),
-                        field('Segment lengths', at + 27, segments),
-                        field('Data', at + headerLength, bodyLength, bytesLabel(bodyLength)),
-                    ],
-                });
+            if (keep) listed.push(page);
+            else {
+                if (unlisted < 0) unlisted = at;
+                unlistedPages++;
             }
             at += headerLength + bodyLength;
         }
         if (!pages) throw new Error('No Ogg pages.');
 
-        const all = [...streams.values()].map((stream) => ({ stream, codec: identify(data, stream, warnings) }));
-        const secondsOf = ({ stream, codec }: (typeof all)[number]) => (codec.rate && stream.lastGranule > 0 ? Math.max(0, stream.lastGranule - codec.skip) / codec.rate : 0);
-        const sound = all.filter(({ codec }) => codec.rate && !VIDEO.has(codec.name));
-        const main = sound[0] ?? all[0];
-        const seconds = sound.reduce((n, s) => n + secondsOf(s), 0);
+        const all = [...streams.values()].map((stream, i) => {
+            // A file cut short may leave a header unfinished.
+            if (stream.open && stream.heading) stream.head.push(stream.open);
+            return {
+                stream,
+                codec: identify(i < MAX_STREAMS ? stream.head.map((packet) => joined(data, packet)) : [], (message) => warnings.length < 100 && warnings.push(message)),
+            };
+        });
+        const codecs = new Map(all.map(({ stream, codec }) => [stream, codec]));
+        const secondsOf = ({ stream, codec }: (typeof all)[number]) => secondsAt(codec, stream.lastGranule);
+        const sound = all.filter(({ codec }) => codec.rate && codec.kind === 'sound');
+        const video = all.filter(({ codec }) => codec.kind === 'video');
+        const main = sound[0] ?? video[0] ?? all[0];
+        const seconds = sound.length ? sound.reduce((sum, s) => sum + secondsOf(s), 0) : video.length ? secondsOf(video[0]) : 0;
 
-        if (badCrcs) warnings.push(badCrcs === 1 ? '1 page fails its CRC.' : `${badCrcs} pages fail their CRCs.`);
-        if (gaps) warnings.push(`Pages are missing in ${gaps} place${gaps === 1 ? '' : 's'}.`);
+        if (badCrcs) warnings.push(badCrcs === 1 ? '1 page fails its CRC.' : `${n(badCrcs)} pages fail their CRCs.`);
+        if (gaps) warnings.push(`Pages are missing in ${plural(gaps, 'place')}.`);
+        if (mismatched)
+            warnings.push(
+                `${plural(mismatched, 'page')} ${mismatched === 1 ? 'doesn’t' : 'don’t'} go on from the page before as ${mismatched === 1 ? 'its' : 'their'} flags say: packets may be damaged.`
+            );
+        if (versions)
+            warnings.push(`${plural(versions, 'page')} ${versions === 1 ? 'has' : 'have'} a version other than 0, the only one there is: players may skip ${versions === 1 ? 'it' : 'them'}.`);
         if (all.some(({ stream }) => !stream.ended)) warnings.push('A stream has no last page, so the file may be cut short.');
-        if (pages > MAX_PAGES) warnings.push(`The first ${MAX_PAGES} of ${pages} pages are listed.`);
-        if (at < data.length && at + 27 > data.length) warnings.push(`${data.length - at} bytes are left over after the last page.`);
+
+        const budget = new Budget();
+        let number = 0;
+        const fields = listed.map((item): Field => {
+            if (!('stream' in item)) return item;
+            const codec = codecs.get(item.stream)!;
+            const granule = granuleAt(data, item.offset + 6);
+            const page: Field = {
+                ...field(
+                    `Page ${n(++number)}`,
+                    item.offset,
+                    item.length,
+                    pageSays(item, codec, all.length, granule),
+                    'A piece of one stream, checked by itself, so damage to one page doesn’t spoil the rest.',
+                    'page'
+                ),
+            };
+            if (budget.open) page.children = [pageHeader(data, item, codec), ...item.pieces.map((p) => pieceField(data, p, codec))];
+            else page.note += ' Its parts aren’t shown: there are too many to show them all.';
+            budget.take(page);
+            return page;
+        });
+        if (unlisted >= 0) fields.push(field('More pages', unlisted, at - unlisted, `${n(unlistedPages)} more`, 'More of the same: there are too many to show one by one.', 'page'));
+        // A page that runs past the end is all that's left; anything else after the pages isn't Ogg's.
+        const broken = at < data.length && isPage(data, at);
+        if (broken) fields.push(field('Cut-off page', at, data.length - at, bytesLabel(data.length - at), 'The file ends before this page does, so players skip it.', 'page'));
 
         const { codec } = main;
         const tagRows = new Map<string, string[]>();
         for (const [key, value] of codec.tags) {
             if (isPicture(key) || !value) continue;
             const name = key.toUpperCase();
-            tagRows.set(name, [...(tagRows.get(name) ?? []), value.length > MAX_VALUE ? `${value.slice(0, MAX_VALUE)}…` : value]);
+            const row = tagRows.get(name);
+            if (row) row.push(cut(value));
+            else tagRows.set(name, [cut(value)]);
         }
+        const kind = codec.kind === 'video' ? 'Video' : codec.kind === 'sound' ? 'Sound' : 'Ogg stream';
         return {
-            title: `${VIDEO.has(codec.name) ? 'Video' : 'Sound'} (Ogg ${codec.name})`,
+            title: codec.kind === 'other' ? kind : `${kind} (Ogg ${codec.name})`,
             summary: [
                 ['Codec', codec.name],
                 ...(seconds ? ([['Length', `${seconds.toFixed(2)} s`]] as [string, string][]) : []),
-                ...(codec.rate ? ([['Sample rate', `${codec.rate} Hz`]] as [string, string][]) : []),
-                ...(codec.channels ? ([['Channels', String(codec.channels)]] as [string, string][]) : []),
-                ...(seconds ? ([['Bit rate', `${Math.round((data.length * 8) / seconds / 1000)} kbit/s (average)`]] as [string, string][]) : []),
-                ...(all.length > 1 ? ([['Streams', all.map((s) => s.codec.name).join(', ')]] as [string, string][]) : []),
+                ...video.slice(0, 1).map(({ codec: v }): [string, string] => ['Video', `${v.size}${v.rate ? `, ${Number(v.rate.toFixed(3))} frames per second` : ''}`]),
+                ...(codec.rate && codec.kind === 'sound' ? ([['Sample rate', `${n(codec.rate)} Hz`]] as [string, string][]) : []),
+                ...(codec.channels ? ([['Channels', n(codec.channels)]] as [string, string][]) : []),
+                ...(seconds ? ([['Bit rate', `${n(Math.round((data.length * 8) / seconds / 1000))} kbit/s (average)`]] as [string, string][]) : []),
+                ...(all.length > 1 ? ([['Streams', all.length > 20 ? n(all.length) : all.map((s) => s.codec.name).join(', ')]] as [string, string][]) : []),
                 ...[...tagRows].map(([name, values]): [string, string] => [name, values.join('; ')]),
             ],
-            fields: [
-                ...all.map(({ stream, codec: c }) => ({
-                    name: `Stream ${hex(stream.serial)}`,
-                    offset: stream.head[0]?.[0]?.[0] ?? 0,
-                    length: 0,
-                    value: `${c.name}, ${stream.pages} page${stream.pages === 1 ? '' : 's'}, ${stream.packets} packet${stream.packets === 1 ? '' : 's'}`,
-                    children: c.fields,
-                })),
-                { name: 'Pages', offset: 0, length: at, value: `${pages} page${pages === 1 ? '' : 's'}`, children: pageFields },
-            ],
+            fields,
+            end: broken ? data.length : at,
             ...(PLAYABLE.has(codec.name) && sound.length
                 ? { preview: { kind: 'audio' as const, wav: data, mime: 'audio/ogg', sampleRate: codec.rate, channels: codec.channels, bits: codec.bits, seconds } }
                 : {}),

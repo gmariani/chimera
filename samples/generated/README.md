@@ -35,6 +35,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `cursor.cur` | Windows cursor: a 32 × 32 arrow in 2 colors, its hot spot at the tip | 326 bytes |
 | `cursor.ani` | Animated cursor: two frames (an arrow, a fading disc) in three steps of their own times and order, with a title | 4,782 bytes |
 | `video.avi` | AVI video: Microsoft RLE frames, one drawn over the last, a palette change, an empty frame, 8-bit sound, an index | 8,622 bytes |
+| `tone.ogg` | Ogg with FLAC sound: half a second of 440 Hz in two uncompressed frames, with tags that run over two pages | 4,639 bytes |
 | `bitmap-rle8.bmp` | Windows bitmap, run-length compressed (RLE8): the test card in runs and stretches of colors as they are | 10,098 bytes |
 | `bitmap-rle4.bmp` | Windows bitmap, run-length compressed (RLE4): the test card, two colors to a byte | 9,136 bytes |
 | `word6.doc` | Word 6.0 document in a compound file: its text in one stretch, a field, summary information, an embedded object’s storage | 7,680 bytes |

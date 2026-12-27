@@ -39,7 +39,7 @@ describe('Miles sound drivers (AIL 2)', () => {
         expect(table.children?.map((f) => f.name).slice(0, 3)).toEqual(['100: Describe the driver', '101: Detect the device', '102: Start the driver']);
         const description = find(r.fields, 'Description')!;
         expect(find(description.children!, 'I/O port')?.value).toBe('0x0220');
-        expect(find(description.children!, 'Calls a second')?.value).toBe('None: it needn’t be called on a timer');
+        expect(find(description.children!, 'Calls per second')?.value).toBe('None: it needn’t be called on a timer');
         expect(find(r.fields, 'Code and data')?.length).toBe(8);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
     });
@@ -102,6 +102,6 @@ describe('Miles sound drivers (AIL 2)', () => {
         expect(summary(read['MT32MPU.ADV'], 'For')).toBe('Roland MT-32 or compatible with Roland MPU MIDI Interface; Roland LAPC-1');
         expect(summary(read['MT32MPU.ADV'], 'Plays')).toBe('Music (XMIDI)');
         const mt = find(read['MT32MPU.ADV'].fields, 'Description')!.children!;
-        expect([find(mt, 'File suffix')?.value, find(mt, 'I/O port')?.value, find(mt, 'Calls a second')?.value, find(mt, 'Display')?.value]).toEqual(['"MT"', '0x0330', '120', '20 characters']);
+        expect([find(mt, 'File suffix')?.value, find(mt, 'I/O port')?.value, find(mt, 'Calls per second')?.value, find(mt, 'Display')?.value]).toEqual(['MT', '0x0330', '120', '20 characters']);
     });
 });

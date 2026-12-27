@@ -1,6 +1,7 @@
 import { bytesLabel, field } from '../core/bytes';
+import { FieldReader, h, n, plural } from '../core/field-reader';
 import type { Entry, Field, FormatParser, TableRow } from '../core/types';
-import { SOS_DRIVER_HEADER, SOS_FILE_HEADER, sosLayout, type SosDriver } from './sos-sniff';
+import { SOS_DRIVER_HEADER, sosLayout, type SosDriver } from './sos-sniff';
 
 /**
  * HMI's Sound Operating System (SOS) driver libraries: HMIDRV.386 (a sound card's driver, for each card and mode) and
@@ -9,7 +10,7 @@ import { SOS_DRIVER_HEADER, SOS_FILE_HEADER, sosLayout, type SosDriver } from '.
  * driver's 48-byte _DRIVERHEADER and its code, back to back. Two fields don't say what SOS.H calls them, in every
  * library the games ship: lNextDriver is the driver's size plus 92, where the next driver would be in a file of the
  * driver alone (its header and a file header), not where it is; lFileSize is the file's size cut to 16 bits. A driver
- * starts with a jump past its text: a banner ending in 0x1A, then the device's name.
+ * starts with a jump past its text: a banner ending in 0x1A, then the device's name. The fields' terms are SOS.H's names.
  */
 
 /** The devices SOS.H names (_SOUND_BLASTER_8_MONO and the rest): 8 or 16 bits, mono or stereo. */
@@ -107,16 +108,31 @@ const extender = (value: number) => {
 };
 
 /** The banner and the device's own name from a driver's text (after its first jump; the banner ends in 0x1A), if it has them. */
-function text(code: Uint8Array): { banner?: string; device?: string } {
+function text(code: Uint8Array): { banner?: string; device?: string; start: number; eof: number; end: number } {
     const eof = code.subarray(0, 1024).indexOf(0x1a);
-    if (eof < 0) return {};
+    if (eof < 0) return { start: 0, eof, end: 0 };
     let start = eof;
     while (start > 0 && ((code[start - 1] >= 0x20 && code[start - 1] < 0x7f) || code[start - 1] === 13 || code[start - 1] === 10)) start--;
     const end = code.indexOf(0, eof + 1);
     const plain = (b: Uint8Array) => (b.every((c) => (c >= 0x20 && c < 0x7f) || c === 13 || c === 10) ? String.fromCharCode(...b) : undefined);
     const banner = plain(code.subarray(start, eof))?.replace(/\s+/g, ' ').trim();
     const device = end > eof + 1 && end - eof < 64 ? plain(code.subarray(eof + 1, end))?.trim() : undefined;
-    return { banner: banner || undefined, device: device || undefined };
+    return { banner: banner || undefined, device: device || undefined, start, eof, end };
+}
+
+/** A driver's code: its text, when it has some, between a jump over it and the rest. */
+function codeFields(code: Uint8Array, at: number): Field[] {
+    const rest = (from: number, to: number, note = 'What the driver does, as instructions for the computer’s processor (32-bit x86), and what they work with.') =>
+        to > from ? [field('Code', at + from, to - from, bytesLabel(to - from), note)] : [];
+    const { banner, start, eof, device, end } = text(code);
+    if (!banner) return rest(0, code.length);
+    return [
+        ...rest(0, start, 'A jump past the text that follows, to where the driver’s own code starts.'),
+        field('Banner', at + start, eof - start, banner, 'Who made the driver, which DOS shows when someone types it.'),
+        field('End of text', at + eof, 1, '0x1A', 'Where DOS stops typing a file, so that only the banner shows.', undefined, 0x1a),
+        ...(device ? [field('Device’s name', at + eof + 1, end - eof, device, 'What the driver calls the card it’s for. It ends in a 0.')] : []),
+        ...rest(device ? end + 1 : eof + 1, code.length),
+    ];
 }
 
 const deviceName = (d: SosDriver, own?: string) => {
@@ -142,43 +158,47 @@ const parser: FormatParser = {
 
         const rows: TableRow[] = [];
         const entries: Entry[] = [];
-        const fields: Field[] = [
-            {
-                name: 'Header',
-                offset: 0,
-                length: SOS_FILE_HEADER,
-                children: [
-                    field('Name', 0, 32, layout.name, 'SOS.H\'s szName. Both of TD\'s libraries say "3".'),
-                    field('Drivers', 32, 4, layout.count),
-                    field('First driver', 36, 4, layout.first, 'Right after this header.'),
-                    field('File size, cut to 16 bits', 40, 4, `0x${layout.sizeField.toString(16)}`, "SOS.H's lFileSize: the file's size, cut to 16 bits (and sign-extended, in HMIDRV.386)."),
-                ],
+        const head = new FieldReader(data, 0);
+        head.group(
+            'Header',
+            '_FILEHEADER',
+            () => {
+                head.fixed('Name', 'szName', 32, 'What the library is called. Both of Tiberian Dawn’s say “3”.');
+                head.u32('Drivers', 'wDrivers', { note: 'How many drivers follow.' });
+                head.u32('First driver', 'lOffset', { show: (v) => `byte ${n(v)}`, note: 'Where the first driver starts: right after this header.' });
+                head.u32('File size, cut short', 'lFileSize', { show: (v) => h(v, 8), note: 'The file’s size, but only its low 16 bits are right in the libraries games ship.' });
+                return plural(layout.count, 'driver');
             },
-        ];
+            'What the library is, and how many drivers it has.'
+        );
+        const fields: Field[] = head.fields;
         for (const d of layout.drivers) {
             const code = data.subarray(d.at + SOS_DRIVER_HEADER, d.at + SOS_DRIVER_HEADER + d.size);
             const own = text(code);
             const device = deviceName(d, own.device);
             const id = `0x${d.device.toString(16).padStart(4, '0')}`;
+            const r = new FieldReader(data, d.at);
+            r.fixed('Name', 'szName', 32, 'The driver’s name, which the game doesn’t go by.');
+            r.u32('Next driver', 'lNextDriver', {
+                show: (v) => `byte ${n(v)}`,
+                note: `Where the next driver would be if this were the only one in the file: its size plus 92. The next is really at ${n(d.at + SOS_DRIVER_HEADER + d.size)}, right after this one.`,
+            });
+            r.u32('Size', 'wSize', { show: bytesLabel, note: 'How big the driver itself is.' });
+            r.u32('Device', 'wDeviceID', {
+                show: () => (DEVICES[d.device] ? `${DEVICES[d.device].replace(/_/g, ' ')} (_${DEVICES[d.device]})` : `Not one SOS.H names (${id})`),
+                hex: true,
+                note: 'Which sound card and mode the driver is for: 8 or 16 bits, mono or stereo. A game asks for its driver by this number.',
+            });
+            r.u32('DOS extender', 'wExtenderType', { show: extender, hex: true, note: 'The program that lets the game use more memory than DOS allows, which the driver was built to work with.' });
+            r.fields.push(...codeFields(code, d.at + SOS_DRIVER_HEADER));
             fields.push({
                 name: d.name,
                 offset: d.at,
                 length: SOS_DRIVER_HEADER + d.size,
                 value: device ?? id,
-                children: [
-                    field('Name', d.at, 32, d.name),
-                    field(
-                        'Next driver',
-                        d.at + 32,
-                        4,
-                        d.next,
-                        `Its size plus 92: where the next driver would be in a file of this one alone. The next is at ${(d.at + SOS_DRIVER_HEADER + d.size).toLocaleString('en-US')}.`
-                    ),
-                    field('Size', d.at + 36, 4, bytesLabel(d.size)),
-                    field('Device', d.at + 40, 4, id, DEVICES[d.device] ? `_${DEVICES[d.device]} in SOS.H.` : 'Not one SOS.H names.'),
-                    field('DOS extender', d.at + 44, 4, `0x${d.extender.toString(16)}`, extender(d.extender)),
-                    field('Code', d.at + SOS_DRIVER_HEADER, d.size, own.banner, 'The driver, loaded and called by the game: a jump past its text first.'),
-                ],
+                note: 'The driver for one sound card in one mode.',
+                term: '_DRIVERHEADER',
+                children: r.fields,
             });
             entries.push({ name: d.name, label: d.name, offset: d.at + SOS_DRIVER_HEADER, size: d.size, data: code, meta: { Device: device ?? id } });
             rows.push({ group: extender(d.extender), cells: { driver: d.name, device: device ?? 'Not named', id, size: d.size.toLocaleString('en-US') } });

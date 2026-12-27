@@ -2,8 +2,8 @@
  * Standard MIDI files (.mid): an "MThd" header chunk (the format, how many
  * tracks, and how time is counted), then an "MTrk" chunk for each track,
  * every event after a variable-length delay in ticks. Time is counted either
- * in ticks a beat, the beat's length set by tempo events (500,000 µs until
- * the first), or in frames a second and ticks a frame. Events may leave out
+ * in ticks per beat, the beat's length set by tempo events (500,000 µs until
+ * the first), or in frames per second and ticks per frame. Events may leave out
  * their status byte when it's the last one's ("running status").
  *
  * This reads a file into its chunks and a song: every channel event, in
@@ -42,10 +42,10 @@ export interface Smf {
     format: number;
     /** How many tracks the header says. */
     declared: number;
-    /** Ticks a beat; or, when time is in frames, frames a second and ticks a frame. */
+    /** Ticks a beat; or, when time is in frames, frames per second and ticks per frame. */
     division: { ticksPerBeat: number } | { fps: number; ticksPerFrame: number };
     tracks: SmfTrack[];
-    /** Tempo changes (µs a beat), by tick: how many. */
+    /** Tempo changes (µs per beat), by tick: how many. */
     tempos: number;
     song: Song;
     /** Where the chunks this reader knows end. */
@@ -63,7 +63,7 @@ const be = (data: Uint8Array, at: number, n: number) => {
     return v;
 };
 
-/** A variable-length number: 7 bits a byte, the high bit on all but the last; MIDI allows at most 4. */
+/** A variable-length number: 7 bits per byte, the high bit on all but the last; MIDI allows at most 4. */
 function vlq(data: Uint8Array, at: number, end: number): [number, number] | null {
     let v = 0;
     for (let i = 0; i < 4 && at + i < end; i++) {
@@ -86,7 +86,7 @@ export function readSmf(data: Uint8Array): Smf | string {
     const declared = be(data, 10, 2);
     const raw = be(data, 12, 2);
     const division: Smf['division'] = raw & 0x8000 ? { fps: -(((raw >> 8) << 24) >> 24), ticksPerFrame: raw & 0xff } : { ticksPerBeat: raw };
-    if ('ticksPerBeat' in division && division.ticksPerBeat === 0) problems.push('The header says 0 ticks a beat: no time can pass.');
+    if ('ticksPerBeat' in division && division.ticksPerBeat === 0) problems.push('The header says 0 ticks per beat: no time can pass.');
     if (format > 2) problems.push(`The header says format ${format}; there are 0 (one track), 1 (tracks together) and 2 (tracks apart).`);
 
     // Every track's events, by tick; tempo changes apart, to turn ticks into seconds.

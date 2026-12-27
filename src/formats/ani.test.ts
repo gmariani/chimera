@@ -39,7 +39,7 @@ describe('animated cursors (ANI)', () => {
             ['Plays', '3 steps in 0.67 s, in its own order, then again'],
         ]);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
-        expect(r.fields.find((f) => f.name === 'About it')!.children!.map((f) => f.name)).toEqual(['ID', 'Size', 'Form', 'Title', 'Padding', 'Author', 'Padding']);
+        expect(r.fields.find((f) => f.name === 'About it')!.children!.map((f) => f.name)).toEqual(['ID', 'Size', 'Form', 'Title', 'Artist']);
         // 10, 20 and 10 jiffies: a tick of 10 (6 a second), the disc held for two.
         const p = r.preview!;
         if (p.kind !== 'video') throw new Error('not a video');
@@ -74,11 +74,11 @@ describe('animated cursors (ANI)', () => {
         expect(warnings(anih(1, 1), chunk('seq ', u32(0)), frames(arrow))).toEqual(['It has a sequence ("seq "), but its header doesn’t say to follow it: Windows ignores it.']);
         expect(warnings(anih(1, 2, 3), chunk('seq ', u32(0)), frames(arrow))).toEqual(['Its sequence has 1 step, but its header says 2.']);
         expect(warnings(anih(1, 1, 3), chunk('seq ', u32(1)), frames(arrow))).toEqual(['Step 1 of its sequence shows frame 1, but the frames are numbered 0 to 0: Windows won’t load it.']);
-        expect(warnings(anih(1, 2), frames(arrow))).toEqual(['Its header says it takes 2 steps, but without a sequence it can only take one a frame (1).']);
+        expect(warnings(anih(1, 2), frames(arrow))).toEqual(['Its header says it takes 2 steps, but without a sequence it can only take one per frame (1).']);
         expect(warnings(anih(1, 1), chunk('rate', [...u32(5), ...u32(5)]), frames(arrow))).toEqual(['It gives times for 2 steps, but its header says 1.']);
         expect(warnings(anih(1, 1), anih(1, 1), frames(arrow))).toEqual(['It has a second header ("anih"): Windows reads the first.']);
         expect(warnings(chunk('anih', u32(36)), frames(arrow))).toContain('Its header ("anih") is 4 bytes, too short for the 36 it needs.');
-        expect(warnings(frames(arrow))).toEqual(['It has no header ("anih"): Windows won’t load it. It’s played here one frame a step, 10 jiffies each.']);
+        expect(warnings(frames(arrow))).toEqual(['It has no header ("anih"): Windows won’t load it. It’s played here one frame per step, 10 jiffies each.']);
         expect(warnings(anih(0, 0))).toEqual(['It has no list of frames ("LIST" of the form "fram"): there’s nothing to show.']);
         expect(warnings(anih(1, 1), frames([1, 2, 3, 4]))).toEqual([
             "Frame 1 isn’t an icon or cursor: This isn't a Windows icon or cursor: its header and entries don't point to pictures that fit the file.",

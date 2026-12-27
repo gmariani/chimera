@@ -53,8 +53,8 @@ describe('AVI video', () => {
         const r = inspected.parsed;
         expect(r.warnings).toEqual([]);
         expect(r.summary).toEqual([
-            ['Video', '8 × 4, Microsoft RLE, 8 bits a pixel'],
-            ['Frames', '4 at 4 a second, 1.00 s'],
+            ['Video', '8 × 4, Microsoft RLE, 8 bits per pixel'],
+            ['Frames', '4 at 4 per second, 1.00 s'],
             ['Sound', 'PCM, mono, 8,000 Hz, 1.00 s'],
         ]);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
@@ -76,7 +76,7 @@ describe('AVI video', () => {
         expect(r.entries!.map((e) => e.label)).toEqual(['video-sound-1.wav']);
     });
 
-    it('draws Microsoft’s own examples of RLE at 8 and 4 bits a pixel', () => {
+    it('draws Microsoft’s own examples of RLE at 8 and 4 bits per pixel', () => {
         // From "Bitmap Compression": runs, an absolute run, a delta 5 right and 1 up, the end of a row, the end.
         const draw = (bytes: number[], compression: number, width: number) => {
             const f: VideoFormat = { width, height: 3, topDown: false, bits: compression === 1 ? 8 : 4, compression, masks: [0, 0, 0] };
@@ -242,8 +242,8 @@ describe.skipIf(!ie3)('Internet Explorer 3’s installer, in Counterstrike’s I
         expect(opened.parsed.warnings).toEqual([]);
         expect(opened.checks).toEqual([]);
         expect(opened.parsed.summary).toEqual([
-            ['Video', '272 × 60, Microsoft RLE, 8 bits a pixel'],
-            ['Frames', '26 at 10 a second, 2.60 s'],
+            ['Video', '272 × 60, Microsoft RLE, 8 bits per pixel'],
+            ['Frames', '26 at 10 per second, 2.60 s'],
         ]);
         if (!ffmpeg) return;
         const dir = mkdtempSync(join(tmpdir(), 'chimera-avi-'));

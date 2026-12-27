@@ -1653,6 +1653,55 @@ export function aviVideo(): Uint8Array {
     return bytes(text('RIFF'), u32(body.length), body);
 }
 
+/** The half second of sound in the Ogg sample: 440 Hz at 8,000 samples per second, 8 bits, signed. */
+export const OGG_TONE = Array.from({ length: 4000 }, (_, i) => Math.round(60 * Math.sin((2 * Math.PI * 440 * i) / 8000)));
+
+/**
+ * FLAC sound in Ogg (RFC 9639, section 10.1): the stream information, tags that run over two pages, and two frames of
+ * 2,000 samples stored as they are ("verbatim"), so nothing is needed to compress them.
+ */
+export function oggFlac(): Uint8Array {
+    /** A CRC with its top bit first, starting at 0, as Ogg (32 bits) and FLAC (8 and 16) use. */
+    const crc = (data: number[], width: number, polynomial: number) => {
+        let r = 0;
+        for (const byte of data)
+            for (let bit = 7; bit >= 0; bit--) {
+                const top = ((r >>> (width - 1)) ^ (byte >> bit)) & 1;
+                r = (r << 1) ^ (top ? polynomial : 0);
+                if (width < 32) r &= 2 ** width - 1;
+            }
+        return r >>> 0;
+    };
+    let sequence = 0;
+    /** A page of whole packets; `open` leaves the last one to go on in the next page. */
+    const page = (flags: number, position: number, packets: number[][], open = false) => {
+        const lengths = packets.flatMap((p, i) => [...new Array(Math.floor(p.length / 255)).fill(255), ...(open && i === packets.length - 1 ? [] : [p.length % 255])]);
+        const before = [...text('OggS'), 0, flags, ...(position < 0 ? new Array(8).fill(255) : [...u32(position), ...u32(0)]), ...u32(0x1234), ...u32(sequence++)];
+        const after = [lengths.length, ...lengths, ...packets.flat()];
+        return [...before, ...u32(crc([...before, 0, 0, 0, 0, ...after], 32, 0x04c11db7)), ...after];
+    };
+    const block = (type: number, data: number[]) => [type, ...be32(data.length).slice(1), ...data];
+    const size = 2000;
+    // The rate takes 20 bits, the channels less 1 3 bits, the bits less 1 5 bits, and the samples 36.
+    const information = [...u16be(size), ...u16be(size), 0, 0, 0, 0, 0, 0, ...be32(8000 * 2 ** 12 + (7 << 4)), ...be32(OGG_TONE.length), ...md5(Uint8Array.from(OGG_TONE, (v) => v & 255))];
+    const string = (s: string) => [...u32(enc.encode(s).length), ...text(s)];
+    const tags = ['TITLE=A tone', `DESCRIPTION=${'La, la, la. '.repeat(30)}`];
+    const comments = block(0x84, [...string('.chimera'), ...u32(tags.length), ...tags.flatMap(string)]);
+    const frames = [0, 1].map((k) => {
+        // One block size; the size is given below (7), 8,000 Hz (4); mono, 8 bits (1); the frame's number and its size less 1.
+        const header = [0xff, 0xf8, 0x74, 0x02, k, ...u16be(size - 1)];
+        const body = [...header, crc(header, 8, 0x07), 0x02, ...OGG_TONE.slice(k * size, (k + 1) * size).map((v) => v & 255)];
+        return [...body, ...u16be(crc(body, 16, 0x8005))];
+    });
+    return bytes(
+        page(2, 0, [[0x7f, ...text('FLAC'), 1, 0, ...u16be(1), ...text('fLaC'), ...block(0, information)]]),
+        page(0, -1, [comments.slice(0, 255)], true),
+        page(1, 0, [comments.slice(255)]),
+        page(0, size, [frames[0]]),
+        page(4, size * 2, [frames[1]])
+    );
+}
+
 /**
  * Raw Deflate (RFC 1951) in one block with the fixed codes, from literal bytes and back-references given as
  * [length, distance]: a back-reference can reach into what came before this data (`before` bytes of it), as MSZIP's
@@ -5682,6 +5731,7 @@ export function samples(): Sample[] {
         },
         { name: 'cursor.ani', format: 'ani', about: 'Animated cursor: two frames (an arrow, a fading disc) in three steps of their own times and order, with a title', data: animatedCursor() },
         { name: 'video.avi', format: 'avi', about: 'AVI video: Microsoft RLE frames, one drawn over the last, a palette change, an empty frame, 8-bit sound, an index', data: aviVideo() },
+        { name: 'tone.ogg', format: 'ogg', about: 'Ogg with FLAC sound: half a second of 440 Hz in two uncompressed frames, with tags that run over two pages', data: oggFlac() },
         { name: 'bitmap-rle8.bmp', format: 'bmp', about: 'Windows bitmap, run-length compressed (RLE8): the test card in runs and stretches of colors as they are', data: rleBitmap(8) },
         { name: 'bitmap-rle4.bmp', format: 'bmp', about: 'Windows bitmap, run-length compressed (RLE4): the test card, two colors to a byte', data: rleBitmap(4) },
         {

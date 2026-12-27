@@ -1,9 +1,15 @@
-import { Bytes, bytesLabel, field, fillGaps, hex } from '../core/bytes';
+import { Bytes, bytesLabel } from '../core/bytes';
+import { FieldReader, glimpse, n, numberText, plural, quoted, textOf } from '../core/field-reader';
+import { Listed } from '../core/listed';
 import { checkBytes, checkPixels } from '../core/limits';
 import type { AudioClip, Entry, Field, FormatParser, Preview } from '../core/types';
+import { indexFields, mainHeader, openDmlIndex, paletteChange, screenProperties, streamHeader } from './avi-fields';
 import { sniffAvi } from './avi-sniff';
 import { drawIndexed, drawRle, drawTrueColor, strideOf, type Problem, type VideoFormat } from './avi-video';
-import { decodeImaWav, decodeMsAdpcm, MS_COEFFICIENTS, WAV_IMA_ADPCM, WAV_MS_ADPCM, WAV_PCM } from './wav';
+import { dibColors, dibHeader, dibMasks } from './dib';
+import { infoList, junk, listType, riffChunks, riffHeader, type ChunkSaid, type ChunkWalk, type RiffChunk } from './riff-fields';
+import { decodeImaWav, decodeMsAdpcm, MS_COEFFICIENTS } from './wav';
+import { channelsText, soundFormatName, WAV_IMA_ADPCM, WAV_MP3, WAV_MS_ADPCM, WAV_PCM, waveFormat, type WaveFormat } from './wave-format';
 import { wav } from './westwood/adpcm';
 
 /**
@@ -23,7 +29,7 @@ import { wav } from './westwood/adpcm';
  * See Microsoft's "AVI RIFF File Reference" (https://learn.microsoft.com/windows/win32/directshow/avi-riff-file-reference),
  * AVIMAINHEADER, AVISTREAMHEADER, AVIOLDINDEX and AVIPALCHANGE (https://learn.microsoft.com/windows/win32/api/aviriff/,
  * https://learn.microsoft.com/windows/win32/api/vfw/ns-vfw-avipalchange), and OpenDML's AVI File Format Extensions 1.02
- * for AVIX.
+ * for AVIX. The fields are in avi-fields.ts, riff-fields.ts, wave-format.ts and dib.ts.
  */
 
 const VIDEO_CODECS: Record<string, string> = {
@@ -49,20 +55,8 @@ const VIDEO_CODECS: Record<string, string> = {
     smc: 'Apple Graphics',
     rpza: 'Apple Video',
 };
-const SOUND_FORMATS: Record<number, string> = {
-    [WAV_PCM]: 'PCM',
-    [WAV_MS_ADPCM]: 'Microsoft ADPCM',
-    3: 'IEEE float',
-    6: 'A-law',
-    7: 'µ-law',
-    [WAV_IMA_ADPCM]: 'IMA ADPCM',
-    0x31: 'GSM 6.10',
-    0x50: 'MPEG audio',
-    0x55: 'MP3',
-    0x161: 'Windows Media Audio',
-    0x2000: 'AC-3',
-};
-const MOST_FIELDS = 2000;
+/** How many of the movie's chunks are listed, and how many fields they may take. */
+const MOVIE_ROOM = { fields: 20_000, files: 4_000 };
 /** The index's flag for a key frame: one drawn on its own, not over the frames before it. */
 const KEY_FLAG = 0x10;
 
@@ -75,13 +69,19 @@ interface Stream {
     length: number;
     name?: string;
     video?: VideoFormat & { colors: Uint8Array; codec: string; drawn: boolean };
-    sound?: { tag: number; channels: number; sampleRate: number; bytesPerSecond: number; blockAlign: number; bits: number; coefficients: [number, number][] };
+    sound?: WaveFormat;
     /** Its chunks in the movie data, in order: where the data is, its size, and what it holds ("db", "dc", "pc", "wb"). */
     chunks: { at: number; size: number; kind: string }[];
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 const STREAM_TYPES: Record<string, string> = { vids: 'video', auds: 'sound', txts: 'subtitles', mids: 'MIDI' };
+/** What a chunk of the movie holds, by its ID's last two letters. */
+const MOVIE_CHUNKS: Record<string, [name: string, note: string, rest: string]> = {
+    dc: ['compressed frame', 'One picture, compressed.', 'The picture, in the form its codec has.'],
+    db: ['frame', 'One picture, not compressed.', 'The picture’s pixels, a row at a time.'],
+    wb: ['sound', 'The sound to play next.', 'The sound, stored as the stream’s format says.'],
+    tx: ['subtitle', 'Text to show.', 'The text.'],
+};
 
 const parser: FormatParser = {
     parse(data, context) {
@@ -100,205 +100,139 @@ const parser: FormatParser = {
         let index: { at: number; size: number } | null = null;
         let extended = 0;
 
-        /** The chunks from `from` to `to`, each read by `read` (null: a chunk it doesn't know). */
-        const chunks = (from: number, to: number, where: string, read: (id: string, at: number, size: number, kids: Field[]) => Field | null, limit = Infinity): Field[] => {
-            const out: Field[] = [];
-            let p = from;
-            let listed = 0;
-            while (p + 8 <= to) {
-                const id = b.ascii(p, 4);
-                let size = b.u32(p + 4);
-                if (p + 8 + size > to) {
-                    once(`The ${JSON.stringify(id)} chunk ${where}says it’s ${bytesLabel(size)}, past where ${where ? 'its list' : 'the file'} ends: it’s been cut short.`);
-                    size = to - p - 8;
-                }
-                const kids: Field[] = [field('ID', p, 4, id), field('Size', p + 4, 4, bytesLabel(size))];
-                const made = read(id, p + 8, size, kids);
-                const next = p + 8 + size + (size & 1 && p + 8 + size < to ? 1 : 0);
-                if (listed < limit) {
-                    out.push(
-                        made
-                            ? { ...made, offset: p, length: 8 + size, children: [...kids, ...(made.children ?? [])] }
-                            : { name: `Chunk ${JSON.stringify(id)}`, offset: p, length: 8 + size, value: bytesLabel(size), children: kids }
-                    );
-                    if (next > p + 8 + size) out.push(field('Padding', p + 8 + size, 1, data[p + 8 + size], 'To make the next chunk start on an even byte.'));
-                } else if (listed === limit) out.push(field('More chunks', p, to - p, bytesLabel(to - p), `Past the first ${limit.toLocaleString('en-US')}, not listed one by one.`));
-                listed++;
-                p = next;
-            }
-            if (p < to && listed <= limit) out.push(field('Too short for a chunk', p, to - p, bytesLabel(to - p)));
-            return out;
-        };
-        const list = (at: number, size: number, kids: Field[]) => {
-            const form = size >= 4 ? b.ascii(at, 4) : '';
-            kids.push(field('Form', at, 4, form));
-            return form;
-        };
+        const walk: ChunkWalk = { data, warn: once, unknown: 'Not one the AVI format has, so players skip it.' };
 
         // A stream's list: its header, its format, its name.
-        const readStream = (at: number, size: number): Field[] => {
+        const readStream = (c: RiffChunk, r: FieldReader): ChunkSaid => {
             const s: Stream = { number: streams.length, type: '', handler: '', scale: 0, rate: 0, length: 0, chunks: [] };
             streams.push(s);
             let sawFormat = false;
-            const inside = chunks(at, at + size, 'in a stream’s list ', (id, t, n) => {
-                if (id === 'strh' && n >= 48) {
+            const inside = riffChunks(walk, r.at, c.end, 'in a stream’s list ', (k, kr) => {
+                if (k.id === 'strh' && k.size >= 48) {
+                    const t = k.start;
                     s.type = b.ascii(t, 4);
                     s.handler = b.ascii(t + 4, 4).replace(/\0/g, '');
                     s.scale = b.u32(t + 20);
                     s.rate = b.u32(t + 24);
                     s.length = b.u32(t + 32);
+                    streamHeader(kr, k.end);
                     return {
                         name: 'Stream header',
-                        offset: t,
-                        length: n,
-                        value: `${STREAM_TYPES[s.type] ?? s.type}${s.handler ? `, ${JSON.stringify(s.handler)}` : ''}`,
-                        children: [
-                            field('Type', t, 4, s.type, 'vids video, auds sound, txts subtitles, mids MIDI.'),
-                            field('Handler', t + 4, 4, s.handler, 'The codec that plays it.'),
-                            field('Flags', t + 8, 4, `0x${hex(b.u32(t + 8))}`),
-                            field('Priority', t + 12, 2, b.u16(t + 12)),
-                            field('Language', t + 14, 2, b.u16(t + 14)),
-                            field('Initial frames', t + 16, 4, b.u32(t + 16), 'How far ahead of the video the sound is stored.'),
-                            field('Scale', t + 20, 4, s.scale, 'The rate is rate ÷ scale a second.'),
-                            field('Rate', t + 24, 4, s.rate),
-                            field('Start', t + 28, 4, b.u32(t + 28)),
-                            field('Length', t + 32, 4, s.length, 'In its own units: frames, or blocks of sound.'),
-                            field('Buffer size', t + 36, 4, bytesLabel(b.u32(t + 36)), 'What a player should set aside for its largest chunk.'),
-                            field('Quality', t + 40, 4, b.i32(t + 40)),
-                            field('Sample size', t + 44, 4, b.u32(t + 44), '0 when its chunks differ in size.'),
-                            ...(n >= 56 ? [field('Frame', t + 48, 8, [0, 2, 4, 6].map((k) => (b.u16(t + 48 + k) << 16) >> 16).join(', '), 'Where its picture goes: left, top, right, bottom.')] : []),
-                            ...(n > 56 ? [field('After the header', t + 56, n - 56, bytesLabel(n - 56))] : []),
-                        ],
+                        value: `${STREAM_TYPES[s.type] ?? s.type}${/^[ -~]+$/.test(s.handler) ? `, ${quoted(VIDEO_CODECS[s.handler] ?? s.handler)}` : ''}`,
+                        note: 'What the stream holds, and how fast it plays.',
+                        rest: ['After the header', 'More than the header has, so players skip it.'],
                     };
                 }
-                if (id === 'strf') {
+                if (k.id === 'strf') {
                     sawFormat = true;
-                    if (s.type === 'vids' && n >= 40) {
-                        const headerSize = b.u32(t);
-                        const width = b.i32(t + 4);
-                        const rawHeight = b.i32(t + 8);
-                        const bits = b.u16(t + 14);
-                        const compression = b.u32(t + 16);
-                        const codec = compression > 3 ? b.ascii(t + 16, 4).replace(/\0/g, '') : '';
-                        const used = b.u32(t + 32);
-                        const colorCount = bits <= 8 ? Math.min(used || 2 ** bits, 256) : 0;
-                        const colorsAt = t + Math.max(40, Math.min(headerSize, n));
-                        const masksAt = t + 40;
-                        const masks: [number, number, number] =
-                            compression === 3 && n >= 52 ? [b.u32(masksAt), b.u32(masksAt + 4), b.u32(masksAt + 8)] : bits === 16 ? [0x7c00, 0x3e0, 0x1f] : [0xff0000, 0xff00, 0xff];
-                        const colors = new Uint8Array(768);
-                        const fit = Math.min(colorCount, Math.max(0, Math.floor((t + n - colorsAt) / 4)));
-                        for (let i = 0; i < fit; i++) colors.set([data[colorsAt + i * 4 + 2], data[colorsAt + i * 4 + 1], data[colorsAt + i * 4]], i * 3);
-                        if (fit < colorCount) once(`Stream ${s.number}’s format says it has ${colorCount} colors, but only ${fit} fit in it.`);
-                        const drawn =
-                            width > 0 &&
-                            rawHeight !== 0 &&
-                            ((compression === 0 && [1, 4, 8, 16, 24, 32].includes(bits)) ||
-                                (compression === 1 && bits === 8) ||
-                                (compression === 2 && bits === 4) ||
-                                (compression === 3 && (bits === 16 || bits === 32)));
-                        s.video = { width, height: Math.abs(rawHeight), topDown: rawHeight < 0, bits, compression, masks, colors, codec, drawn };
-                        const method =
-                            ['uncompressed', 'RLE, 8 bits a pixel', 'RLE, 4 bits a pixel', 'uncompressed, with masks'][compression] ??
-                            `${JSON.stringify(codec)}${VIDEO_CODECS[codec] ? ` (${VIDEO_CODECS[codec]})` : ''}`;
-                        const children = [
-                            field('Header size', t, 4, headerSize, '40 (BITMAPINFOHEADER).'),
-                            field('Width', t + 4, 4, width),
-                            field('Height', t + 8, 4, rawHeight, 'Negative when the rows are stored from the top down.'),
-                            field('Planes', t + 12, 2, b.u16(t + 12)),
-                            field('Bits a pixel', t + 14, 2, bits),
-                            field('Compression', t + 16, 4, method),
-                            field('Picture size', t + 20, 4, bytesLabel(b.u32(t + 20))),
-                            field('Pixels a meter across', t + 24, 4, b.i32(t + 24)),
-                            field('Pixels a meter down', t + 28, 4, b.i32(t + 28)),
-                            field('Colors used', t + 32, 4, used, '0: all a pixel’s bits allow.'),
-                            field('Colors needed', t + 36, 4, b.u32(t + 36)),
-                        ];
-                        if (compression === 3 && n >= 52) children.push(field('Masks', masksAt, 12, masks.map((m) => `0x${hex(m)}`).join(', '), 'Red, green and blue’s bits.'));
-                        if (fit) children.push(field('Colors', colorsAt, fit * 4, `${fit}`, 'Blue, green, red and a spare byte each.'));
-                        return {
-                            name: 'Video format',
-                            offset: t,
-                            length: n,
-                            value: `${width} × ${Math.abs(rawHeight)}, ${bits} bits a pixel, ${method}`,
-                            children: fillGaps(data, children, t, t + n, 'Not read'),
-                        };
-                    }
-                    if (s.type === 'auds' && n >= 14) {
-                        const tag = b.u16(t);
-                        const channels = b.u16(t + 2);
-                        const sampleRate = b.u32(t + 4);
-                        const blockAlign = b.u16(t + 12);
-                        const bits = n >= 16 ? b.u16(t + 14) : 0;
-                        const extra = n >= 18 ? b.u16(t + 16) : 0;
-                        const count = tag === WAV_MS_ADPCM && n >= 22 ? Math.min(b.u16(t + 20), Math.floor((n - 22) / 4)) : 0;
-                        const coefficients: [number, number][] = count
-                            ? Array.from({ length: count }, (_, k) => [(b.u16(t + 22 + k * 4) << 16) >> 16, (b.u16(t + 24 + k * 4) << 16) >> 16])
-                            : MS_COEFFICIENTS;
-                        s.sound = { tag, channels, sampleRate, bytesPerSecond: b.u32(t + 8), blockAlign, bits, coefficients };
-                        const children = [
-                            field('Format', t, 2, `${tag} (${SOUND_FORMATS[tag] ?? 'unknown'})`),
-                            field('Channels', t + 2, 2, channels),
-                            field('Sample rate', t + 4, 4, `${sampleRate.toLocaleString('en-US')} Hz`),
-                            field('Bytes a second', t + 8, 4, b.u32(t + 8)),
-                            field('Block size', t + 12, 2, blockAlign, 'Bytes in each block of samples.'),
-                            ...(n >= 16 ? [field('Bits a sample', t + 14, 2, bits)] : []),
-                            ...(n >= 18 ? [field('Extra size', t + 16, 2, extra)] : []),
-                        ];
+                    if (s.type === 'vids' && k.size >= 40) return videoFormat(s, k, kr);
+                    if (s.type === 'auds' && k.size >= 14) {
+                        s.sound = waveFormat(kr, k.end);
+                        const f = s.sound;
                         return {
                             name: 'Sound format',
-                            offset: t,
-                            length: n,
-                            value: `${SOUND_FORMATS[tag] ?? `format ${tag}`}, ${channels === 1 ? 'mono' : channels === 2 ? 'stereo' : `${channels} channels`}, ${sampleRate.toLocaleString('en-US')} Hz`,
-                            children: fillGaps(data, children, t, t + n, 'Extra'),
+                            value: `${soundFormatName(f.tag) ?? `format ${f.tag}`}, ${channelsText(f.channels).toLowerCase()}, ${n(f.rate)} Hz`,
+                            note: 'How the sound is stored, the same way as in a WAV file.',
                         };
                     }
-                    return { name: 'Format', offset: t, length: n, value: bytesLabel(n) };
+                    return { name: 'Format', value: bytesLabel(k.size), note: 'How the stream’s data is stored, known to the program that plays it.' };
                 }
-                if (id === 'strn') {
-                    s.name = new TextDecoder('latin1').decode(data.subarray(t, t + n)).replace(/\0.*$/s, '');
-                    return { name: 'Stream name', offset: t, length: n, value: JSON.stringify(s.name) };
+                if (k.id === 'strn') {
+                    s.name = textOf(data.subarray(k.start, k.end)).replace(/\0.*$/s, '');
+                    if (k.size) kr.fixed('Text', undefined, k.size, 'The name, which ends in a 0.');
+                    return { name: 'Stream name', value: quoted(glimpse(s.name)), note: 'What the stream is called.' };
                 }
-                if (id === 'JUNK') return { name: 'Padding (JUNK)', offset: t, length: n, value: bytesLabel(n) };
-                return null;
+                if (k.id === 'strd') return { name: 'For the codec', value: bytesLabel(k.size), note: 'What the program that plays the stream needs besides, in its own form.' };
+                if (k.id === 'indx') return openDmlIndex(k, kr);
+                if (k.id === 'vprp') return screenProperties(k, kr);
+                return junk(k);
             });
             if (!s.type) once(`Stream ${s.number} has no header ("strh"): what it holds can’t be told.`);
             else if (!sawFormat) once(`Stream ${s.number} has no format ("strf"): it can’t be played.`);
-            return inside;
+            r.fields.push(...inside);
+            r.at = c.end;
+            return { name: `Stream ${s.number}`, value: STREAM_TYPES[s.type] ?? s.type, note: 'One of the things that play together: the video, or a sound to go with it.', term: 'LIST strl' };
         };
 
-        /** The movie data: each chunk to its stream. */
-        const readMovie = (at: number, size: number): Field[] => {
-            moviCount++;
-            if (!movi) movi = at - 4;
-            return movieChunks(at, size);
+        /** A video stream's format: a bitmap's header, and its colors. */
+        const videoFormat = (s: Stream, c: RiffChunk, r: FieldReader): ChunkSaid => {
+            const t = c.start;
+            const size = c.size;
+            const headerSize = b.u32(t);
+            const width = b.i32(t + 4);
+            const rawHeight = b.i32(t + 8);
+            const bits = b.u16(t + 14);
+            const compression = b.u32(t + 16);
+            const codec = compression > 3 ? b.ascii(t + 16, 4).replace(/\0/g, '') : '';
+            const used = b.u32(t + 32);
+            const colorCount = bits <= 8 ? Math.min(used || 2 ** bits, 256) : 0;
+            const colorsAt = t + Math.max(40, Math.min(headerSize, size));
+            const masksAt = t + 40;
+            const masks: [number, number, number] =
+                compression === 3 && size >= 52 ? [b.u32(masksAt), b.u32(masksAt + 4), b.u32(masksAt + 8)] : bits === 16 ? [0x7c00, 0x3e0, 0x1f] : [0xff0000, 0xff00, 0xff];
+            const colors = new Uint8Array(768);
+            const fit = Math.min(colorCount, Math.max(0, Math.floor((t + size - colorsAt) / 4)));
+            for (let i = 0; i < fit; i++) colors.set([data[colorsAt + i * 4 + 2], data[colorsAt + i * 4 + 1], data[colorsAt + i * 4]], i * 3);
+            if (fit < colorCount) once(`Stream ${s.number}’s format says it has ${colorCount} colors, but only ${fit} fit in it.`);
+            const drawn =
+                width > 0 &&
+                rawHeight !== 0 &&
+                ((compression === 0 && [1, 4, 8, 16, 24, 32].includes(bits)) ||
+                    (compression === 1 && bits === 8) ||
+                    (compression === 2 && bits === 4) ||
+                    (compression === 3 && (bits === 16 || bits === 32)));
+            s.video = { width, height: Math.abs(rawHeight), topDown: rawHeight < 0, bits, compression, masks, colors, codec, drawn };
+            const method =
+                ['uncompressed', 'RLE, 8 bits per pixel', 'RLE, 4 bits per pixel', 'uncompressed, with masks'][compression] ??
+                `${quoted(codec)}${VIDEO_CODECS[codec] ? ` (${VIDEO_CODECS[codec]})` : ''}`;
+            r.push(dibHeader(data, t, c.end));
+            if (compression === 3 && headerSize === 40 && size >= 52) r.push(dibMasks(data, t, c.end)!);
+            if (fit) r.push(dibColors(data, colorsAt, fit, false));
+            r.at = t;
+            for (const f of r.fields) r.at = Math.max(r.at, f.offset + f.length);
+            return {
+                name: 'Video format',
+                value: `${n(width)} × ${n(Math.abs(rawHeight))}, ${bits} bits per pixel, ${method}`,
+                note: 'How the pictures are stored: the same header that a Windows bitmap has, and the colors when there are 256 or fewer.',
+                rest: ['Not read', 'More than the header and its colors take. Some codecs keep their own settings here.'],
+            };
         };
-        const movieChunks = (at: number, size: number): Field[] =>
-            chunks(
-                at,
-                at + size,
+
+        /** The movie data: each chunk to its stream. A "rec " list groups chunks that are read together. */
+        const movieChunks = (from: number, to: number, listed: Listed, grouped: boolean): Field[] =>
+            riffChunks(
+                walk,
+                from,
+                to,
                 'in the movie data ',
-                (id, t, n, kids) => {
-                    if (id === 'LIST' && n >= 4) {
-                        const form = list(t, n, kids);
-                        // A group of chunks played together.
-                        if (form === 'rec ') return { name: 'Group of chunks', offset: t, length: n, value: bytesLabel(n), children: movieChunks(t + 4, n - 4) };
-                        return null;
+                (c, r) => {
+                    if (c.id === 'LIST' && c.size >= 4) {
+                        const form = listType(r, c);
+                        if (form !== 'rec ' || grouped) return { name: `List ${JSON.stringify(form)}`, value: bytesLabel(c.size), note: walk.unknown, term: `LIST ${form}` };
+                        r.fields.push(...movieChunks(r.at, c.end, new Listed('More chunks', undefined, listed.spare), true));
+                        r.at = c.end;
+                        return { name: 'Group of chunks', value: bytesLabel(c.size), note: 'Chunks to read from the disc in one go, as they play together.', term: 'LIST rec' };
                     }
-                    if (id === 'JUNK') return { name: 'Padding (JUNK)', offset: t, length: n, value: bytesLabel(n) };
-                    const number = Number(id.slice(0, 2));
-                    const kind = id.slice(2);
-                    if (/^ix/.test(id) || !/^\d\d$/.test(id.slice(0, 2))) return null;
+                    if (/^ix/.test(c.id)) return openDmlIndex(c, r);
+                    if (!/^\d\d$/.test(c.id.slice(0, 2))) return junk(c);
+                    const number = Number(c.id.slice(0, 2));
+                    const kind = c.id.slice(2);
                     const s = streams[number];
                     if (!s) {
                         once(`The movie data has chunks for stream ${number}, which its header doesn’t have.`);
                         return null;
                     }
-                    s.chunks.push({ at: t, size: n, kind });
-                    const what = kind === 'dc' ? 'compressed frame' : kind === 'db' ? 'frame' : kind === 'pc' ? 'palette change' : kind === 'wb' ? 'sound' : kind;
-                    return { name: `Stream ${number}: ${what}`, offset: t, length: n, value: bytesLabel(n) };
+                    s.chunks.push({ at: c.start, size: c.size, kind });
+                    if (kind === 'pc') return paletteChange(c, r, number);
+                    const [what, note, rest] = MOVIE_CHUNKS[kind] ?? [kind, 'Data of a kind the format doesn’t name.', 'What it holds.'];
+                    return {
+                        name: `Stream ${number}: ${what}`,
+                        value: c.size ? bytesLabel(c.size) : 'Empty',
+                        note: c.size || kind === 'wb' ? note : 'An empty frame: the one before it stays on the screen.',
+                        rest: ['Data', rest],
+                    };
                 },
-                MOST_FIELDS
+                listed
             );
 
         // The RIFF, and any AVIX RIFFs after it.
@@ -308,77 +242,70 @@ const parser: FormatParser = {
             warnings.push(`It says it runs to ${bytesLabel(end)}, but the file ends at ${bytesLabel(data.length)}: it’s been cut short.`);
             end = data.length;
         }
-        const fields: Field[] = [
-            {
-                name: 'RIFF header',
-                offset: 0,
-                length: 12,
-                value: 'AVI ',
-                children: [field('ID', 0, 4, 'RIFF'), field('Size', 4, 4, bytesLabel(said4), 'Of everything after this field.'), field('Form', 8, 4, 'AVI ')],
-            },
-        ];
         let sawHeaders = false;
-        const top = (id: string, t: number, n: number, kids: Field[]): Field | null => {
-            if (id === 'LIST') {
-                const form = list(t, n, kids);
-                if (form === 'hdrl') {
-                    sawHeaders = true;
-                    const inside = chunks(t + 4, t + n, 'in the headers ', (h, ht, hn, hk) => {
-                        if (h === 'avih' && hn >= 40) {
-                            main = { microseconds: b.u32(ht), frames: b.u32(ht + 16), streams: b.u32(ht + 24), width: b.u32(ht + 32), height: b.u32(ht + 36) };
-                            const children = [
-                                field('Time a frame', ht, 4, `${main.microseconds.toLocaleString('en-US')} µs`),
-                                field('Bytes a second', ht + 4, 4, b.u32(ht + 4), 'At most, to play it.'),
-                                field('Padding granularity', ht + 8, 4, b.u32(ht + 8)),
-                                field('Flags', ht + 12, 4, `0x${hex(b.u32(ht + 12))}`, '0x10: it has an index; 0x20: play it in the index’s order; 0x100: interleaved.'),
-                                field('Frames', ht + 16, 4, main.frames),
-                                field('Initial frames', ht + 20, 4, b.u32(ht + 20)),
-                                field('Streams', ht + 24, 4, main.streams),
-                                field('Buffer size', ht + 28, 4, bytesLabel(b.u32(ht + 28))),
-                                field('Width', ht + 32, 4, main.width),
-                                field('Height', ht + 36, 4, main.height),
-                                ...(hn >= 56
-                                    ? [field('Reserved', ht + 40, 16, [0, 4, 8, 12].map((k) => `0x${hex(b.u32(ht + 40 + k))}`).join(' '), 'Unused: some tools leave whatever was in memory.')]
-                                    : []),
-                            ];
+        let room = MOVIE_ROOM;
+        const top = (c: RiffChunk, r: FieldReader): ChunkSaid | null => {
+            if (c.id === 'idx1') {
+                index = { at: c.start, size: c.size };
+                r.fields.push(...indexFields(data, c));
+                r.at = c.end;
+                return { name: 'Index', value: plural(Math.floor(c.size / 16), 'entry'), note: 'Where every chunk of the movie is, so that a player can jump to any moment.' };
+            }
+            if (c.id !== 'LIST' || c.size < 4) return junk(c);
+            const form = listType(r, c);
+            const inner = r.at;
+            r.at = c.end;
+            if (form === 'hdrl') {
+                sawHeaders = true;
+                r.fields.push(
+                    ...riffChunks(walk, inner, c.end, 'in the headers ', (h, hr) => {
+                        if (h.id === 'avih' && h.size >= 40) {
+                            main = mainHeader(hr, h.end);
                             return {
                                 name: 'Main header',
-                                offset: ht,
-                                length: hn,
                                 value: `${plural(main.frames, 'frame')}, ${plural(main.streams, 'stream')}`,
-                                children: fillGaps(data, children, ht, ht + hn, 'Not read'),
+                                note: 'What the whole movie is.',
+                                rest: ['Not read', 'More than the header has.'],
                             };
                         }
-                        if (h === 'LIST') {
-                            const f = list(ht, hn, hk);
-                            if (f === 'strl') return { name: `Stream ${streams.length}`, offset: ht, length: hn, children: readStream(ht + 4, hn - 4) };
-                            return { name: `List ${JSON.stringify(f)}`, offset: ht, length: hn, value: bytesLabel(hn) };
-                        }
-                        if (h === 'JUNK') return { name: 'Padding (JUNK)', offset: ht, length: hn, value: bytesLabel(hn) };
-                        return null;
-                    });
-                    return { name: 'Headers', offset: t, length: n, children: inside };
-                }
-                if (form === 'movi') return { name: 'Movie data', offset: t, length: n, value: bytesLabel(n), children: readMovie(t + 4, n - 4) };
-                if (form === 'INFO') {
-                    const inside = chunks(t + 4, t + n, 'in the INFO list ', (tag, it, inn) => ({
-                        name: `Text ${JSON.stringify(tag)}`,
-                        offset: it,
-                        length: inn,
-                        value: JSON.stringify(new TextDecoder('latin1').decode(data.subarray(it, it + inn)).replace(/\0.*$/s, '')),
-                    }));
-                    return { name: 'About it', offset: t, length: n, children: inside };
-                }
-                return { name: `List ${JSON.stringify(form)}`, offset: t, length: n, value: bytesLabel(n) };
+                        if (h.id !== 'LIST' || h.size < 4) return junk(h);
+                        const f = listType(hr, h);
+                        if (f === 'strl') return readStream(h, hr);
+                        if (f !== 'odml') return { name: `List ${JSON.stringify(f)}`, value: bytesLabel(h.size), note: walk.unknown, term: `LIST ${f}` };
+                        hr.fields.push(
+                            ...riffChunks(walk, hr.at, h.end, 'in the extended headers ', (o, or) => {
+                                if (o.id !== 'dmlh' || o.size < 4) return junk(o);
+                                const frames = or.u32('Frames', 'dwGrandFrames', { note: 'How many frames the whole movie has. The main header’s count stops at the first part.' });
+                                return {
+                                    name: 'Whole length',
+                                    value: plural(frames, 'frame'),
+                                    note: 'How long the movie is, over all its parts.',
+                                    rest: ['Reserved', 'Room for later versions: zeros.'],
+                                };
+                            })
+                        );
+                        hr.at = h.end;
+                        return { name: 'Extended headers', note: 'What OpenDML adds, for movies over 1 GB.', term: 'LIST odml' };
+                    })
+                );
+                return { name: 'Headers', value: plural(streams.length, 'stream'), note: 'What the movie is made of, before any of it.', term: 'LIST hdrl' };
             }
-            if (id === 'idx1') {
-                index = { at: t, size: n };
-                return { name: 'Index', offset: t, length: n, value: plural(Math.floor(n / 16), 'entry', 'entries'), note: 'Each chunk’s ID, flags (0x10: a key frame), where it is and its size.' };
+            if (form === 'movi') {
+                moviCount++;
+                if (!movi) movi = c.start;
+                const listed = new Listed('More chunks', undefined, room);
+                r.fields.push(...movieChunks(inner, c.end, listed, false));
+                room = listed.spare;
+                return { name: 'Movie data', value: bytesLabel(c.size), note: 'The pictures and the sound, in turns, so that both arrive in time as the file is read.', term: 'LIST movi' };
             }
-            if (id === 'JUNK') return { name: 'Padding (JUNK)', offset: t, length: n, value: bytesLabel(n) };
-            return null;
+            if (form === 'INFO') {
+                r.at = inner;
+                return infoList(walk, c, r);
+            }
+            r.at = inner;
+            return { name: `List ${JSON.stringify(form)}`, value: bytesLabel(c.size), note: walk.unknown, term: `LIST ${form}` };
         };
-        fields.push(...chunks(12, end, '', top));
+        const fields: Field[] = [riffHeader(data, 0, 'A video.'), ...riffChunks(walk, 12, end, '', top)];
         if (!sawHeaders) throw new Error('This isn’t an AVI video: it has no headers ("hdrl" list).');
         if (!main) throw new Error('This isn’t an AVI video: its headers have no main header ("avih").');
         const header = main as { frames: number; streams: number; width: number; height: number; microseconds: number };
@@ -389,11 +316,15 @@ const parser: FormatParser = {
             const stop = Math.min(data.length, at + 8 + size);
             if (at + 8 + size > data.length) once(`The AVIX RIFF at ${at.toLocaleString('en-US')} says it’s ${bytesLabel(size)}, past the end of the file: it’s been cut short.`);
             extended++;
+            const inside = riffChunks(walk, at + 12, stop, '', top);
             fields.push({
                 name: `More of the movie (AVIX ${extended})`,
                 offset: at,
                 length: stop - at,
-                children: [field('ID', at, 4, 'RIFF'), field('Size', at + 4, 4, bytesLabel(size)), field('Form', at + 8, 4, 'AVIX'), ...chunks(at + 12, stop, '', top)],
+                value: bytesLabel(stop - at),
+                note: 'Where the movie goes on: OpenDML keeps each part of a big file under 1 GB or so, for programs that can’t count further.',
+                term: 'RIFF AVIX',
+                children: [riffHeader(data, at, 'More of a video.'), ...inside],
             });
             end = stop;
         }
@@ -422,10 +353,7 @@ const parser: FormatParser = {
                 }
                 if (b.u32(e + 4) & KEY_FLAG) keys.add(base + b.u32(e + 8) + 8);
             }
-            if (wrong)
-                warnings.push(
-                    `${plural(wrong, 'entry', 'entries')} of its index ${wrong === 1 ? 'points' : 'point'} where no such chunk is: a player that goes by the index would play the wrong data.`
-                );
+            if (wrong) warnings.push(`${plural(wrong, 'entry')} of its index ${wrong === 1 ? 'points' : 'point'} where no such chunk is: a player that goes by the index would play the wrong data.`);
         }
 
         // The video: the first stream of it, drawn when it's a kind drawn here.
@@ -528,10 +456,10 @@ const parser: FormatParser = {
         /** A sound stream's chunks, decoded, when it's a kind played here. */
         function soundOf(s: Stream | undefined): AudioClip | undefined {
             const f = s?.sound;
-            if (!s || !f || !f.channels || !f.sampleRate) return undefined;
+            if (!s || !f || !f.channels || !f.rate) return undefined;
             const parts = s.chunks.filter((c) => c.kind === 'wb');
             const total = checkBytes(
-                parts.reduce((n, c) => n + c.size, 0),
+                parts.reduce((sum, c) => sum + c.size, 0),
                 'Its sound'
             );
             const bytes = new Uint8Array(total);
@@ -540,20 +468,20 @@ const parser: FormatParser = {
                 bytes.set(data.subarray(c.at, c.at + c.size), p);
                 p += c.size;
             }
-            const { tag, channels, sampleRate: rate, blockAlign, bits } = f;
+            const { tag, channels, rate, blockAlign, bits } = f;
             if (tag === WAV_PCM && (bits === 8 || bits === 16)) {
                 const samples = bits === 8 ? bytes : new Int16Array(bytes.buffer, 0, bytes.length >> 1);
                 return { wav: wav(samples, rate, channels), sampleRate: rate, channels, bits, seconds: samples.length / channels / rate };
             }
             if (tag === WAV_MS_ADPCM && blockAlign > 7 * channels) {
-                const samples = decodeMsAdpcm(bytes, channels, blockAlign, f.coefficients);
+                const samples = decodeMsAdpcm(bytes, channels, blockAlign, f.coefficients.length ? f.coefficients : MS_COEFFICIENTS);
                 return { wav: wav(samples, rate, channels), sampleRate: rate, channels, bits: 16, seconds: samples.length / channels / rate };
             }
             if (tag === WAV_IMA_ADPCM && blockAlign > 4 * channels) {
                 const samples = decodeImaWav(bytes, channels, blockAlign);
                 return { wav: wav(samples, rate, channels), sampleRate: rate, channels, bits: 16, seconds: samples.length / channels / rate };
             }
-            if (tag === 0x55 && f.bytesPerSecond) return { wav: bytes, mime: 'audio/mpeg', sampleRate: rate, channels, bits: 16, seconds: total / f.bytesPerSecond };
+            if (tag === WAV_MP3 && f.bytesPerSecond) return { wav: bytes, mime: 'audio/mpeg', sampleRate: rate, channels, bits: 16, seconds: total / f.bytesPerSecond };
             return undefined;
         }
         const sounds = streams.filter((s) => s.type === 'auds').map((s) => ({ s, clip: soundOf(s) }));
@@ -570,19 +498,19 @@ const parser: FormatParser = {
             const kind = !vf
                 ? 'no format'
                 : vf.compression === 1 || vf.compression === 2
-                  ? `Microsoft RLE, ${vf.bits} bits a pixel`
+                  ? `Microsoft RLE, ${vf.bits} bits per pixel`
                   : vf.compression === 0 || vf.compression === 3
-                    ? `uncompressed, ${vf.bits} bits a pixel`
+                    ? `uncompressed, ${vf.bits} bits per pixel`
                     : `${VIDEO_CODECS[vf.codec] ?? JSON.stringify(vf.codec)}${vf.drawn ? '' : ', not drawn here'}`;
             summary.push(['Video', `${vf ? `${vf.width} × ${vf.height}, ` : ''}${kind}`]);
-            summary.push(['Frames', `${frames.length.toLocaleString('en-US')} at ${Number(fps.toFixed(3))} a second, ${fps ? (frames.length / fps).toFixed(2) : '?'} s`]);
+            summary.push(['Frames', `${frames.length.toLocaleString('en-US')} at ${numberText(Number(fps.toFixed(3)))} per second, ${fps ? (frames.length / fps).toFixed(2) : '?'} s`]);
         }
         for (const { s, clip } of sounds) {
             const f = s.sound;
             summary.push([
                 sounds.length > 1 ? `Sound ${s.number}` : 'Sound',
                 f
-                    ? `${SOUND_FORMATS[f.tag] ?? `format ${f.tag}`}, ${f.channels === 1 ? 'mono' : f.channels === 2 ? 'stereo' : `${f.channels} channels`}, ${f.sampleRate.toLocaleString('en-US')} Hz${clip ? `, ${clip.seconds.toFixed(2)} s` : ', not played here'}`
+                    ? `${soundFormatName(f.tag) ?? `format ${f.tag}`}, ${channelsText(f.channels).toLowerCase()}, ${n(f.rate)} Hz${clip ? `, ${clip.seconds.toFixed(2)} s` : ', not played here'}`
                     : 'no format',
             ]);
         }
@@ -592,7 +520,7 @@ const parser: FormatParser = {
         return {
             title: 'Video (AVI)',
             summary,
-            fields: fillGaps(data, fields, 0, end, 'Not read'),
+            fields,
             preview,
             entries,
             end,

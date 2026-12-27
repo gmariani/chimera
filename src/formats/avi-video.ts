@@ -1,7 +1,7 @@
 /**
- * The kinds of video an AVI holds that are drawn here: Windows bitmaps, uncompressed (1, 4 or 8 bits a pixel, indexing
+ * The kinds of video an AVI holds that are drawn here: Windows bitmaps, uncompressed (1, 4 or 8 bits per pixel, indexing
  * a palette; 16 bits as 5-5-5, or as the masks BI_BITFIELDS gives; 24 and 32 bits as blue, green, red) or in
- * Microsoft's RLE (8 or 4 bits a pixel), each RLE frame drawn over the one before it.
+ * Microsoft's RLE (8 or 4 bits per pixel), each RLE frame drawn over the one before it.
  *
  * RLE: pairs of bytes from the bottom row up. A count and a color repeat the color, or for 4 bits alternate the color
  * byte's two halves. A count of 0 is an escape: 0 ends the row, 1 ends the picture, 2 moves right and up by the next
@@ -111,7 +111,7 @@ function widen(v: number, width: number): number {
     return out & 255;
 }
 
-/** Draws an uncompressed frame of 16, 24 or 32 bits a pixel as RGBA, top row first. */
+/** Draws an uncompressed frame of 16, 24 or 32 bits per pixel as RGBA, top row first. */
 export function drawTrueColor(data: Uint8Array, f: VideoFormat): Uint8Array {
     const rgba = new Uint8Array(f.width * f.height * 4);
     const stride = strideOf(f);
