@@ -380,7 +380,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
     dds: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'every header field, the DX10 header and every DXGI format by name, each surface laid out (mipmaps, cube faces, arrays, volumes); BC1 to BC5 and uncompressed pixels by their masks or DXGI format drawn',
+        reads: 'every header field, the DX10 header and every DXGI format by name, each surface laid out (mipmaps, cube faces, arrays, volumes); BC1 to BC5 taken apart block by block, and drawn, as are uncompressed pixels by their masks or DXGI format',
         missing: 'BC6H, BC7 and floating-point formats are named and laid out, not drawn',
         against: 'ImageMagick, pixel for pixel (within 1 on block-compressed blends), and the 51,681 textures of the Remastered Collection',
     },
@@ -458,7 +458,12 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'Speex and Theora are described, not played',
         against: 'FFmpeg',
     },
-    pcx: { depth: 'partial', checked: 'real files', reads: '256-color and 24-bit pictures', missing: '1-, 2- and 4-bit pictures; the rows aren’t marked one by one', against: games },
+    pcx: {
+        depth: 'thorough',
+        checked: 'real files',
+        reads: 'black and white, 4- to 256-color and 24-bit pictures, in planes or not; every row’s runs',
+        against: `${games}; FFmpeg and ImageMagick for the kinds they don’t have`,
+    },
     vqp: { depth: 'partial', checked: 'real files', reads: 'the tables', missing: 'what each table is for isn’t said', against: games },
     chunks: { depth: 'partial', checked: 'real files', reads: 'every chunk and property', missing: 'undocumented: most chunk ids are unnamed', against: 'the Remastered Collection’s' },
     'xcc-names': { depth: 'thorough', checked: 'real files', reads: 'every name', against: 'the games’ archives' },

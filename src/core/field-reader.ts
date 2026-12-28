@@ -233,7 +233,7 @@ export class FieldReader {
     }
 
     /** A color: a COLORREF's red, green, blue and an unused byte, or (`size` 3) just the first three. */
-    color(name: string, term: string, note?: string, size: 3 | 4 = 4): string {
+    color(name: string, term: string | undefined, note?: string, size: 3 | 4 = 4): string {
         const rgb = Array.from({ length: 3 }, (_, i) => this.byte(this.at + i));
         const css = `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
         if (!this.quiet) this.push(field(name, this.at + this.shift, size, `${css} (red ${rgb[0]}, green ${rgb[1]}, blue ${rgb[2]})`, note, term, rgb.join(' ')));
@@ -256,4 +256,16 @@ export class FieldReader {
         this.fields.push(f);
         return f;
     }
+}
+
+/** Adds what `read` makes, one of a list ending at `end`, when there's room for more, or says the rest isn't broken down. Returns whether there was. */
+export function within(r: FieldReader, budget: Budget, end: number, rest: string, read: () => Field | null): boolean {
+    if (!budget.open) {
+        r.push(notBrokenDown(r.at, end - r.at, rest));
+        r.at = end;
+        return false;
+    }
+    const f = read();
+    if (f) budget.take(f);
+    return true;
 }

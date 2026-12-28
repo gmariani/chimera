@@ -1,6 +1,8 @@
 import { bytesLabel, field } from '../core/bytes';
+import { Budget, FieldReader, n } from '../core/field-reader';
 import { pixelBuffer } from '../core/limits';
 import type { Field, FormatParser, Preview } from '../core/types';
+import { colorMapFields, correctionFields, directoryFields, extensionFields, footerFields, headerFields, pixel, pixelFields, scanLineFields, stampFields, TYPES } from './tga-fields';
 import { hasFooter, tgaShape } from './tga-sniff';
 
 /**
@@ -15,34 +17,11 @@ import { hasFooter, tgaShape } from './tga-sniff';
  * Image types: 1 color-mapped, 2 true color, 3 gray; 9, 10 and 11 the same run-length encoded. Pixels are 8 (index or
  * gray), 15 or 16 (5 bits each, blue lowest, the top bit alpha), 24 (blue, green, red) or 32 bits (and alpha).
  *
- * As Truevision's "Truevision TGA File Format Specification, Version 2.0" (1989) lays it out. The C&C Remastered
+ * As Truevision's "Truevision TGA File Format Specification, Version 2.0" (1989) lays it out; its parts are explained in
+ * tga-fields.ts. The C&C Remastered
  * Collection keeps its sprites' frames this way, in the ZIPs in its TEXTURES MEGs: 32-bit and uncompressed, with no
  * footer, and no alpha bits in the descriptor though their alpha is real.
  */
-
-const TYPES: Record<number, string> = { 1: 'color-mapped', 2: 'true color', 3: 'gray', 9: 'color-mapped, run-length encoded', 10: 'true color, run-length encoded', 11: 'gray, run-length encoded' };
-const ATTRIBUTES = ['no alpha', 'alpha undefined: ignore it', 'alpha undefined: keep it', 'alpha', 'alpha, premultiplied'];
-const n = (v: number) => v.toLocaleString('en-US');
-
-/** One pixel of `bits` bits at `at` as RGBA, into `out`. */
-function pixel(data: Uint8Array, at: number, bits: number, gray: boolean, out: Uint8Array, o: number) {
-    if (gray) {
-        out[o] = out[o + 1] = out[o + 2] = data[at];
-        out[o + 3] = bits === 16 ? data[at + 1] : 255;
-    } else if (bits === 15 || bits === 16) {
-        const v = data[at] | (data[at + 1] << 8);
-        const five = (x: number) => (x << 3) | (x >> 2);
-        out[o] = five((v >> 10) & 31);
-        out[o + 1] = five((v >> 5) & 31);
-        out[o + 2] = five(v & 31);
-        out[o + 3] = bits === 16 && !(v & 0x8000) ? 0 : 255;
-    } else {
-        out[o] = data[at + 2];
-        out[o + 1] = data[at + 1];
-        out[o + 2] = data[at];
-        out[o + 3] = bits === 32 ? data[at + 3] : 255;
-    }
-}
 
 const parser: FormatParser = {
     parse(data) {
@@ -66,22 +45,31 @@ const parser: FormatParser = {
         const map = mapType ? new Uint8Array(mapLength * 4) : null;
         if (map) for (let i = 0; i < mapLength; i++) pixel(data, mapAt + i * mapBytes, mapBits, false, map, i * 4);
 
+        const budget = new Budget();
+
         // The pixels, in the order they're stored, then placed by the descriptor's corner.
         const rgba = pixelBuffer(width, height, 4, 'The picture');
         const count = width * height;
         let at = pixelsAt;
         let outOfMap = 0;
+        /** The pixel stored at `from`, as RGBA. False when it's a color the map doesn't have. */
+        const color = (from: number, out: Uint8Array, o: number): boolean => {
+            if (base !== 1) {
+                pixel(data, from, bits, base === 3, out, o);
+                return true;
+            }
+            const index = (bits === 16 ? data[from] | (data[from + 1] << 8) : data[from]) - mapFirst;
+            if (!map || index < 0 || index >= mapLength) return false;
+            out.set(map.subarray(index * 4, index * 4 + 4), o);
+            return true;
+        };
         const put = (from: number, i: number) => {
             const row = Math.floor(i / width);
             const col = i % width;
             const x = rightToLeft ? width - 1 - col : col;
             const y = topDown ? row : height - 1 - row;
             const o = (y * width + x) * 4;
-            if (base === 1) {
-                const index = (bits === 16 ? data[from] | (data[from + 1] << 8) : data[from]) - mapFirst;
-                if (map && index >= 0 && index < mapLength) rgba.set(map.subarray(index * 4, index * 4 + 4), o);
-                else outOfMap++;
-            } else pixel(data, from, bits, base === 3, rgba, o);
+            if (!color(from, rgba, o)) outOfMap++;
         };
         let short = false;
         let crossed = 0;
@@ -144,16 +132,7 @@ const parser: FormatParser = {
             const f = data.length - 26;
             const [extAt, devAt] = [u32(f), u32(f + 4)];
             end = data.length;
-            fields.push({
-                name: 'Footer',
-                offset: f,
-                length: 26,
-                children: [
-                    field('Extension area at', f, 4, extAt || 'none'),
-                    field('Developer directory at', f + 4, 4, devAt || 'none'),
-                    field('Signature', f + 8, 18, 'TRUEVISION-XFILE.', 'Marks a TGA 2.0 file.'),
-                ],
-            });
+            fields.push(footerFields(data, f));
             if (extAt) {
                 const size = extAt + 2 <= f ? u16(extAt) : 0;
                 if (extAt < pixelsEnd || extAt + 495 > f || size !== 495) warnings.push(`Its footer puts the extension area at ${n(extAt)}, where there isn’t one of TGA 2.0’s 495 bytes.`);
@@ -164,7 +143,6 @@ const parser: FormatParser = {
                         ? `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`
                         : '';
                     const software = text(e + 426, 41);
-                    const version = u16(e + 467);
                     const author = text(e + 2, 41);
                     const comments = [0, 1, 2, 3]
                         .map((k) => text(e + 43 + k * 81, 81))
@@ -172,42 +150,7 @@ const parser: FormatParser = {
                         .join(' ');
                     attributes = data[e + 494];
                     const stampAt = u32(e + 486);
-                    extras.push({
-                        name: 'Extension area',
-                        offset: e,
-                        length: 495,
-                        children: [
-                            field('Size', e, 2, size, 'Always 495.'),
-                            field('Author', e + 2, 41, JSON.stringify(author)),
-                            field('Comments', e + 43, 324, JSON.stringify(comments), 'Four lines of 81 bytes.'),
-                            field('Date and time', e + 367, 12, date || 'none'),
-                            field('Job name', e + 379, 41, JSON.stringify(text(e + 379, 41))),
-                            field(
-                                'Job time',
-                                e + 420,
-                                6,
-                                `${u16(e + 420)}:${String(u16(e + 422)).padStart(2, '0')}:${String(u16(e + 424)).padStart(2, '0')}`,
-                                'Hours, minutes and seconds spent on it.'
-                            ),
-                            field('Software', e + 426, 41, JSON.stringify(software)),
-                            field('Software version', e + 467, 3, version ? `${(version / 100).toFixed(2)}${String.fromCharCode(data[e + 469]).trim()}` : 'none'),
-                            field(
-                                'Key color',
-                                e + 470,
-                                4,
-                                `0x${u32(e + 470)
-                                    .toString(16)
-                                    .padStart(8, '0')}`,
-                                'The background color, as ARGB.'
-                            ),
-                            field('Pixel aspect ratio', e + 474, 4, u16(e + 476) ? `${u16(e + 474)}:${u16(e + 476)}` : 'none'),
-                            field('Gamma', e + 478, 4, u16(e + 480) ? (u16(e + 478) / u16(e + 480)).toFixed(2) : 'none'),
-                            field('Color correction table at', e + 482, 4, u32(e + 482) || 'none'),
-                            field('Postage stamp at', e + 486, 4, stampAt || 'none', 'A small copy of the picture, for a file browser.'),
-                            field('Scan line table at', e + 490, 4, u32(e + 490) || 'none'),
-                            field('Attributes type', e + 494, 1, ATTRIBUTES[attributes] ?? attributes, 'What its alpha bits mean.'),
-                        ],
-                    });
+                    extras.push(extensionFields(data, e));
                     if (author) summary.push(['Author', author]);
                     if (software) summary.push(['Software', software]);
                     if (date) summary.push(['Saved', date]);
@@ -216,34 +159,33 @@ const parser: FormatParser = {
                     if (stampAt && stampAt + 2 <= f) {
                         const [sw, sh] = [data[stampAt], data[stampAt + 1]];
                         const size = sw * sh * bytes;
-                        if (sw && sh && stampAt + 2 + size <= f && base !== 1) {
+                        if (sw && sh && stampAt + 2 + size <= f) {
                             const small = new Uint8Array(sw * sh * 4);
                             for (let i = 0; i < sw * sh; i++) {
                                 const y = topDown ? Math.floor(i / sw) : sh - 1 - Math.floor(i / sw);
-                                pixel(data, stampAt + 2 + i * bytes, bits, base === 3, small, (y * sw + (i % sw)) * 4);
+                                color(stampAt + 2 + i * bytes, small, (y * sw + (i % sw)) * 4);
                             }
                             stamp = { kind: 'picture', width: sw, height: sh, rgba: small };
-                            extras.push(field('Postage stamp', stampAt, 2 + size, `${sw} × ${sh}`, 'A small copy of the picture.'));
+                            extras.push(stampFields(data, stampAt, shape));
                         } else if (sw && sh) warnings.push('Its postage stamp runs past where the footer starts.');
                     }
                     const correction = u32(e + 482);
-                    if (correction && correction + 2048 <= f) extras.push(field('Color correction table', correction, 2048, '256 entries of ARGB, 16 bits each'));
+                    if (correction && correction + 2048 <= f) extras.push(correctionFields(data, correction));
                     const scanLines = u32(e + 490);
-                    if (scanLines && scanLines + height * 4 <= f)
-                        extras.push(field('Scan line table', scanLines, height * 4, `${n(height)} offsets`, 'Where each row starts, for reading a run-length encoded picture row by row.'));
+                    if (scanLines && scanLines + height * 4 <= f) extras.push(scanLineFields(data, scanLines, height, topDown, budget));
                 }
             }
             if (devAt && devAt + 2 <= f) {
                 const tags = u16(devAt);
                 if (devAt + 2 + tags * 10 > f) warnings.push(`Its developer directory lists ${n(tags)} fields, more than fit before the footer.`);
                 else {
-                    const entries: Field[] = [field('Fields', devAt, 2, tags)];
                     for (let i = 0; i < tags; i++) {
                         const p = devAt + 2 + i * 10;
-                        entries.push(field(`Tag ${u16(p)}`, p, 10, `${bytesLabel(u32(p + 6))} at ${n(u32(p + 2))}`));
-                        if (u32(p + 2) + u32(p + 6) <= f && u32(p + 6)) extras.push(field(`Developer field ${u16(p)}`, u32(p + 2), u32(p + 6), bytesLabel(u32(p + 6))));
+                        const [tag, from, size] = [u16(p), u32(p + 2), u32(p + 6)];
+                        if (from + size <= f && size)
+                            extras.push(field(`Developer field ${tag}`, from, size, bytesLabel(size), 'One of the program’s own fields. Only that program knows what’s in it.', 'Developer Data'));
                     }
-                    extras.push({ name: 'Developer directory', offset: devAt, length: 2 + tags * 10, children: entries });
+                    extras.push(directoryFields(data, devAt, tags, budget));
                 }
             }
         }
@@ -258,39 +200,12 @@ const parser: FormatParser = {
         if (!hasAlpha) for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
         if (bits === 32 && alphaBits !== 8 && alphaBits !== 0) warnings.push(`It’s 32-bit, but its descriptor says ${alphaBits} bits of each pixel are alpha, not 8.`);
 
-        const headerFields: Field[] = [
-            field('ID length', 0, 1, idLength),
-            field('Color map type', 1, 1, mapType ? 'has one' : 'none'),
-            field('Image type', 2, 1, `${type}: ${TYPES[type]}`),
-            field('Color map: first entry', 3, 2, mapFirst, 'The index of its first color.'),
-            field('Color map: length', 5, 2, mapLength),
-            field('Color map: bits per entry', 7, 1, mapBits),
-            field('X origin', 8, 2, u16(8), 'Where it goes on a screen; nothing uses it.'),
-            field('Y origin', 10, 2, u16(10)),
-            field('Width', 12, 2, width),
-            field('Height', 14, 2, height),
-            field('Bits per pixel', 16, 1, bits),
-            field(
-                'Descriptor',
-                17,
-                1,
-                `${alphaBits} alpha bits; rows from the ${topDown ? 'top' : 'bottom'}${rightToLeft ? ', right to left' : ''}`,
-                'Low 4 bits: how many bits of each pixel are alpha. 0x10: right to left. 0x20: top row first.'
-            ),
-        ];
-        const body: Field[] = [{ name: 'Header', offset: 0, length: 18, value: `${n(width)} × ${n(height)}, ${bits}-bit ${TYPES[type]}`, children: headerFields }];
-        if (idLength) body.push(field('Image ID', 18, idLength, JSON.stringify(text(18, idLength))));
-        if (mapType) body.push(field('Color map', mapAt, mapLength * mapBytes, `${n(mapLength)} colors, ${mapBits}-bit`));
-        if (pixelsEnd > pixelsAt)
-            body.push(
-                field(
-                    'Pixels',
-                    pixelsAt,
-                    pixelsEnd - pixelsAt,
-                    bytesLabel(pixelsEnd - pixelsAt),
-                    rle ? 'Run-length packets: a count byte, then one pixel to repeat or that many as they are.' : undefined
-                )
-            );
+        const r = new FieldReader(data, 0);
+        headerFields(r, shape);
+        if (idLength) r.fixed('Image ID', 'Image ID', idLength, 'Whatever the program wanted to say of the picture, usually a name.');
+        if (mapType) colorMapFields(r, shape, budget);
+        if (pixelsEnd > pixelsAt) pixelFields(r, shape, pixelsEnd, budget);
+        const body = r.fields;
         if (crossed && rle)
             warnings.push(
                 `${n(crossed)} run-length ${crossed === 1 ? 'packet runs' : 'packets run'} from one row into the next, which TGA 2.0 doesn’t allow (older writers did, and readers take it).`
@@ -299,11 +214,12 @@ const parser: FormatParser = {
         // What's between the pixels and the footer that nothing points to.
         let covered = pixelsEnd;
         for (const a of areas) {
-            if (a.offset > covered) body.push(field('Not pointed to', covered, a.offset - covered, bytesLabel(a.offset - covered)));
+            if (a.offset > covered) body.push(field('Not pointed to', covered, a.offset - covered, bytesLabel(a.offset - covered), 'Nothing in the file says what these bytes are.'));
             body.push(a);
             covered = Math.max(covered, a.offset + a.length);
         }
-        if (footer && data.length - 26 > covered) body.push(field('Not pointed to', covered, data.length - 26 - covered, bytesLabel(data.length - 26 - covered)));
+        if (footer && data.length - 26 > covered)
+            body.push(field('Not pointed to', covered, data.length - 26 - covered, bytesLabel(data.length - 26 - covered), 'Nothing in the file says what these bytes are.'));
         body.push(...fields);
 
         const picture: Preview = { kind: 'picture', width, height, rgba };

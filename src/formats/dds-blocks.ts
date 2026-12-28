@@ -20,7 +20,7 @@ export type BlockFormat = 'BC1' | 'BC2' | 'BC3' | 'BC4' | 'BC4S' | 'BC5' | 'BC5S
 export const BLOCK_BYTES: Record<BlockFormat, number> = { BC1: 8, BC2: 16, BC3: 16, BC4: 8, BC4S: 8, BC5: 16, BC5S: 16 };
 
 /** A 5:6:5 color as 8-bit RGB, each part's top bits repeated into its low ones. */
-function rgb565(v: number, out: Uint8Array, at: number) {
+export function rgb565(v: number, out: Uint8Array, at: number) {
     const r = (v >> 11) & 31;
     const g = (v >> 5) & 63;
     const b = v & 31;

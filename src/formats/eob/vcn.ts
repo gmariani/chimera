@@ -1,7 +1,7 @@
-import { Budget, FieldReader, plural } from '../../core/field-reader';
+import { Budget, FieldReader, plural, within } from '../../core/field-reader';
 import type { FormatParser, Link, Preview } from '../../core/types';
 import { egaPalette, expandPalette } from '../westwood/vga';
-import { companion, stemOf, within } from './common';
+import { companion, stemOf } from './common';
 import { sniffVcn } from './sniff';
 import { readTiles, tileSheet } from './view';
 

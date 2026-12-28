@@ -1,6 +1,6 @@
-import { Budget, FieldReader, plural } from '../../core/field-reader';
+import { Budget, FieldReader, plural, within } from '../../core/field-reader';
 import type { FormatParser, TableRow } from '../../core/types';
-import { nameAt, within } from './common';
+import { nameAt } from './common';
 import { typeName } from './item-kinds';
 import { flagWords, itemFields, itemName, readItem, whereItIs } from './item-record';
 import { ITEM, ITEM_NAME, itemCounts } from './sniff';

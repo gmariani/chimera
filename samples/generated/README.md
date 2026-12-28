@@ -64,6 +64,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `texture-bgra.dds` | DDS texture, uncompressed 32-bit BGRA by its masks: the test card fading out downward, with its mipmaps | 21,972 bytes |
 | `picture.tga` | TGA picture: the test card, 24-bit, uncompressed, rows from the bottom, an image ID | 9,241 bytes |
 | `picture-rle.tga` | TGA 2.0 picture: the test card with a checkered alpha, 32-bit, run-length encoded, rows from the top, with an extension area, a postage stamp and the footer | 13,652 bytes |
+| `picture-16.pcx` | PCX picture: 16 colors in 4 planes of a bit each, as an EGA program kept them, its colors in the header | 1,238 bytes |
+| `picture-256.pcx` | PCX picture: 256 colors, its palette at the end | 3,577 bytes |
 | `font-dune2000.fnt` | Dune 2000 font: the letters of CHIMERA at their own codes, the leftover addresses as zeros | 3,325 bytes |
 | `graphics-dune2000.r8` | Dune 2000 graphics: frames with their own palette, the last one’s, 16-bit colors and the game’s palette | 718 bytes |
 | `map-dune2000.map` | Dune 2000 map: 4 × 3 cells with spice, a start, a bloom, a building, units and a special number that places nothing | 52 bytes |

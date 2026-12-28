@@ -1,7 +1,9 @@
 import { bytesLabel, field } from '../core/bytes';
 import { checkPixels, pixelBuffer } from '../core/limits';
+import { Budget, FieldReader } from '../core/field-reader';
 import type { Field, FormatParser, Preview } from '../core/types';
 import { BLOCK_BYTES, decodeBlocks, type BlockFormat } from './dds-blocks';
+import { dx10Fields, headerFields, surfaceFields, type Stored, type Surface } from './dds-fields';
 
 /**
  * DirectDraw Surfaces (.dds): Direct3D's texture files, from DirectX 7 (1999) on, and what the C&C Remastered
@@ -24,17 +26,7 @@ const MOST_SURFACES = 256;
 
 /** DDS_PIXELFORMAT's flags. */
 const PF = { ALPHAPIXELS: 0x1, ALPHA: 0x2, FOURCC: 0x4, RGB: 0x40, YUV: 0x200, LUMINANCE: 0x20000 };
-/** DDS_HEADER's flags (each says a field counts), and dwCaps2's. */
-const FLAGS: [number, string][] = [
-    [0x1, 'caps'],
-    [0x2, 'height'],
-    [0x4, 'width'],
-    [0x8, 'pitch'],
-    [0x1000, 'pixel format'],
-    [0x20000, 'mipmap count'],
-    [0x80000, 'linear size'],
-    [0x800000, 'depth'],
-];
+/** dwCaps2's bits for the faces of a cube map. */
 const CUBE_FACES: [number, string][] = [
     [0x400, '+X'],
     [0x800, '−X'],
@@ -85,8 +77,7 @@ const D3DFMT: Record<number, [string, number]> = {
 const PACKED = new Set(['RGBG', 'GRGB', 'YUY2', 'UYVY']);
 
 /** How the pixels are stored: in blocks, or each pixel a number of bits, with how to read one when it's drawn here. */
-type Encoding =
-    { kind: 'blocks'; format: BlockFormat | 'BC6H' | 'BC7'; bytes: number } | { kind: 'pixels'; bits: number; read?: (word: number, out: Uint8Array, at: number) => void } | { kind: 'unknown' };
+type Encoding = Stored | { kind: 'unknown' };
 
 /** Reads a pixel by its masks: each channel's bits, scaled to 8. A channel with no mask is 0, or 255 for alpha. */
 function byMasks(r: number, g: number, b: number, a: number, luminance: boolean) {
@@ -125,10 +116,8 @@ const parser: FormatParser = {
         const warnings: string[] = [];
         const headerSize = u32(4);
         if (headerSize !== 124) throw new Error(`This isn’t a DDS: its header says it’s ${n(headerSize)} bytes, not 124.`);
-        const flags = u32(8);
         const height = u32(12);
         const width = u32(16);
-        const pitch = u32(20);
         const depthField = u32(24);
         const mipField = u32(28);
         const pfSize = u32(76);
@@ -137,7 +126,6 @@ const parser: FormatParser = {
         const fourCCNumber = u32(84);
         const rgbBits = u32(88);
         const masks = [u32(92), u32(96), u32(100), u32(104)];
-        const caps = u32(108);
         const caps2 = u32(112);
         if (pfSize !== 32) warnings.push(`Its pixel format says it’s ${n(pfSize)} bytes, not 32.`);
         checkPixels(width, height, 'The texture');
@@ -228,7 +216,7 @@ const parser: FormatParser = {
             if (encoding.kind === 'pixels') return Math.ceil((w * encoding.bits) / 8) * h * d;
             return null;
         };
-        const surfaces: { label: string; at: number; size: number; width: number; height: number }[] = [];
+        const surfaces: Surface[] = [];
         let at = dataStart;
         let laidOut = encoding.kind !== 'unknown';
         for (let t = 0; t < textures && laidOut; t++) {
@@ -240,7 +228,7 @@ const parser: FormatParser = {
                 const h = Math.max(1, height >> m);
                 const d = Math.max(1, depth >> m);
                 const size = levelSize(w, h, d)!;
-                surfaces.push({ label: `${name ? `${name[0].toUpperCase()}${name.slice(1)}, l` : 'L'}evel ${m}`, at, size, width: w, height: h });
+                surfaces.push({ label: `${name ? `${name[0].toUpperCase()}${name.slice(1)}, l` : 'L'}evel ${m}`, at, size, width: w, height: h, depth: d });
                 at += size;
                 if (at > data.length) {
                     laidOut = false;
@@ -258,66 +246,27 @@ const parser: FormatParser = {
         }
 
         // The fields.
-        const flagText = (v: number, list: [number, string][]) =>
-            list
-                .filter(([bit]) => v & bit)
-                .map(([, name]) => name)
-                .join(', ') || 'none';
-        const header: Field[] = [
-            field('Size', 4, 4, headerSize, 'Always 124.'),
-            field('Flags', 8, 4, flagText(flags, FLAGS), 'Which fields count. Readers don’t rely on these: many writers leave some out.'),
-            field('Height', 12, 4, height),
-            field('Width', 16, 4, width),
-            field('Pitch or linear size', 20, 4, n(pitch), 'Bytes in a row (uncompressed) or in the top level (compressed); often left 0.'),
-            field('Depth', 24, 4, depthField, 'Slices, for a volume texture.'),
-            field('Mipmap count', 28, 4, mipField, 'Levels, each half the size of the one before, down to 1 × 1.'),
-            field('Reserved', 32, 44),
-            {
-                name: 'Pixel format',
-                offset: 76,
-                length: 32,
-                value: formatName,
-                children: [
-                    field('Size', 76, 4, pfSize, 'Always 32.'),
-                    field('Flags', 80, 4, `0x${pfFlags.toString(16)}`, '1: alpha; 2: alpha only; 4: a FourCC; 0x40: RGB; 0x200: YUV; 0x20000: luminance.'),
-                    field('FourCC', 84, 4, pfFlags & PF.FOURCC ? formatName : '(not used)', 'Which compressed or special format, as four letters (or a Direct3D 9 format number).'),
-                    field('Bits per pixel', 88, 4, rgbBits),
-                    field('Red mask', 92, 4, `0x${masks[0].toString(16)}`),
-                    field('Green mask', 96, 4, `0x${masks[1].toString(16)}`),
-                    field('Blue mask', 100, 4, `0x${masks[2].toString(16)}`),
-                    field('Alpha mask', 104, 4, `0x${masks[3].toString(16)}`),
-                ],
-            },
-            field('Caps', 108, 4, `0x${caps.toString(16)}`, '0x8: more than one surface; 0x1000: a texture; 0x400000: mipmaps.'),
-            field(
-                'Caps 2',
-                112,
-                4,
-                cubeOld ? `cube map (${faceNames.join(' ') || 'no faces'})` : volume ? 'volume' : `0x${caps2.toString(16)}`,
-                '0x200: a cube map, with a bit for each face; 0x200000: a volume.'
-            ),
-            field('Caps 3 and 4, reserved', 116, 12),
-        ];
-        const fields: Field[] = [field('Magic', 0, 4, 'DDS'), { name: 'Header', offset: 4, length: 124, value: `${n(width)} × ${n(height)}, ${formatName}`, children: header }];
-        if (dx10)
-            fields.push({
-                name: 'DX10 header',
-                offset: 128,
-                length: 20,
-                children: [
-                    field('DXGI format', 128, 4, `${DXGI[dxgi] ?? '?'} (${dxgi})`),
-                    field('Dimension', 132, 4, ['', '', '1D', '2D', '3D'][dimension] ?? dimension),
-                    field('Flags', 136, 4, cubeDx10 ? 'a cube map' : u32(136), '4: a cube map.'),
-                    field('Array size', 140, 4, arraySize, 'Textures in the array (cube maps: sets of six faces).'),
-                    field('Alpha mode', 144, 4, ['unknown', 'straight', 'premultiplied', 'opaque', 'custom'][u32(144) & 7] ?? u32(144)),
-                ],
-            });
-        const shown = surfaces.slice(0, MOST_SURFACES).map((s) => field(s.label, s.at, Math.min(s.size, data.length - s.at), `${n(s.width)} × ${n(s.height)}, ${bytesLabel(s.size)}`));
+        const r = new FieldReader(data, 0);
+        headerFields(r, formatName);
+        if (dx10) dx10Fields(r, DXGI);
+        const fields: Field[] = r.fields;
+        const budget = new Budget();
+        const shown = encoding.kind === 'unknown' ? [] : surfaces.slice(0, MOST_SURFACES).flatMap((x) => (x.at < data.length ? [surfaceFields(data, x, encoding, budget)] : []));
         if (surfaces.length > MOST_SURFACES) {
             const from = surfaces[MOST_SURFACES].at;
-            shown.push(field('More surfaces', from, end - from, `${n(surfaces.length - MOST_SURFACES)} more`));
+            if (from < end) shown.push(field('More surfaces', from, end - from, `${n(surfaces.length - MOST_SURFACES)} more`, 'More of them, not listed one by one.'));
         }
-        if (shown.length) fields.push({ name: 'Surfaces', offset: dataStart, length: end - dataStart, value: `${n(surfaces.length)}`, children: shown });
+        if (shown.length)
+            fields.push({
+                ...field(
+                    'Surfaces',
+                    dataStart,
+                    end - dataStart,
+                    n(surfaces.length),
+                    'The texture’s pictures: each size it’s kept in, from the largest, and each face or texture when there are several.'
+                ),
+                children: shown,
+            });
         else if (data.length > dataStart) fields.push(field('Pixel data', dataStart, data.length - dataStart, bytesLabel(data.length - dataStart), 'Its format isn’t one whose size is known here.'));
 
         // The picture: the top level of the first texture, or of each face.

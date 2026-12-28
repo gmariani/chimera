@@ -1,5 +1,3 @@
-import { notBrokenDown, type Budget, type FieldReader } from '../../core/field-reader';
-import type { Field } from '../../core/types';
 import { lcw, type DecodeInfo } from '../westwood/compression';
 import { cpsKind } from '../westwood/sniff';
 
@@ -74,15 +72,3 @@ export const stemOf = (name: string | null): string | null =>
         ?.split(/[\\/]/)
         .at(-1)
         ?.replace(/\.[^.]*$/, '') ?? null;
-
-/** Adds what `read` makes when there's room for more, or says the rest isn't broken down. Returns whether there was. */
-export function within(r: FieldReader, budget: Budget, end: number, rest: string, read: () => Field | null): boolean {
-    if (!budget.open) {
-        r.push(notBrokenDown(r.at, end - r.at, rest));
-        r.at = end;
-        return false;
-    }
-    const f = read();
-    if (f) budget.take(f);
-    return true;
-}

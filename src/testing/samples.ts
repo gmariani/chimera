@@ -3964,6 +3964,52 @@ function tgaRle(pixels: Uint8Array, size: number, width: number): number[] {
 }
 
 /**
+ * A PCX picture of indexed `pixels`, run-length encoded row by row: `bits` for each pixel in each of `planes` planes, the
+ * lowest bits in the first. `colors` are 8-bit RGB: up to 16 go in the header, 256 at the end. With 8 bits in 3 planes,
+ * `pixels` are RGB.
+ */
+export function pcxFile(pixels: Uint8Array, width: number, height: number, bits: number, planes: number, colors: Uint8Array, version = 5): Uint8Array {
+    const stride = Math.ceil((width * bits) / 16) * 2;
+    const few = bits * planes < 8;
+    const out: number[] = [
+        ...[10, version, 1, bits],
+        ...[0, 0, width - 1, height - 1, 72, 72].flatMap(u16),
+        ...Array.from({ length: 48 }, (_, i) => (few ? (colors[i] ?? 0) : 0)),
+        ...[0, planes],
+        ...[stride, 1, 0, 0].flatMap(u16),
+        ...new Array(54).fill(0),
+    ];
+    for (let y = 0; y < height; y++) {
+        const row = new Uint8Array(stride * planes);
+        for (let p = 0; p < planes; p++)
+            for (let x = 0; x < width; x++) {
+                if (bits === 8) row[p * stride + x] = pixels[(y * width + x) * planes + p];
+                else row[p * stride + Math.floor((x * bits) / 8)] |= ((pixels[y * width + x] >> (p * bits)) & ((1 << bits) - 1)) << (8 - bits - ((x * bits) % 8));
+            }
+        for (let i = 0; i < row.length;) {
+            let k = 1;
+            while (i + k < row.length && k < 63 && row[i + k] === row[i]) k++;
+            if (k > 1 || row[i] >= 0xc0) out.push(0xc0 | k);
+            out.push(row[i]);
+            i += k;
+        }
+    }
+    if (bits === 8 && planes === 1) out.push(0x0c, ...colors.subarray(0, 768));
+    return Uint8Array.from(out);
+}
+
+/** A PCX of 64 × 48 bands and stripes: 16 colors in 4 planes, as an EGA program kept them, or 256 colors. */
+function pcxSample(kind: 'planes' | '256'): Uint8Array {
+    const [width, height] = [64, 48];
+    const pal = Uint8Array.from(palette6(), (v) => (v << 2) | (v >> 4));
+    const pixels = Uint8Array.from({ length: width * height }, (_, i) => {
+        const [x, y] = [i % width, Math.floor(i / width)];
+        return kind === 'planes' ? (y < 32 ? x >> 2 : (x + y) & 15) : y < 16 ? x >> 2 : x * 2 + y * 2;
+    });
+    return kind === 'planes' ? pcxFile(pixels, width, height, 1, 4, pal) : pcxFile(pixels, width, height, 8, 1, pal);
+}
+
+/**
  * TGA pictures of the test card: 24-bit, uncompressed, rows from the bottom as most programs write them; or 32-bit,
  * run-length encoded, rows from the top, with TGA 2.0's extension area (author, software, date, a postage stamp, and
  * that its alpha is alpha) and footer.
@@ -5998,6 +6044,8 @@ export function samples(): Sample[] {
             about: 'TGA 2.0 picture: the test card with a checkered alpha, 32-bit, run-length encoded, rows from the top, with an extension area, a postage stamp and the footer',
             data: tgaSample('rle'),
         },
+        { name: 'picture-16.pcx', format: 'pcx', about: 'PCX picture: 16 colors in 4 planes of a bit each, as an EGA program kept them, its colors in the header', data: pcxSample('planes') },
+        { name: 'picture-256.pcx', format: 'pcx', about: 'PCX picture: 256 colors, its palette at the end', data: pcxSample('256') },
         { name: 'font-dune2000.fnt', format: 'fnt-d2k', about: 'Dune 2000 font: the letters of CHIMERA at their own codes, the leftover addresses as zeros', data: dune2000Font() },
         { name: 'graphics-dune2000.r8', format: 'r8', about: 'Dune 2000 graphics: frames with their own palette, the last one’s, 16-bit colors and the game’s palette', data: dune2000Graphics() },
         {

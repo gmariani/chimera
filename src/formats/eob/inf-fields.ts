@@ -1,7 +1,7 @@
 import { bytesLabel } from '../../core/bytes';
-import { Budget, FieldReader, glimpse, plural, quoted } from '../../core/field-reader';
+import { Budget, FieldReader, glimpse, plural, quoted, within } from '../../core/field-reader';
 import type { Field } from '../../core/types';
-import { CELL_NOTE, cellName, within } from './common';
+import { CELL_NOTE, cellName } from './common';
 import { facing, MODE_NOTE, modeName, MONSTER_NOTE, monsterName, quarter } from './monsters';
 import { INF_MONSTER, INF_MONSTERS, INF_TRIGGER, type InfLayout } from './sniff';
 

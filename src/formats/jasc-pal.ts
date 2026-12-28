@@ -10,6 +10,13 @@ import { readJascPalette } from './jasc-pal-sniff';
  * As the files have it: Jasc never published a description, and the layout is plain to read.
  */
 
+/** A line's color, or the line itself when it isn't one. */
+function colorWords(line: string): string {
+    const rgb = line.trim().split(/\s+/).map(Number);
+    if (rgb.length !== 3 || rgb.some((v) => !(v >= 0 && v <= 255))) return line.trim();
+    return `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')} (red ${rgb[0]}, green ${rgb[1]}, blue ${rgb[2]})`;
+}
+
 const parser: FormatParser = {
     parse(data) {
         const p = readJascPalette(data);
@@ -24,15 +31,18 @@ const parser: FormatParser = {
                 ['Depth', '8 bits per channel'],
             ],
             fields: [
-                field('Signature', p.lines[0].at, p.lines[0].length, 'JASC-PAL'),
-                field('Version', p.lines[1].at, p.lines[1].length, p.lines[1].text.trim(), 'Always 0100.'),
-                field('Color count', p.lines[2].at, p.lines[2].length, p.count),
+                field('Signature', p.lines[0].at, p.lines[0].length, 'JASC-PAL', 'Marks the file as a palette of Paint Shop Pro’s.'),
+                field('Version', p.lines[1].at, p.lines[1].length, p.lines[1].text.trim(), 'The version of the format: always 0100, for 1.0.'),
+                field('Color count', p.lines[2].at, p.lines[2].length, p.count, 'How many lines of colors follow.'),
                 {
                     name: 'Colors',
                     offset: p.lines[3]?.at ?? p.end,
                     length: p.end - (p.lines[3]?.at ?? p.end),
                     value: `${shown} colors`,
-                    children: p.lines.slice(3).map((l, i) => field(`Color ${i}`, l.at, l.length, l.text.trim())),
+                    note: 'The colors, one on each line. A picture’s pixel is a number in this list, counted from 0.',
+                    children: p.lines
+                        .slice(3)
+                        .map((l, i) => field(`Color ${i}`, l.at, l.length, colorWords(l.text), 'A color as red, green and blue, 0 to 255 each, written as text.', undefined, l.text.trim())),
                 },
             ],
             preview: { kind: 'palette', colors },
