@@ -31,6 +31,7 @@ import {
     STRENGTHS,
 } from './zip-fields';
 import { sniffZip } from './zip-sniff';
+import { stepBudget } from '../core/steps';
 import { spriteSequence } from './meg/sprite-sequence';
 
 /**
@@ -299,7 +300,8 @@ const parser: FormatParser = {
         // Each file's own header, compared with the directory; then its data, unpacked.
         const entries: Entry[] = [];
         const rows: TableRow[] = [];
-        const fileFields = new Listed(null);
+        const steps = stepBudget();
+        const fileFields = new Listed(null, undefined, { fields: 20_000, files: 3_000, steps });
         const locked = new Set<string>();
         let encrypted = 0;
         const budget = new Budget('Its files, unpacked');
@@ -364,7 +366,7 @@ const parser: FormatParser = {
                         ...field('Header', at, headerEnd - at, own.name, 'What the file is, and how it’s packed. The directory says the same again.', 'local file header'),
                         children: localHeader(data, at, headerEnd),
                     },
-                    ...(packedEnd > dataAt ? dataFields(data, dataAt, packedEnd, item) : []),
+                    ...(packedEnd > dataAt ? dataFields(data, dataAt, packedEnd, item, steps) : []),
                     ...(after
                         ? [
                               {
@@ -524,7 +526,7 @@ const parser: FormatParser = {
                             ...field('Header', at, dataAt - at, hidden.at(-1)!, 'What the file is, and how it’s packed.', 'local file header'),
                             children: localHeader(data, at, dataAt),
                         },
-                        ...(whole && packed ? dataFields(data, dataAt, shown, { flags, method, aes: 0 }) : []),
+                        ...(whole && packed ? dataFields(data, dataAt, shown, { flags, method, aes: 0 }, steps) : []),
                     ]
                 );
             }

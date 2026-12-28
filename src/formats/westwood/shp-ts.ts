@@ -3,6 +3,8 @@ import { bytesLabel, field } from '../../core/bytes';
 import { FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import type { FormatParser, IndexedImage } from '../../core/types';
+import { stepBudget, stepFields } from '../../core/steps';
+import { rowSteps } from './steps';
 import { decodeShpTs } from './shp-ts-frames';
 import { TS_REMAP } from './team-colors';
 
@@ -83,7 +85,8 @@ const parser: FormatParser = {
             );
         });
 
-        const blocks = new Listed(null);
+        const steps = stepBudget();
+        const blocks = new Listed(null, undefined, { fields: 20_000, files: Infinity, steps });
         for (const [at, users] of sharers(decoded.map((f) => (f.width && f.height ? f.offset : 0)))) {
             const f = decoded[users[0]];
             if (!at || f.end <= at) continue;
@@ -95,7 +98,7 @@ const parser: FormatParser = {
                     bytesLabel(f.end - at),
                     `${STORED[f.compression] ?? STORED[1]}${users.length > 1 ? ` Shared by frame${users.length > 2 ? 's' : ''} ${someOf(users.slice(1).map((u) => u + 1))}.` : ''}`
                 ),
-                () => []
+                () => (f.compression === 2 || f.compression === 3 ? stepFields(data, at, f.end, f.width * f.height, steps, (s) => rowSteps(s, f.width, f.height, f.compression === 3)) : [])
             );
         }
 

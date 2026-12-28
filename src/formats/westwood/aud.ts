@@ -3,6 +3,8 @@ import { FieldReader } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import { checkBytes } from '../../core/limits';
 import type { FormatParser } from '../../core/types';
+import { stepBudget, stepFields } from '../../core/steps';
+import { adpcmSteps } from './steps';
 import { decodeIma, decodeWestwood, wav } from './adpcm';
 
 /**
@@ -58,7 +60,8 @@ const parser: FormatParser = {
         const room = checkBytes(Math.min(outSize, most), 'The sound');
         const pcm = sixteen ? new Int16Array(room >> 1) : new Uint8Array(room);
         const state = { index: 0, sample: 0 };
-        const chunks = new Listed('More chunks', undefined, { fields: 25_000, files: 5_000 });
+        const steps = stepBudget();
+        const chunks = new Listed('More chunks', undefined, { fields: 25_000, files: 5_000, steps });
         let count = 0;
         let at = 12;
         // In samples (bytes for 8-bit sound).
@@ -108,7 +111,10 @@ const parser: FormatParser = {
                     r.u16('Packed size', 'CompressedSize', { show: bytesLabel, note: 'How long the sound in this chunk is here.' });
                     r.u16('Unpacked size', 'DecompressedSize', { show: bytesLabel, note: 'How long it is once unpacked.' });
                     r.u32('Mark', 'Magic', { hex: true, note: 'Always 0x0000DEAF, so a player can tell it’s at the start of a chunk.' });
+                    // Westwood's own scheme is in steps, unless the chunk is as long as what it holds: it's then as it is.
+                    const inSteps = compression === 1 && inFile !== chunkOut;
                     r.bytes('Sound', undefined, inFile, SOUND[compression]);
+                    if (inSteps && inFile) r.fields.at(-1)!.children = stepFields(data, start + 8, start + 8 + inFile, chunkOut, steps, adpcmSteps);
                     return r.fields;
                 }
             );

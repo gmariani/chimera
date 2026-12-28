@@ -2,6 +2,8 @@ import { Bytes, bytesLabel, field } from '../../core/bytes';
 import { FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import type { FormatParser, IndexedImage } from '../../core/types';
+import { stepBudget, stepFields } from '../../core/steps';
+import { lcwSteps } from './steps';
 import { format40, lcw } from './compression';
 import { WSA_HEADERS, wsaLayout } from './sniff';
 import { expandPalette, paletteField } from './vga';
@@ -39,7 +41,8 @@ const parser: FormatParser = {
         const room = largest + SLACK;
         const delta = new Uint8Array(Math.max(room, width * height * 2) + 1);
         const frames: IndexedImage[] = [];
-        const dataFields = new Listed('More frames');
+        const steps = stepBudget();
+        const dataFields = new Listed('More frames', undefined, { fields: 20_000, files: 3_000, steps });
         const tooBig: string[] = [];
         const overrun: string[] = [];
         let biggest = 0;
@@ -68,7 +71,7 @@ const parser: FormatParser = {
                     bytesLabel(end - start),
                     `The pixels that change from ${i ? `frame ${i}` : overPicture ? 'the picture it was made over' : 'a black screen'}, as an XOR of the two, packed with LCW. Unpacked, it’s ${bytesLabel(size)}.`
                 ),
-                () => []
+                () => stepFields(data, start, end, delta.length, steps, lcwSteps)
             );
         }
         if (loops) {
@@ -81,7 +84,7 @@ const parser: FormatParser = {
                     bytesLabel(offsets[count + 1] - offsets[count]),
                     `What changes from the last frame back to the first, so the animation can go round again. Unpacked, it’s ${bytesLabel(size)}.`
                 ),
-                () => []
+                () => stepFields(data, offsets[count], offsets[count + 1], delta.length, steps, lcwSteps)
             );
             if (offsets[0] !== 0 && !screen.every((v, i) => v === frames[0].pixels[i])) {
                 const loopData = data.subarray(offsets[count], offsets[count + 1]);

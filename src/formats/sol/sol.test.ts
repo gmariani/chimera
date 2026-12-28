@@ -11,14 +11,14 @@ const summary = (r: Parsed, key: string) => r.summary.find(([k]) => k === key)?.
 /** The values table, as [where, type, what it holds]. */
 const rows = (r: Parsed) => (r.preview?.kind === 'table' ? r.preview.rows.map((x) => [x.cells.path, x.cells.type, x.cells.value]) : []);
 const covered = (r: Parsed) => r.fields.reduce((n, f) => n + f.length, 0);
-/** Each byte in exactly one field without children, and each field inside its parent: what the Structure view needs. */
+/** Each byte in exactly one field without children, and each field inside its parent: what the Structure view needs. Deflate's codes share bytes, and their own tests check them. */
 function marked(r: Parsed, length: number) {
     const hits = new Uint8Array(length);
     const outside: string[] = [];
     const walk = (list: Field[], parent: Field | null) => {
         for (const f of list) {
             if (parent && (f.offset < parent.offset || f.offset + f.length > parent.offset + parent.length)) outside.push(f.name);
-            if (f.children?.length) walk(f.children, f);
+            if (f.children?.length && !/^Block \d/.test(f.children[0].name)) walk(f.children, f);
             else for (let i = f.offset; i < f.offset + f.length; i++) hits[i]++;
         }
     };

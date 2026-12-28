@@ -1,5 +1,8 @@
 import { bytesLabel, field } from '../../core/bytes';
+import type { Unpacked } from '../../core/deflate-steps';
+import type { Budget as StepBudget } from '../../core/field-reader';
 import type { Field } from '../../core/types';
+import { zlibFields } from '../../core/zlib-fields';
 import type { TagContext } from '../flv/fields';
 import type { Flag } from '../pe-fields';
 import { append } from '../../core/math';
@@ -16,6 +19,8 @@ import { type Budget, h, n, notBrokenDown, PastEnd, pixels, plural, type Problem
 export interface Movie {
     version: number;
     budget: Budget;
+    /** The room for the codes of what's compressed in it. */
+    steps: StepBudget;
     problems: Problems;
     /** Fonts by ID: how many glyphs, and each glyph's character (when a code table gives them). */
     fonts: Map<number, { glyphs: number; codes?: number[]; wide?: boolean; name?: string }>;
@@ -857,42 +862,7 @@ export function textRecords(r: SwfReader, m: Movie, two: boolean, glyphBits: num
 }
 
 /** A zlib stream (RFC 1950): its two-byte header, the deflate data, and the Adler-32 check of what it inflates to. */
-export function zlibFields(data: Uint8Array, at: number, length: number, name: string, term: string | undefined, note: string, ends?: number): Field {
-    const children: Field[] = [];
-    if (length >= 6 && (data[at] & 15) === 8 && ((data[at] << 8) | data[at + 1]) % 31 === 0) {
-        const cmf = data[at];
-        const flg = data[at + 1];
-        const levels = ['Fastest', 'Fast', 'Default', 'Best'];
-        children.push({
-            ...field(
-                'zlib header',
-                at,
-                2,
-                `Deflate, ${levels[flg >> 6].toLowerCase()} compression`,
-                'Two bytes that start every zlib stream (RFC 1950): how it’s compressed, and a check that this is one.',
-                'CMF, FLG'
-            ),
-            children: [
-                field('Compression method', at, 1, 'Deflate', 'The low 4 bits of the first byte: 8 is deflate.', 'CM', cmf & 15),
-                field(
-                    'Window size',
-                    at,
-                    1,
-                    bytesLabel(2 ** ((cmf >> 4) + 8)),
-                    'The high 4 bits of the first byte: how far back the compressor could refer, as 2 to the power of (this + 8).',
-                    'CINFO',
-                    cmf >> 4
-                ),
-                field('Check bits', at + 1, 1, n(flg & 31), 'The low 5 bits of the second byte, which make the two bytes a multiple of 31.', 'FCHECK', flg & 31),
-                field('Preset dictionary', at + 1, 1, yesNo((flg >> 5) & 1), 'Bit 5 of the second byte: whether a dictionary must be loaded before inflating.', 'FDICT', (flg >> 5) & 1),
-                field('Compression level', at + 1, 1, levels[flg >> 6], 'The top 2 bits of the second byte: how hard the compressor tried. Only for information.', 'FLEVEL', flg >> 6),
-            ],
-        });
-        const stop = ends !== undefined && ends >= 2 && ends + 4 <= length ? ends : length - 4;
-        children.push(field('Deflate data', at + 2, stop - 2, bytesLabel(stop - 2), 'The data, compressed with deflate (RFC 1951).', 'compressed data'));
-        const adler = ((data[at + stop] << 24) | (data[at + stop + 1] << 16) | (data[at + stop + 2] << 8) | data[at + stop + 3]) >>> 0;
-        children.push(field('Adler-32', at + stop, 4, h(adler, 8), 'A check of the inflated data, big-endian: inflating it must give the same.', 'ADLER32'));
-        if (stop + 4 < length) children.push(field('After the zlib stream', at + stop + 4, length - stop - 4, bytesLabel(length - stop - 4), 'Bytes after the stream’s end.'));
-    }
+export function zlibField(data: Uint8Array, at: number, length: number, name: string, term: string | undefined, note: string, steps: StepBudget, options?: { known?: Unpacked; most?: number }): Field {
+    const children = zlibFields(data, at, length, steps, options);
     return { ...field(name, at, length, bytesLabel(length), note, term), children: children.length ? children : undefined };
 }

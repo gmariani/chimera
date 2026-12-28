@@ -1,5 +1,7 @@
 import { Bytes, bytesLabel, field } from '../core/bytes';
 import type { Field, FormatParser } from '../core/types';
+import { stepBudget, stepFields } from '../core/steps';
+import { bitmapRleSteps } from './bitmap-steps';
 import { sniffBmp } from './bmp-sniff';
 import { decodeDib, dibColors, dibHeader, dibMasks, pixelsNote } from './dib';
 
@@ -141,6 +143,7 @@ const parser: FormatParser = {
                 ['Rows', `${d.height.toLocaleString('en-US')}, ${topDown ? 'the top row first' : 'the bottom row first'}`],
             ];
         }
+        if (d.compression) pixels.children = stepFields(data, offset, pixelsEnd, d.width * d.height, stepBudget(), (s) => bitmapRleSteps(s, d.compression === 1 ? 8 : 4), Infinity);
         fields.push(pixels);
         warnings.push(...d.problems);
         if (important > d.colors && d.colors) warnings.push(`It says ${important} colors are important, but it has only ${d.colors}.`);

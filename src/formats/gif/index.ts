@@ -1,6 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
 import type { Field, FormatParser, Preview } from '../../core/types';
 import { checkPixels, TooBig } from '../../core/limits';
+import { lzwSteps } from '../../core/lzw-steps';
+import { stepBudget, stepFields } from '../../core/steps';
 import { append } from '../../core/math';
 
 /**
@@ -385,6 +387,7 @@ const parser: FormatParser = {
         let ended = false;
         let images = 0;
         let subBlockBudget = SUB_BLOCK_FIELDS;
+        const steps = stepBudget();
 
         /** Sub-blocks from `start`: their bytes joined, and where they end (after the 0 that closes them). */
         const subBlocks = (start: number): { bytes: Uint8Array; end: number; count: number; complete: boolean } => {
@@ -408,7 +411,10 @@ const parser: FormatParser = {
         };
 
         /** The sub-blocks from `start` to `end` as fields, each its size and its bytes, and the terminator after them. */
-        const subBlockFields = (start: number, end: number, what: string): Field[] => {
+        const subBlockFields = (start: number, end: number, what: string, codes: Field[] = []): Field[] => {
+            // Where the sub-block's bytes are in all of them joined, which is where the codes are placed.
+            let joined = 0;
+            let c = 0;
             const out: Field[] = [];
             let p = start;
             let k = 0;
@@ -427,6 +433,21 @@ const parser: FormatParser = {
                 if (rest === null && (k >= SUB_BLOCKS_LISTED || subBlockBudget <= 0)) rest = p;
                 if (rest === null) {
                     subBlockBudget--;
+                    const values = f('Data', p + 1, length - 1, bytesLabel(length - 1), undefined, 'Data Values');
+                    const inside: Field[] = [];
+                    const to = joined + length - 1;
+                    while (c < codes.length && codes[c].offset < to) {
+                        const code = codes[c];
+                        const [a, z] = [Math.max(code.offset, joined), Math.min(code.offset + code.length, to)];
+                        // Sub-blocks cut the codes wherever they fall, so one can start in one and end in the next.
+                        const whole = z - a === code.length;
+                        // One that's nothing but what isn't broken down says so by its size alone.
+                        if (z > a && !(code.name === 'Not broken down' && a === joined))
+                            inside.push({ ...code, name: whole ? code.name : `${code.name} (part)`, offset: p + 1 + a - joined, length: z - a });
+                        if (code.offset + code.length > to) break;
+                        c++;
+                    }
+                    joined = to;
                     out.push({
                         name: `Sub-block ${k + 1}`,
                         offset: p,
@@ -436,7 +457,7 @@ const parser: FormatParser = {
                         term: 'Data Sub-block',
                         children: [
                             f('Size', p, 1, bytesLabel(size), 'How many bytes follow in this sub-block, 1 to 255.', 'Block Size', size),
-                            f('Data', p + 1, length - 1, bytesLabel(length - 1), undefined, 'Data Values'),
+                            inside.length ? { ...values, children: inside } : values,
                         ],
                     });
                 }
@@ -665,6 +686,12 @@ const parser: FormatParser = {
                     });
                 pending = null;
                 const p = start + 9;
+                const codes =
+                    list && minCodeSize >= 1 && minCodeSize <= 11 && steps.open
+                        ? stepFields(body.bytes, 0, body.bytes.length, w * h, steps, (s) =>
+                              lzwSteps(s, { bits: minCodeSize, highFirst: false, early: false, clear: 'Clear code', end: 'End of Information code', value: 'Color' })
+                          )
+                        : [];
                 if (list)
                     blockFields.push({
                         name: `Frame ${images}`,
@@ -753,7 +780,7 @@ const parser: FormatParser = {
                                 value: `${bytesLabel(body.bytes.length)} in ${plural(body.count, 'sub-block')}`,
                                 note: `The pixels' color numbers, row by row, compressed with LZW, then cut into sub-blocks of up to 255 bytes.`,
                                 term: 'Image Data',
-                                children: subBlockFields(minAt + 1, at, 'the pixels'),
+                                children: subBlockFields(minAt + 1, at, 'the pixels', codes),
                             },
                         ],
                     });

@@ -1,7 +1,8 @@
 import { bytesLabel, field, fileTime, hex } from '../core/bytes';
 import { crc32 } from '../core/crc32';
 import { dosAttributes, dosDate, dosTime, WINDOWS_ATTRIBUTES } from '../core/dos-fields';
-import { type BitPart, FieldReader, glimpse, h, n, plural, quoted, type Shown } from '../core/field-reader';
+import { deflateFields } from '../core/deflate-steps';
+import { type BitPart, type Budget, FieldReader, glimpse, h, n, plural, quoted, type Shown } from '../core/field-reader';
 import type { Field } from '../core/types';
 import { dosText } from './westwood/dune2-text';
 
@@ -423,7 +424,7 @@ const CIPHERS: Record<number, string> = {
 };
 
 /** What an encrypted or LZMA file's data starts and ends with, and the data between. */
-export function dataFields(data: Uint8Array, at: number, end: number, item: { flags: number; method: number; aes: number }): Field[] {
+export function dataFields(data: Uint8Array, at: number, end: number, item: { flags: number; method: number; aes: number }, steps: Budget): Field[] {
     const r = new ZipReader(data, at, end);
     let what = item.method ? `The file, packed: ${methodName(item.method)}.` : 'The file as it is: it isn’t packed.';
     let trailer = 0;
@@ -454,7 +455,11 @@ export function dataFields(data: Uint8Array, at: number, end: number, item: { fl
             r.u32('Dictionary', 'LZMA Properties Data', { note: 'How far back a repeat can reach.', show: bytesLabel });
         } else r.bytes('Properties', 'LZMA Properties Data', Math.min(size, r.room), 'How the codes are worked out.');
     }
-    if (r.room > trailer) r.bytes('File’s data', 'file data', r.room - trailer, what);
+    if (r.room > trailer) {
+        const [from, to] = [r.at, end - trailer];
+        r.bytes('File’s data', 'file data', to - from, what);
+        if (item.method === 8 && !(item.flags & 1)) r.fields.at(-1)!.children = deflateFields(data, from, to, steps);
+    }
     if (trailer) r.bytes('Authentication code', 'Authentication code', trailer, 'A checksum only the password’s holder can make (HMAC-SHA1, cut to 10 bytes): it shows the data hasn’t been changed.');
     return r.fields;
 }

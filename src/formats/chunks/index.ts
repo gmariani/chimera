@@ -1,8 +1,10 @@
 import { bytesLabel, field, formatSize, hex } from '../../core/bytes';
-import { inflate } from '../../core/inflate';
+import { type Ends, inflate } from '../../core/inflate';
+import { stepBudget } from '../../core/steps';
 import type { Field, FormatParser, Parsed } from '../../core/types';
 import { sniffCompressedChunks } from './sniff';
 import { append } from '../../core/math';
+import { zlibFields } from '../../core/zlib-fields';
 
 /**
  * Petroglyph's compiled data in the Remastered Collection (.bui UI layouts, and
@@ -313,7 +315,10 @@ function parseCompressed(data: Uint8Array, name: string | null): Parsed {
 
     let unpacked: Uint8Array;
     try {
-        unpacked = inflate(data.subarray(HEADER));
+        const ends: Ends = { blocks: [] };
+        unpacked = inflate(data.subarray(HEADER), 0, undefined, { ends });
+        const parts = zlibFields(data, HEADER, data.length - HEADER, stepBudget(), { known: { ends, out: unpacked, from: HEADER }, most: Infinity });
+        if (parts.length) fields[1].children = parts;
     } catch (e) {
         base.warnings.push(`The data wouldn't uncompress: ${e instanceof Error ? e.message : e}`);
         return base;

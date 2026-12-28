@@ -120,8 +120,10 @@ describe('the generated palette PNG', () => {
         expect(termed(first.children!, 'CINFO')?.value).toBe('32 KB');
         expect(termed(first.children!, 'FCHECK')?.value).toBe('1 (correct)');
         expect(termed(second.children!, 'ADLER32')?.value).toMatch(/^0x[0-9A-F]{8} \(correct\)$/);
-        // Every byte is in exactly one leaf.
-        const leaves = flat(parsed.fields).filter((f) => !f.children?.length);
+        expect(termed(first.children!, 'BTYPE')).toBeDefined();
+        // Every byte is in exactly one leaf, but for the Deflate codes, which start and end inside bytes.
+        const whole = (list: Field[]): Field[] => list.map((f) => ({ ...f, children: f.term === 'compressed data' ? undefined : f.children && whole(f.children) }));
+        const leaves = flat(whole(parsed.fields)).filter((f) => !f.children?.length);
         const covered = new Uint8Array(data.length);
         for (const f of leaves)
             if (f.term !== 'CM' && f.term !== 'CINFO' && f.term !== 'FDICT' && f.term !== 'FLEVEL' && f.term !== 'FCHECK') for (let i = f.offset; i < f.offset + f.length; i++) covered[i]++;

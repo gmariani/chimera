@@ -1,5 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
-import { adler32, inflate } from '../../core/inflate';
+import { deflateFields, pieceOf } from '../../core/deflate-steps';
+import type { Budget as StepBudget } from '../../core/field-reader';
+import { adler32, type Ends, inflate } from '../../core/inflate';
 import { lzmaProperties, unlzma } from '../../core/lzma';
 import { Budget, MAX_BYTES, TooBig } from '../../core/limits';
 import type { Field } from '../../core/types';
@@ -32,9 +34,9 @@ const hex = (v: number, digits: number) => `0x${v.toString(16).toUpperCase().pad
  * they aren't. `budget` is what all the byte arrays of a file may come to; past it, or past what one may, `tooBig` is
  * told, and the array is left as it is.
  */
-export function unpackByteArray(bytes: Uint8Array, at: number, budget: Budget, tooBig: (message: string) => void): Unpacked | null {
+export function unpackByteArray(bytes: Uint8Array, at: number, budget: Budget, steps: StepBudget, tooBig: (message: string) => void): Unpacked | null {
     try {
-        const found = zlib(bytes, at) ?? lzma(bytes, at) ?? deflate(bytes, at);
+        const found = zlib(bytes, at, steps) ?? lzma(bytes, at) ?? deflate(bytes, at, steps);
         if (found) budget.take(found.data.length);
         return found;
     } catch (e) {
@@ -53,13 +55,13 @@ function attempt<T>(f: () => T): T | null {
     }
 }
 
-function zlib(bytes: Uint8Array, at: number): Unpacked | null {
+function zlib(bytes: Uint8Array, at: number, steps: StepBudget): Unpacked | null {
     if (bytes.length < 7) return null;
     const cmf = bytes[0];
     const flg = bytes[1];
     // CM 8 (deflate), a window of at most 32 KB, no preset dictionary (Flash never uses one), and the check.
     if ((cmf & 0x0f) !== 8 || cmf >> 4 > 7 || flg & 0x20 || ((cmf << 8) | flg) % 31) return null;
-    const ends: { at?: number } = {};
+    const ends: Ends = { blocks: [] };
     const data = attempt(() => inflate(bytes, 0, MAX_BYTES, { ends }));
     if (!data || ends.at !== bytes.length - 4) return null;
     const said = ((bytes[bytes.length - 4] << 24) | (bytes[bytes.length - 3] << 16) | (bytes[bytes.length - 2] << 8) | bytes[bytes.length - 1]) >>> 0;
@@ -88,14 +90,17 @@ function zlib(bytes: Uint8Array, at: number): Unpacked | null {
                 'FLG',
                 hex(flg, 2)
             ),
-            field(
-                'Compressed data',
-                at + 2,
-                bytes.length - 6,
-                `${bytesLabel(bytes.length - 6)}, ${bytesLabel(data.length)} inflated`,
-                'The deflate data (RFC 1951): the bytes as they were before they were compressed, under Contents.',
-                'compressed data'
-            ),
+            {
+                ...field(
+                    'Compressed data',
+                    at + 2,
+                    bytes.length - 6,
+                    `${bytesLabel(bytes.length - 6)}, ${bytesLabel(data.length)} inflated`,
+                    'The deflate data (RFC 1951): the bytes as they were before they were compressed, under Contents.',
+                    'compressed data'
+                ),
+                children: pieceOf(deflateFields(bytes, 2, bytes.length - 4, steps, { known: { ends, out: data, from: 0 } }), 0, bytes.length, at),
+            },
             field(
                 'Adler-32',
                 at + bytes.length - 4,
@@ -109,9 +114,9 @@ function zlib(bytes: Uint8Array, at: number): Unpacked | null {
     };
 }
 
-function deflate(bytes: Uint8Array, at: number): Unpacked | null {
+function deflate(bytes: Uint8Array, at: number, steps: StepBudget): Unpacked | null {
     if (!bytes.length) return null;
-    const ends: { at?: number } = {};
+    const ends: Ends = { blocks: [] };
     const data = attempt(() => inflate(bytes, 0, MAX_BYTES, { raw: true, ends }));
     // Deflate has no header or check to tell it by, so the whole array must be one deflate stream that ends at its end.
     if (!data?.length || ends.at !== bytes.length) return null;
@@ -119,13 +124,16 @@ function deflate(bytes: Uint8Array, at: number): Unpacked | null {
         kind: 'deflate',
         data,
         fields: [
-            field(
-                'Compressed data',
-                at,
-                bytes.length,
-                `${bytesLabel(bytes.length)}, ${bytesLabel(data.length)} inflated`,
-                'Raw deflate data (RFC 1951), with no header or check: what ByteArray.compress("deflate") writes. Nothing says it’s deflate, but the whole array inflates, to its last byte. What it inflates to is under Contents.'
-            ),
+            {
+                ...field(
+                    'Compressed data',
+                    at,
+                    bytes.length,
+                    `${bytesLabel(bytes.length)}, ${bytesLabel(data.length)} inflated`,
+                    'Raw deflate data (RFC 1951), with no header or check: what ByteArray.compress("deflate") writes. Nothing says it’s deflate, but the whole array inflates, to its last byte. What it inflates to is under Contents.'
+                ),
+                children: pieceOf(deflateFields(bytes, 0, bytes.length, steps, { known: { ends, out: data, from: 0 } }), 0, bytes.length, at),
+            },
         ],
     };
 }

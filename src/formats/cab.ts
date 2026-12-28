@@ -1,9 +1,11 @@
 import { Bytes, bytesLabel, dosDateTime, field, fillGaps, hex } from '../core/bytes';
 import { dosAttributes, dosDate, dosTime } from '../core/dos-fields';
+import { deflateFields } from '../core/deflate-steps';
 import { type BitPart, FieldReader, h, n } from '../core/field-reader';
 import { inflate } from '../core/inflate';
 import { checkBytes } from '../core/limits';
-import { Listed } from '../core/listed';
+import { Listed, type Room } from '../core/listed';
+import { stepBudget } from '../core/steps';
 import type { Entry, Field, FormatParser, TableRow } from '../core/types';
 import { sniffCab } from './cab-sniff';
 import { readSignature, signedBy } from './pkcs7';
@@ -292,7 +294,8 @@ const parser: FormatParser = {
         const unpacked: (Uint8Array | null)[] = [];
         let total = 0;
         let badSums = 0;
-        let room = { fields: 20_000, files: 3_000 };
+        const steps = stepBudget();
+        let room: Room = { fields: 20_000, files: 3_000, steps };
         // Every block is one folder's: folders sharing blocks would have them read over and over.
         let visited = 0;
         for (const [i, f] of folders.entries()) {
@@ -343,6 +346,7 @@ const parser: FormatParser = {
                         if (method === 1 && packed > 2 && bytes[0] === 0x43 && bytes[1] === 0x4b) {
                             w.fixed('Mark', 'MSZIP signature', 2, 'Always “CK”, for Phil Katz, who made ZIP: it starts every MSZIP block.');
                             w.bytes('Data', 'Compressed data', packed - 2, 'The block’s data, in Deflate. A repeat can reach back into the blocks before.');
+                            w.fields.at(-1)!.children = deflateFields(data, at + 2, at + packed, steps, { dictionary: history });
                         } else w.bytes('Data', 'ab', packed, method ? `The block’s data, packed with ${COMPRESSION[method] ?? 'a method that isn’t known'}.` : 'The block’s data, as it is.');
                         return w.fields;
                     }

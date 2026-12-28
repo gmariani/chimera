@@ -1,9 +1,11 @@
 import { laidOut, sharers, someOf } from '../../core/blocks';
 import { Bytes, bytesLabel, field } from '../../core/bytes';
-import { FieldReader, n } from '../../core/field-reader';
+import { type Budget as FieldBudget, FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import type { FormatParser, IndexedImage } from '../../core/types';
 import { lcw } from './compression';
+import { stepBudget, stepFields } from '../../core/steps';
+import { lcwSteps, zeroRunSteps } from './steps';
 import { shpD2Offsets } from './sniff';
 import { Budget, pixelBuffer } from '../../core/limits';
 
@@ -30,7 +32,7 @@ function unzero(src: Uint8Array, dest: Uint8Array): void {
 }
 
 /** What's in a frame. */
-function frameParts(data: Uint8Array, at: number, length: number) {
+function frameParts(data: Uint8Array, at: number, length: number, steps: FieldBudget) {
     const r = new FieldReader(data, at);
     const flags = r.bits(
         'Options',
@@ -44,10 +46,10 @@ function frameParts(data: Uint8Array, at: number, length: number) {
         'How the picture is stored.'
     );
     r.u8('Rows', 'Slices', { note: 'How many rows were packed: the height again.' });
-    r.u16('Width', 'Width', { note: 'In pixels.' });
-    r.u8('Height', 'Height', { note: 'In pixels.' });
+    const width = r.u16('Width', 'Width', { note: 'In pixels.' });
+    const height = r.u8('Height', 'Height', { note: 'In pixels.' });
     r.u16('Size', 'Filesize', { show: bytesLabel, note: 'How long the frame is in the file, this header included.' });
-    r.u16('Unpacked size', 'ZeroCompressedSize', { show: bytesLabel, note: 'How long the pixels are once LCW is undone, with the runs of see-through pixels still packed.' });
+    const unpackedSize = r.u16('Unpacked size', 'ZeroCompressedSize', { show: bytesLabel, note: 'How long the pixels are once LCW is undone, with the runs of see-through pixels still packed.' });
     if (flags & FLAG_REMAP) {
         const colors = flags & FLAG_VARIABLE_REMAP ? r.u8('Colors in the table', 'RemapSize', { note: 'How many colors the table after this has.' }) : 16;
         const list = Array.from(data.subarray(r.at, r.at + colors));
@@ -64,13 +66,19 @@ function frameParts(data: Uint8Array, at: number, length: number) {
         );
         r.at += colors;
     }
-    if (at + length > r.at)
-        r.bytes(
-            'Pixels',
-            undefined,
-            at + length - r.at,
-            `The picture, ${flags & FLAG_NOT_LCW ? 'with only its runs of see-through pixels packed' : 'packed with LCW, and before that its runs of see-through pixels packed'}: a 0 and how many.`
-        );
+    if (at + length > r.at) {
+        const packed = !(flags & FLAG_NOT_LCW);
+        r.push({
+            ...field(
+                'Pixels',
+                r.at,
+                at + length - r.at,
+                bytesLabel(at + length - r.at),
+                `The picture, ${packed ? 'packed with LCW, and before that its runs of see-through pixels packed' : 'with only its runs of see-through pixels packed'}: a 0 and how many.`
+            ),
+            children: stepFields(data, r.at, at + length, packed ? unpackedSize : width * height, steps, (s) => (packed ? lcwSteps(s) : zeroRunSteps(s))),
+        });
+    }
     return r.fields;
 }
 
@@ -83,7 +91,8 @@ const parser: FormatParser = {
         const wide = b.u16(4) === 0;
         const size = wide ? 4 : 2;
         const frames: IndexedImage[] = [];
-        const blocks = new Listed(null);
+        const steps = stepBudget();
+        const blocks = new Listed(null, undefined, { fields: 20_000, files: Infinity, steps });
         const users = sharers(offsets.slice(0, count));
         const warnings: string[] = [];
         const budget = new Budget('The frames');
@@ -127,7 +136,7 @@ const parser: FormatParser = {
                     `${width} × ${height}`,
                     `One picture: its size, then its pixels.${same.length > 1 ? ` Frame${same.length > 2 ? 's' : ''} ${someOf(same.slice(1).map((v) => v + 1))} ${same.length > 2 ? 'are' : 'is'} the same picture.` : ''}`
                 ),
-                () => frameParts(data, at, frameSize)
+                () => frameParts(data, at, frameSize, steps)
             );
         }
 

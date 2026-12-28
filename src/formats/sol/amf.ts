@@ -43,6 +43,7 @@
 
 import { bytesLabel, field } from '../../core/bytes';
 import { Budget } from '../../core/limits';
+import { stepBudget } from '../../core/steps';
 import type { Field } from '../../core/types';
 import { COMPRESSION, unpackByteArray, unpackedText, type Unpacked } from './byte-array';
 
@@ -134,6 +135,8 @@ export class AmfReader {
     notes = new Set<string>();
     /** What the file's compressed byte arrays may come to, uncompressed, in all. */
     private unpacking = new Budget('The byte arrays, uncompressed,');
+    /** The room for their codes. */
+    private steps = stepBudget();
     /** AMF0's table of values read, and the rule it's numbered by. */
     private table0: (AmfValue | null)[] = [];
     // AMF3's tables, one set for the whole file.
@@ -787,7 +790,7 @@ export class AmfReader {
                 this.pos += n;
                 v.type = 'Byte array';
                 v.text = bytesLabel(n);
-                const u = unpackByteArray(v.bytes, q, this.unpacking, (m) =>
+                const u = unpackByteArray(v.bytes, q, this.unpacking, this.steps, (m) =>
                     this.notes.add(`The byte array at ${path || 'the top'} is shown only as saved, not uncompressed: ${m.charAt(0).toLowerCase()}${m.slice(1)}`)
                 );
                 if (u) {

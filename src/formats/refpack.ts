@@ -1,6 +1,8 @@
 import { bytesLabel, field } from '../core/bytes';
 import { FieldReader } from '../core/field-reader';
 import { refPackHeader, unRefPack } from '../core/refpack';
+import { stepBudget, stepFields } from '../core/steps';
+import { refPackSteps } from './refpack-steps';
 import { sniffRefPack, wrapping } from './refpack-sniff';
 import type { FormatParser } from '../core/types';
 import { detect, extensionOf } from './index';
@@ -66,13 +68,16 @@ const parser: FormatParser = {
             fields: [
                 ...(w.ear ? [{ ...field('Wrapping', 0, 8, 'EAR', 'What Generals puts before a packed file, so it can tell one.'), children: wrap.fields }] : []),
                 { ...field('Header', w.start, header.start - w.start, bytesLabel(header.size), 'How the data is packed, and how big it is unpacked.'), children: r.fields },
-                field(
-                    'Packed data',
-                    header.start,
-                    result.read - header.start,
-                    bytesLabel(result.read - header.start),
-                    'Commands, one after another: each gives a few bytes as they are, then says to copy some from what’s already unpacked. The last one ends the file.'
-                ),
+                {
+                    ...field(
+                        'Packed data',
+                        header.start,
+                        result.read - header.start,
+                        bytesLabel(result.read - header.start),
+                        'Commands, one after another: each gives a few bytes as they are, then says to copy some from what’s already unpacked. The last one ends the file.'
+                    ),
+                    children: stepFields(data, header.start, result.read, header.size, stepBudget(), refPackSteps, Infinity),
+                },
             ],
             entries: [{ name, label: name, offset: header.start, size: result.data.length, data: result.data, meta: { Packed: bytesLabel(result.read - header.start) } }],
             // Past the end command is nothing the stream has; the usual checks look at it.

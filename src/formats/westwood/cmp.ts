@@ -2,6 +2,8 @@ import { Bytes, bytesLabel, field } from '../../core/bytes';
 import { FieldReader } from '../../core/field-reader';
 import type { FormatParser } from '../../core/types';
 import { type DecodeInfo, westwoodLzw, westwoodRle } from './compression';
+import { stepBudget, stepFields } from '../../core/steps';
+import { rleSteps, westwoodLzwSteps } from './steps';
 import { CMP_TYPES } from './sniff';
 import { egaPalette } from './vga';
 
@@ -107,13 +109,24 @@ const parser: FormatParser = {
             ],
             fields: [
                 ...r.fields,
-                field(
-                    'Pixels',
-                    type.header,
-                    end - type.header,
-                    bytesLabel(end - type.header),
-                    `The picture, packed with ${type.method === 'rle' ? 'runs of one value (RLE)' : `LZW, in codes of up to ${type.method === 'lzw12' ? 12 : 14} bits`}. Unpacked, it’s ${bytesLabel(written)}: ${type.bits === 8 ? 'a byte per pixel' : 'two pixels per byte, the left one in the high half'}${type.down ? ', down each column in turn' : ''}.`
-                ),
+                {
+                    ...field(
+                        'Pixels',
+                        type.header,
+                        end - type.header,
+                        bytesLabel(end - type.header),
+                        `The picture, packed with ${type.method === 'rle' ? 'runs of one value (RLE)' : `LZW, in codes of up to ${type.method === 'lzw12' ? 12 : 14} bits`}. Unpacked, it’s ${bytesLabel(written)}: ${type.bits === 8 ? 'a byte per pixel' : 'two pixels per byte, the left one in the high half'}${type.down ? ', down each column in turn' : ''}.`
+                    ),
+                    children: stepFields(
+                        data,
+                        type.header,
+                        end,
+                        size,
+                        stepBudget(),
+                        (s) => (type.method === 'rle' ? rleSteps(s, type.littleEndian === true) : westwoodLzwSteps(s, type.method === 'lzw12' ? 12 : 14)),
+                        Infinity
+                    ),
+                },
             ],
             preview: { kind: 'images', frames: [{ width: WIDTH, height: HEIGHT, pixels }], palette: type.bits === 4 ? egaPalette() : undefined },
             end,

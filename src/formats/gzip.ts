@@ -1,6 +1,8 @@
 import { bytesLabel, field } from '../core/bytes';
 import { crc32 } from '../core/crc32';
-import { inflate } from '../core/inflate';
+import { deflateFields } from '../core/deflate-steps';
+import { type Ends, inflate } from '../core/inflate';
+import { stepBudget } from '../core/steps';
 import type { Entry, Field, FormatParser } from '../core/types';
 
 /**
@@ -48,6 +50,7 @@ const parser: FormatParser = {
         const warnings: string[] = [];
         const fields: Field[] = [];
         const parts: Uint8Array[] = [];
+        const steps = stepBudget();
         let firstName: string | null = null;
         let at = 0;
         let member = 0;
@@ -162,12 +165,17 @@ const parser: FormatParser = {
                 );
                 at += 2;
             }
-            const ends: { at?: number } = {};
+            const ends: Ends = { blocks: [] };
             const partial: { problem?: string } = {};
             const out = inflate(data.subarray(at), 0, undefined, { raw: true, ends, partial });
+            // The first member may take all the room: there's seldom another.
+            const packed = (length: number, value: string): Field => ({
+                ...field('Compressed data', at, length, value, 'The file, compressed with Deflate (RFC 1951): blocks, each packed in its own way.', 'compressed blocks'),
+                children: deflateFields(data, at, at + length, steps, { known: { ends, out, from: at }, most: Infinity }),
+            });
             if (partial.problem || ends.at === undefined) {
                 warnings.push(`Member ${member + 1}’s compressed data is damaged: ${partial.problem ?? 'it never ends'} What came before is shown.`);
-                children.push(field('Compressed data', at, data.length - at, bytesLabel(data.length - at), 'Deflate data (RFC 1951).', 'compressed blocks'));
+                children.push(packed(data.length - at, bytesLabel(data.length - at)));
                 parts.push(out);
                 total += out.length;
                 fields.push({ name: `Member ${member + 1}`, offset: start, length: data.length - start, children });
@@ -175,7 +183,7 @@ const parser: FormatParser = {
                 member++;
                 break;
             }
-            children.push(field('Compressed data', at, ends.at, `${bytesLabel(ends.at)}, ${bytesLabel(out.length)} once uncompressed`, 'Deflate data (RFC 1951).', 'compressed blocks'));
+            children.push(packed(ends.at, `${bytesLabel(ends.at)}, ${bytesLabel(out.length)} once uncompressed`));
             at += ends.at;
             if (at + 8 > data.length) {
                 warnings.push(`Member ${member + 1} ends without its CRC and size: the file has been cut short.`);

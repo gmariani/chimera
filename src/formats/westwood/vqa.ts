@@ -1,8 +1,10 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
-import { FieldReader, n } from '../../core/field-reader';
+import { type Budget, FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import type { AudioClip, Field, FormatParser, VideoFrame } from '../../core/types';
 import { decodeIma, decodeWestwood, imaSample, wav } from './adpcm';
+import { stepBudget, stepFields } from '../../core/steps';
+import { adpcmSteps, blockSteps, lcwSteps } from './steps';
 import { lcw } from './compression';
 import { expandPalette, paletteField } from './vga';
 import { append } from '../../core/math';
@@ -412,7 +414,7 @@ function headerFields(r: FieldReader, end: number): void {
 }
 
 /** What's in a chunk that isn't made of others. */
-function chunkFields(data: Uint8Array, c: Chunk): Field[] {
+function chunkFields(data: Uint8Array, c: Chunk, steps: Budget, highColor: boolean): Field[] {
     const r = new FieldReader(data, c.start - 8);
     const note = CHUNKS[c.id]?.[1] ?? OTHER[1];
     r.fixed('Kind', 'ID', 4, 'Four letters that say what the chunk holds.');
@@ -451,8 +453,15 @@ function chunkFields(data: Uint8Array, c: Chunk): Field[] {
     } else if (c.id === 'SND1' && size >= 4) {
         r.u16('Unpacked size', undefined, { show: bytesLabel, note: 'How long this stretch of sound is once unpacked.' });
         r.u16('Packed size', undefined, { show: bytesLabel, note: 'How long it is here.' });
-        r.bytes('Sound', undefined, c.end - r.at, note);
-    } else r.bytes('Contents', undefined, size, note);
+        const [unpacked, at] = [r.u16At(c.start), r.at];
+        r.bytes('Sound', undefined, c.end - at, note);
+        if (c.end > at && c.end - at !== unpacked) r.fields.at(-1)!.children = stepFields(data, at, c.end, unpacked, steps, adpcmSteps);
+    } else {
+        r.bytes('Contents', undefined, size, note);
+        // A slice of a codebook only unpacks with the others, so it's left whole.
+        const read = c.id === 'CBPZ' ? null : c.id.endsWith('Z') && c.id in CHUNKS ? lcwSteps : c.id === 'VPTR' && highColor ? blockSteps : null;
+        if (read && size) r.fields.at(-1)!.children = stepFields(data, c.start, c.end, 1 << 20, steps, read);
+    }
     return r.fields;
 }
 
@@ -466,7 +475,10 @@ const parser: FormatParser = {
         // Every chunk, for decoding; the structure tree lists the first MAX_LISTED.
         const top: Chunk[] = [];
         const frameChunks: Chunk[][] = [];
-        const listed = new Listed('More chunks', undefined, { fields: MOST_FIELDS, files: MAX_LISTED });
+        const steps = stepBudget();
+        const listed = new Listed('More chunks', undefined, { fields: MOST_FIELDS, files: MAX_LISTED, steps });
+        /** Whether the header, which comes first, says it's in high color: Dune 2000's are version 2, Tiberian Sun's version 3. */
+        let highColor = false;
         let ahead: Chunk[] = [];
         let end = Math.min(12, data.length);
         for (let at = 12; at + 8 <= data.length;) {
@@ -474,6 +486,7 @@ const parser: FormatParser = {
             const size = be(at + 4);
             const chunk: Chunk = { id, start: at + 8, end: Math.min(at + 8 + size, data.length) };
             top.push(chunk);
+            if (id === 'VQHD') highColor = [2, 3].includes(b.u16(at + 8)) && (b.u16(at + 10) & 0x10) !== 0;
             const [plain, note] = CHUNKS[id] ?? OTHER;
             // The byte that brings an odd-sized chunk to an even place is shown as its last.
             const odd = size & 1 && chunk.end < data.length ? 1 : 0;
@@ -504,7 +517,7 @@ const parser: FormatParser = {
                     for (const c of subs) {
                         const pad = (c.end - c.start) & 1 && c.end < chunk.end ? 1 : 0;
                         const [name, about] = CHUNKS[c.id] ?? OTHER;
-                        const children = chunkFields(data, c);
+                        const children = chunkFields(data, c, steps, highColor);
                         if (pad) children.push(padding(c.end));
                         r.push({ ...field(name, c.start - 8, c.end + pad - c.start + 8, bytesLabel(c.end - c.start), about, c.id), children });
                         r.at = c.end + pad;
@@ -513,7 +526,7 @@ const parser: FormatParser = {
                     if (odd) r.push(padding(chunk.end));
                     return r.fields;
                 });
-            } else listed.add(whole, () => [...chunkFields(data, chunk), ...(odd ? [padding(chunk.end)] : [])]);
+            } else listed.add(whole, () => [...chunkFields(data, chunk, steps, highColor), ...(odd ? [padding(chunk.end)] : [])]);
             end = chunk.end + odd;
             at += 8 + size + (size & 1);
         }
@@ -533,10 +546,7 @@ const parser: FormatParser = {
         const rate = (h >= 0 && b.u16(h + 24)) || 22050;
         const channels = h >= 0 && b.u8(h + 26) === 2 ? 2 : 1;
         const bits = h >= 0 && b.u8(h + 27) === 8 ? 8 : 16;
-        const flags = h >= 0 ? b.u16(h + 2) : 0;
         const warnings: string[] = [];
-        // Dune 2000's high-color movies are version 2, Tiberian Sun's version 3.
-        const highColor = (header.version === 2 || header.version === 3) && (flags & 0x10) !== 0;
         const fits = header.width > 0 && header.blockWidth > 0 && header.blockHeight > 0 && header.width % header.blockWidth === 0 && header.height % header.blockHeight === 0;
         const drawable = fits && ((header.version === 2 && [2, 4].includes(header.blockHeight)) || highColor);
         if (!drawable) warnings.push(`Version ${header.version} movies${header.version === 3 ? ' in 256 colors' : ''} aren't decoded yet; the chunks are still listed.`);

@@ -25,7 +25,9 @@ export const allFields = (fields: Field[]): Field[] => fields.flatMap((f) => [f,
 export function expectTiled(fields: Field[], from: number, to: number): void {
     let p = from;
     for (const f of fields) {
-        expect([f.name, f.offset]).toEqual([f.name, p]);
+        // A code that starts partway into a byte shares it with the code before; the first in a group has none before it there.
+        const shared = f !== fields[0] && f.facts?.some(([name, value]) => name === 'Size' && /bits?, from bit [1-7] of its first byte$/.test(value)) ? 1 : 0;
+        expect([f.name, f.offset]).toEqual([f.name, p - shared]);
         p = f.offset + f.length;
         const bits = f.children?.length && f.length <= 8 && f.children.every((c) => c.offset === f.offset && c.length <= f.length);
         if (f.children?.length && !bits) expectTiled(f.children, f.offset, p);

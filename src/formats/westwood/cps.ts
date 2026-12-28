@@ -4,6 +4,8 @@ import { checkBytes } from '../../core/limits';
 import type { Field, FormatParser, IndexedImage, Preview } from '../../core/types';
 import { type DecodeInfo, lcw, westwoodLzw, westwoodRle } from './compression';
 import { detect, extensionOf, namedFor } from '../index';
+import { stepBudget, stepFields } from '../../core/steps';
+import { lcwSteps, rleSteps, westwoodLzwSteps } from './steps';
 import { cpsKind } from './sniff';
 import { expandPalette, paletteField } from './vga';
 
@@ -165,6 +167,17 @@ const parser: FormatParser = {
             },
             'How the file is packed, and what it unpacks to.'
         );
+        const steps = !compression
+            ? undefined
+            : stepFields(
+                  data,
+                  start,
+                  end,
+                  size,
+                  stepBudget(),
+                  (s) => (compression === 4 ? lcwSteps(s) : compression === 3 ? rleSteps(s, amiga) : westwoodLzwSteps(s, compression === 1 ? 12 : 14)),
+                  Infinity
+              );
         const how = compression ? `packed with ${METHODS[compression]}. Unpacked, it’s ${bytesLabel(written)}` : 'not packed';
 
         // Not a picture: a whole file packed in a picture's wrapping (Lands of Lore's sprites). What's inside is a file of its own.
@@ -184,7 +197,7 @@ const parser: FormatParser = {
                 fields: [
                     ...r.fields,
                     ...(paletteSize ? [field('Palette', 10, paletteSize, bytesLabel(paletteSize), "Never used: what's packed isn't a picture.")] : []),
-                    field('Packed file', start, end - start, bytesLabel(end - start), `The file inside, ${how}.`),
+                    { ...field('Packed file', start, end - start, bytesLabel(end - start), `The file inside, ${how}.`), children: steps },
                 ],
                 entries: [{ name, label: name, offset: start, size: written, data: inner, meta: { Packed: bytesLabel(end - start) } }],
                 end,
@@ -230,13 +243,16 @@ const parser: FormatParser = {
             fields: [
                 ...r.fields,
                 ...paletteFields,
-                field(
-                    'Pixels',
-                    start,
-                    end - start,
-                    bytesLabel(end - start),
-                    `The picture, ${how}. ${amiga ? 'It’s five bit planes one after another, each with one bit of every pixel’s value.' : 'It’s a byte per pixel, row by row.'}`
-                ),
+                {
+                    ...field(
+                        'Pixels',
+                        start,
+                        end - start,
+                        bytesLabel(end - start),
+                        `The picture, ${how}. ${amiga ? 'It’s five bit planes one after another, each with one bit of every pixel’s value.' : 'It’s a byte per pixel, row by row.'}`
+                    ),
+                    children: steps,
+                },
             ],
             preview,
             // Past the picture's data is nothing a CPS has; the usual checks look at it.

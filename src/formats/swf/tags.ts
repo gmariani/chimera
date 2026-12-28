@@ -21,7 +21,7 @@ import {
     shapeWithStyle,
     soundInfo,
     textRecords,
-    zlibFields,
+    zlibField,
 } from './records';
 import { n, notBrokenDown, PastEnd, pixels, plural, px, type SwfReader, yesNo } from './reader';
 
@@ -419,7 +419,7 @@ export function readTag(code: number, r: SwfReader, m: Movie, nested: (r: SwfRea
             if (size > r.left) throw new Error(`It says its picture is ${bytesLabel(size)}, more than the tag has left.`);
             const d = r.bytes('Picture', 'ImageData', size, 'A JPEG, or from SWF 8 a PNG or GIF (which carry their own transparency). Open it under Contents to see its parts.');
             if (r.left) {
-                r.push(zlibFields(r.data, r.at, r.left, 'Transparency', 'BitmapAlphaData', 'The JPEG’s transparency, a byte per pixel (0 transparent, 255 opaque), compressed with zlib.'));
+                r.push(zlibField(r.data, r.at, r.left, 'Transparency', 'BitmapAlphaData', 'The JPEG’s transparency, a byte per pixel (0 transparent, 255 opaque), compressed with zlib.', m.steps));
                 r.at = r.end;
             }
             return `#${id}, ${pictureKind(d)}`;
@@ -434,13 +434,14 @@ export function readTag(code: number, r: SwfReader, m: Movie, nested: (r: SwfRea
             if (format === 3) r.u8('Colors', 'BitmapColorTableSize', 'How many colors its color table has, less 1.', (v) => n(v + 1));
             const pixels_ = code === 36 ? 'premultiplied ARGB' : format === 5 ? 'a padding byte then RGB' : format === 4 ? '15-bit RGB' : 'RGB';
             r.push(
-                zlibFields(
+                zlibField(
                     r.data,
                     r.at,
                     r.left,
                     'Pixels',
                     'ZlibBitmapData',
-                    `The ${format === 3 ? 'color table (each color ' + (code === 36 ? 'RGBA' : 'RGB') + '), then each pixel’s color number' : `pixels, each ${pixels_}`}, rows padded to 4 bytes, compressed with zlib. Open it under Contents to see the picture.`
+                    `The ${format === 3 ? 'color table (each color ' + (code === 36 ? 'RGBA' : 'RGB') + '), then each pixel’s color number' : `pixels, each ${pixels_}`}, rows padded to 4 bytes, compressed with zlib. Open it under Contents to see the picture.`,
+                    m.steps
                 )
             );
             r.at = r.end;

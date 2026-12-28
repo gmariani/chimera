@@ -1,5 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
+import type { Budget } from '../../core/field-reader';
 import type { Field } from '../../core/types';
+import { zlibFields } from '../../core/zlib-fields';
 import { kindOf } from './document';
 import type { IndirectObject, PdfFile, Piece, XrefEntry, XrefSection } from './file';
 import { looksLikeXml } from '../text';
@@ -38,6 +40,8 @@ export interface FieldContext {
     refWords: RefWords;
     /** What each object is, where its own /Type doesn't say (keys.ts's roles). */
     roles: Map<number, string>;
+    /** The room for the codes of its compressed streams. */
+    steps: Budget;
 }
 
 /** The bytes from `at` to `end`, as written, on one line and short: a value's raw form. */
@@ -331,6 +335,11 @@ function objectField(o: IndirectObject, detailed: boolean, ctx: FieldContext): F
                     dataField.value = s.dataEnd - s.dataAt > XML_SHOWN ? `${xml}…` : xml;
                     dataField.language = 'xml';
                 }
+            }
+            // Encrypted, what's stored isn't the compressed data itself.
+            if (/^(FlateDecode|Fl)$/.test(ctx.file.resolver.filters(d)[0]?.name ?? '') && !ctx.file.trailer.get('Encrypt')) {
+                const parts = zlibFields(data, s.dataAt, s.dataEnd - s.dataAt, ctx.steps);
+                if (parts.length) dataField.children = parts;
             }
             children.push(dataField);
         }

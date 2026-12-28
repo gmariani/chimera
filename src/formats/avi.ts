@@ -1,11 +1,13 @@
-import { Bytes, bytesLabel } from '../core/bytes';
+import { Bytes, bytesLabel, field } from '../core/bytes';
 import { FieldReader, glimpse, n, numberText, plural, quoted, textOf } from '../core/field-reader';
-import { Listed } from '../core/listed';
+import { Listed, type Room } from '../core/listed';
 import { checkBytes, checkPixels } from '../core/limits';
+import { stepBudget, stepFields } from '../core/steps';
 import type { AudioClip, Entry, Field, FormatParser, Preview } from '../core/types';
 import { indexFields, mainHeader, openDmlIndex, paletteChange, screenProperties, streamHeader } from './avi-fields';
 import { sniffAvi } from './avi-sniff';
 import { drawIndexed, drawRle, drawTrueColor, strideOf, type Problem, type VideoFormat } from './avi-video';
+import { bitmapRleSteps } from './bitmap-steps';
 import { dibColors, dibHeader, dibMasks } from './dib';
 import { infoList, junk, listType, riffChunks, riffHeader, type ChunkSaid, type ChunkWalk, type RiffChunk } from './riff-fields';
 import { decodeImaWav, decodeMsAdpcm, MS_COEFFICIENTS } from './wav';
@@ -198,6 +200,7 @@ const parser: FormatParser = {
             };
         };
 
+        const steps = stepBudget();
         /** The movie data: each chunk to its stream. A "rec " list groups chunks that are read together. */
         const movieChunks = (from: number, to: number, listed: Listed, grouped: boolean): Field[] =>
             riffChunks(
@@ -224,6 +227,20 @@ const parser: FormatParser = {
                     }
                     s.chunks.push({ at: c.start, size: c.size, kind });
                     if (kind === 'pc') return paletteChange(c, r, number);
+                    const packed = s.video?.compression;
+                    if ((packed === 1 || packed === 2) && s.video?.drawn && kind !== 'wb' && c.size) {
+                        r.push({
+                            ...field(
+                                'Data',
+                                c.start,
+                                Math.max(0, Math.min(c.end, data.length) - c.start),
+                                bytesLabel(c.size),
+                                'The picture, run-length compressed: runs of a color, colors as they are, and moves over what doesn’t change.'
+                            ),
+                            children: stepFields(data, c.start, c.end, Infinity, steps, (st) => bitmapRleSteps(st, packed === 1 ? 8 : 4, s.video!.topDown)),
+                        });
+                        r.at = c.end;
+                    }
                     const [what, note, rest] = MOVIE_CHUNKS[kind] ?? [kind, 'Data of a kind the format doesn’t name.', 'What it holds.'];
                     return {
                         name: `Stream ${number}: ${what}`,
@@ -243,7 +260,7 @@ const parser: FormatParser = {
             end = data.length;
         }
         let sawHeaders = false;
-        let room = MOVIE_ROOM;
+        let room: Room = { ...MOVIE_ROOM, steps };
         const top = (c: RiffChunk, r: FieldReader): ChunkSaid | null => {
             if (c.id === 'idx1') {
                 index = { at: c.start, size: c.size };

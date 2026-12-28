@@ -1,9 +1,11 @@
 import { Bytes, bytesLabel, dosDateTime, field, fillGaps } from '../../core/bytes';
 import { dosAttributes, dosDate, dosTime } from '../../core/dos-fields';
 import { type BitPart, FieldReader, h, n, plural } from '../../core/field-reader';
-import { Listed } from '../../core/listed';
+import { Listed, type Room } from '../../core/listed';
+import { stepBudget, stepFields } from '../../core/steps';
 import type { Entry, Field, FormatParser, TableRow } from '../../core/types';
 import { runProgram, type ProgramRun } from './program';
+import { programSteps } from './steps';
 import { sniffRtPatch } from './sniff';
 
 /**
@@ -239,11 +241,12 @@ const parser: FormatParser = {
         };
 
         const records: FileRecord[] = [];
-        const recordFields = new Listed('More records', 'File record');
+        const steps = stepBudget();
+        const recordFields = new Listed('More records', 'File record', { fields: 20_000, files: 3_000, steps });
         const recordField = (type: number, name: string, at: number, children: Field[]) =>
             recordFields.add(field(`${KINDS[type]}: ${name}`, at, p - at, undefined, KIND_NOTES[type], 'File record'), () => children);
         /** What's left for all the records' lists of versions together. */
-        let left = { fields: 20_000, files: 6_000 };
+        let left: Room = { fields: 20_000, files: 6_000 };
         let end = -1;
         let ended: Field | null = null;
         while (p + 2 <= data.length) {
@@ -374,6 +377,7 @@ const parser: FormatParser = {
                         type === 2 ? undefined : 'opcode stream'
                     )
                 );
+                if (type === 4 && !packed) children.at(-1)!.children = stepFields(data, p, p + stored, Infinity, steps, (s) => programSteps(s, record.new[0]?.size ?? 0, record.old.length));
                 p += stored;
             }
             recordField(type, record.name, at, children);

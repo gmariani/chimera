@@ -1,11 +1,12 @@
 import { bytesLabel, field } from '../../core/bytes';
-import { adler32, inflate } from '../../core/inflate';
+import { adler32, type Ends, inflate } from '../../core/inflate';
 import { lzmaProperties, unlzma } from '../../core/lzma';
 import { append } from '../../core/math';
+import { stepBudget } from '../../core/steps';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { extractAssets, type TagRef } from './assets';
 import { Budget, h, n, plural, Problems, px, SwfReader } from './reader';
-import { type Movie, zlibFields } from './records';
+import { type Movie, zlibField } from './records';
 import { readTag, TAGS } from './tags';
 
 /**
@@ -90,13 +91,17 @@ const parser: FormatParser = {
         // The movie as an uncompressed SWF: the file itself, or the header with the rest inflated.
         let swf = data;
         const outer: Field[] = [header];
+        const steps = stepBudget();
         if (signature === 'CWS') {
-            const ends: { at?: number } = {};
+            const ends: Ends = { blocks: [] };
             const body = inflate(data.subarray(8), Math.max(0, declared - 8), undefined, { ends });
             swf = join(data, body);
             const end = ends.at === undefined ? undefined : ends.at;
             outer.push(
-                zlibFields(data, 8, data.length - 8, 'Compressed movie', undefined, 'The rest of the movie, compressed with zlib. Open “uncompressed.swf” under Contents to see its tags.', end)
+                zlibField(data, 8, data.length - 8, 'Compressed movie', undefined, 'The rest of the movie, compressed with zlib. Open “uncompressed.swf” under Contents to see its tags.', steps, {
+                    known: { ends, out: body, from: 8 },
+                    most: Infinity,
+                })
             );
             if (end !== undefined && 8 + end + 4 <= data.length) {
                 const stored = view.getUint32(8 + end, false);
@@ -150,6 +155,7 @@ const parser: FormatParser = {
         const m: Movie = {
             version,
             budget,
+            steps,
             problems,
             fonts: new Map(),
             defined: new Map(),

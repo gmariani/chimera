@@ -1,8 +1,12 @@
 import { bytesLabel, hex } from '../../core/bytes';
 import { crc32 } from '../../core/crc32';
-import { adler32, inflate } from '../../core/inflate';
+import { deflateFields, pieceOf } from '../../core/deflate-steps';
+import type { Budget } from '../../core/field-reader';
+import { adler32, type Ends, inflate } from '../../core/inflate';
 import { checkBytes, checkPixels, pixelBuffer } from '../../core/limits';
+import { stepBudget } from '../../core/steps';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
+import { zlibFields } from '../../core/zlib-fields';
 import { exifSummary, readExif, whereTaken } from '../tiff/ifd';
 
 /**
@@ -175,6 +179,8 @@ interface State {
     texts: string[];
     entries: Entry[];
     summary: [string, string][];
+    /** The room for the codes of what's compressed in it. */
+    steps: Budget;
     /** Where the eXIf chunk says the picture was taken. */
     where?: { title: string; preview: Preview };
 }
@@ -210,10 +216,12 @@ const parser: FormatParser = {
     parse(data) {
         if (!PNG_SIGNATURE.every((b, i) => data[i] === b)) throw new Error('No PNG signature.');
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-        const s: State = { data, view, header: null, palette: null, transparency: null, frames: 0, cgbi: false, warnings: [], texts: [], entries: [], summary: [] };
+        const s: State = { data, view, header: null, palette: null, transparency: null, frames: 0, cgbi: false, warnings: [], texts: [], entries: [], summary: [], steps: stepBudget() };
         const { warnings } = s;
         const fields: Field[] = [signature()];
         const idat: { children: Field[]; body: number; length: number }[] = [];
+        /** An animation's later frames: the chunks of each. */
+        const frames: (typeof idat)[] = [];
         const order: string[] = [];
 
         let at = 8;
@@ -258,6 +266,8 @@ const parser: FormatParser = {
                 ),
             ];
             if (type === 'IDAT') idat.push({ children, body, length });
+            if (type === 'fcTL') frames.push([]);
+            if (type === 'fdAT' && length > 4) frames.at(-1)?.push({ children, body: body + 4, length: length - 4 });
             fields.push({ name, offset: at, length: length + 12, value: read.value, note: about, term: type, children });
             at = body + length + 4;
             if (type === 'IEND') break;
@@ -274,11 +284,11 @@ const parser: FormatParser = {
             const joined = new Uint8Array(idat.reduce((sum, c) => sum + c.length, 0));
             const starts: number[] = [];
             idat.reduce((o, c) => (starts.push(o), joined.set(data.subarray(c.body, c.body + c.length), o), o + c.length), 0);
-            const place = (from: number, to: number, make: (offset: number, length: number, part: boolean) => Field) => {
+            const place = (from: number, to: number, make: (offset: number, length: number, part: boolean, from: number) => Field) => {
                 idat.forEach((c, i) => {
                     const a = Math.max(from, starts[i]);
                     const b = Math.min(to, starts[i] + c.length);
-                    if (a < b) c.children.splice(c.children.length - 1, 0, make(c.body + a - starts[i], b - a, a !== from || b !== to));
+                    if (a < b) c.children.splice(c.children.length - 1, 0, make(c.body + a - starts[i], b - a, a !== from || b !== to, a));
                 });
             };
             const decoded = decodeData(s, joined, place);
@@ -287,6 +297,17 @@ const parser: FormatParser = {
                 const chunk = fields.find((x) => x.children === c.children);
                 if (chunk) chunk.value = idat.length > 1 ? `${bytesLabel(c.length)}, part ${n(i + 1)} of ${n(idat.length)}` : bytesLabel(c.length);
             });
+        }
+        for (const chunks of frames) {
+            if (!s.steps.open || !chunks.length) continue;
+            const joined = new Uint8Array(chunks.reduce((sum, c) => sum + c.length, 0));
+            chunks.reduce((o, c) => (joined.set(data.subarray(c.body, c.body + c.length), o), o + c.length), 0);
+            const parts = zlibFields(joined, 0, joined.length, s.steps);
+            chunks.reduce((o, c) => {
+                const whole = c.children.find((x) => x.offset === c.body);
+                if (whole && parts.length) whole.children = pieceOf(parts, o, o + c.length, c.body);
+                return o + c.length;
+            }, 0);
         }
         if (order.at(-1) !== 'IEND') warnings.push('The file ends without an IEND chunk, which every PNG ends with: it may have been cut short.');
         if (end < data.length) fields.push(f('After the end', end, data.length - end, bytesLabel(data.length - end), "Bytes after the IEND chunk aren't part of the PNG."));
@@ -623,16 +644,17 @@ function readChunk(s: State, type: string, body: number, length: number): { valu
                 warnings.push(`The ICC profile "${key.text}" couldn't be inflated: ${(e as Error).message}`);
             }
             if (profile) s.entries.push({ name: null, label: `${key.text || 'profile'}.icc`, offset: body + p + 1, size: length - p - 1, data: profile });
-            out.push(
-                f(
+            out.push({
+                ...f(
                     'Compressed profile',
                     body + p + 1,
                     length - p - 1,
                     profile ? `${bytesLabel(length - p - 1)}, ${bytesLabel(profile.length)} once inflated` : bytesLabel(length - p - 1),
                     'The ICC profile, compressed. It can be saved from the Contents tab.',
                     'Compressed profile'
-                )
-            );
+                ),
+                children: inZlib(s, body + p + 1, length - p - 1),
+            });
             return { value: key.text, fields: out };
         }
         case 'cICP': {
@@ -1131,6 +1153,12 @@ function keyword(s: State, type: string, body: number, length: number, name = 'K
     };
 }
 
+/** The parts of a zlib stream in a chunk, when it is one. */
+function inZlib(s: State, at: number, length: number): Field[] | undefined {
+    const parts = zlibFields(s.data, at, length, s.steps);
+    return parts.length ? parts : undefined;
+}
+
 /** tEXt, zTXt and iTXt. */
 function readText(s: State, type: string, body: number, length: number): { value?: string; fields: Field[] } {
     const d = s.data.subarray(body, body + length);
@@ -1163,16 +1191,17 @@ function readText(s: State, type: string, body: number, length: number): { value
         );
         const raw = unpack(p + 1);
         text = raw ? latin1.decode(raw) : '';
-        out.push(
-            f(
+        out.push({
+            ...f(
                 'Compressed text',
                 body + p + 1,
                 length - p - 1,
                 shown(text),
                 'The text, compressed with deflate in a zlib stream. Once inflated, it’s Latin-1, with lines ending in a line feed alone.',
                 'Compressed text datastream'
-            )
-        );
+            ),
+            children: inZlib(s, body + p + 1, length - p - 1),
+        });
     } else if (type === 'iTXt' && p + 2 <= length) {
         const compressed = d[p];
         out.push(
@@ -1203,16 +1232,17 @@ function readText(s: State, type: string, body: number, length: number): { value
         if (p <= length) {
             const raw = compressed ? unpack(p) : d.subarray(p);
             text = raw ? new TextDecoder().decode(raw) : '';
-            out.push(
-                f(
+            out.push({
+                ...f(
                     compressed ? 'Compressed text' : 'Text',
                     body + p,
                     length - p,
                     shown(text),
                     compressed ? 'The text, compressed with deflate in a zlib stream; UTF-8 once inflated.' : 'The text, in UTF-8.',
                     'Text'
-                )
-            );
+                ),
+                children: compressed ? inZlib(s, body + p, length - p) : undefined,
+            });
         }
         s.texts.push(`${key.text}${translated && translated !== key.text ? ` (${translated})` : ''}${language ? `, in ${language}` : ''}:\n${text}`);
         return { value: key.text, fields: out };
@@ -1262,7 +1292,7 @@ function rowsSize(h: Header): { size: number; rows: number } {
  * Inflates the joined IDAT data, marks its parts (zlib header, deflate data, Adler-32) in the IDAT chunks, checks it,
  * and draws the picture.
  */
-function decodeData(s: State, joined: Uint8Array, place: (from: number, to: number, make: (offset: number, length: number, part: boolean) => Field) => void): Uint8Array | null {
+function decodeData(s: State, joined: Uint8Array, place: (from: number, to: number, make: (offset: number, length: number, part: boolean, from: number) => Field) => void): Uint8Array | null {
     const h = s.header!;
     const { warnings } = s;
     if (!CHANNELS[h.color] || !DEPTHS[h.color].includes(h.depth) || !h.width || !h.height) {
@@ -1352,7 +1382,7 @@ function decodeData(s: State, joined: Uint8Array, place: (from: number, to: numb
     }
 
     const partial: { problem?: string } = {};
-    const ends: { at?: number } = {};
+    const ends: Ends = { blocks: [] };
     let raw: Uint8Array;
     try {
         raw = inflate(joined.subarray(start), need.size, need.size + 65536, { raw: true, partial, ends });
@@ -1362,16 +1392,19 @@ function decodeData(s: State, joined: Uint8Array, place: (from: number, to: numb
         return null;
     }
     const deflateEnd = partial.problem ? joined.length : start + (ends.at ?? joined.length - start);
-    place(start, deflateEnd, (o, l, part) =>
-        f(
+    // The chunks cut the blocks and codes wherever they fall, so one can start in one chunk and end in the next.
+    const codes = deflateFields(joined, start, deflateEnd, s.steps, { known: { ends, out: raw, from: start }, most: Infinity });
+    place(start, deflateEnd, (o, l, part, at) => ({
+        ...f(
             part ? 'Deflate data (part)' : 'Deflate data',
             o,
             l,
             `${bytesLabel(deflateEnd - start)}, ${bytesLabel(raw.length)} once inflated`,
             `The rows, compressed with deflate (RFC 1951). Inflated, each row is a filter byte, then the row's samples: ${n(need.rows)} rows${h.interlace ? ' over the seven passes' : ''}, ${bytesLabel(need.size)} in all.`,
             'compressed data'
-        )
-    );
+        ),
+        children: pieceOf(codes, at, at + l, o),
+    }));
     if (partial.problem) warnings.push(`The picture data is damaged: ${partial.problem} Only what came before is drawn.`);
     else if (!s.cgbi) {
         if (deflateEnd + 4 > joined.length) warnings.push('The picture data ends without its Adler-32 check.');

@@ -1,5 +1,9 @@
 import { bytesLabel, field } from '../../core/bytes';
+import { lzwSteps } from '../../core/lzw-steps';
+import { stepBudget, stepFields, type Steps } from '../../core/steps';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
+import { zlibFields } from '../../core/zlib-fields';
+import { packBitsSteps } from '../bitmap-steps';
 import { chunksOf, decodeTiff } from './decode';
 import { COMPRESSIONS, exifSummary, PHOTOMETRICS, readTiff, whereTaken, type Ifd, type Tiff } from './ifd';
 import { minOf, maxOf } from '../../core/math';
@@ -39,6 +43,7 @@ const parser: FormatParser = {
         const warnings = [...tiff.warnings];
         const fields: Field[] = [...tiff.fields];
         const entries: Entry[] = [];
+        const steps = stepBudget();
         const items: { title: string; preview: Preview }[] = [];
 
         tiff.images.forEach((ifd, i) => {
@@ -62,17 +67,31 @@ const parser: FormatParser = {
                     const range = last - first === 1 ? `row ${first + 1}` : `rows ${(first + 1).toLocaleString('en-US')} to ${last.toLocaleString('en-US')}`;
                     return last > first ? `, ${range}${one(0x11c) === 2 ? ` of plane ${plane + 1}` : ''}` : '';
                 };
-                const children = offsets
-                    .slice(0, MAX_CHUNKS)
-                    .map((at, k) =>
-                        field(
-                            `${kind} ${k + 1}`,
-                            at,
-                            counts[k] ?? 0,
-                            `${bytesLabel(counts[k] ?? 0)}${where(k)}`,
-                            k ? undefined : tiled ? 'A square of the picture, compressed on its own.' : 'A run of whole rows, compressed on its own.'
-                        )
+                // How much each unpacks to: rows of whole bytes. Color at a lower resolution than brightness takes less, so there it's left open.
+                const compression = one(0x103);
+                const chunkWidth = (tiled ? one(0x142) : width) ?? width;
+                const rowBytes = Math.ceil((chunkWidth * (one(0x11c) === 2 ? 1 : (one(0x115) ?? 1)) * (one(0x102) ?? 1)) / 8);
+                const unpacked = (k: number) =>
+                    one(0x106) === 6 ? Infinity : rowBytes * (tiled ? (one(0x143) ?? height) : Math.min(rows, height - (k % Math.max(1, Math.ceil(height / rows))) * rows));
+                const zlib = compression === 8 || compression === 32946;
+                const inSteps = (zlib || compression === 5 || compression === 32773) && one(0x10a) !== 2;
+                const lzwStep = (s: Steps) => {
+                    // Before TIFF 6, the codes were stored the other way round, as GIF's are; such data starts 00 01.
+                    const old = s.u8At(s.at) === 0 && (s.u8At(s.at + 1) & 1) === 1;
+                    lzwSteps(s, { bits: 8, highFirst: !old, early: !old, clear: 'ClearCode', end: 'EoiCode', value: 'Byte' });
+                };
+                const children = offsets.slice(0, MAX_CHUNKS).map((at, k): Field => {
+                    const whole = field(
+                        `${kind} ${k + 1}`,
+                        at,
+                        counts[k] ?? 0,
+                        `${bytesLabel(counts[k] ?? 0)}${where(k)}`,
+                        k ? undefined : tiled ? 'A square of the picture, compressed on its own.' : 'A run of whole rows, compressed on its own.'
                     );
+                    if (!inSteps || !steps.open || !counts[k] || at + counts[k] > data.length) return whole;
+                    if (zlib) return { ...whole, children: zlibFields(data, at, counts[k], steps) };
+                    return { ...whole, children: stepFields(data, at, at + counts[k], unpacked(k), steps, compression === 5 ? lzwStep : packBitsSteps) };
+                });
                 const total = counts.reduce((a, b) => a + b, 0);
                 const start = minOf(offsets);
                 const end = maxOf(offsets.map((at, k) => at + (counts[k] ?? 0)));

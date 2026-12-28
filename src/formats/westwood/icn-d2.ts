@@ -3,6 +3,8 @@ import { FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import { checkBytes, checkCount } from '../../core/limits';
 import type { Field, FormatParser, IndexedImage } from '../../core/types';
+import { stepBudget, stepFields } from '../../core/steps';
+import { lcwSteps } from './steps';
 import { type DecodeInfo, lcw } from './compression';
 
 /**
@@ -200,7 +202,8 @@ const parser: FormatParser = {
                 const whole = r.push(
                     field('Pixels', dataStart, sset.end - dataStart, `${n(tiles)} tiles`, `Every tile’s pixels, one tile after another${compression ? ', packed together' : ''}. ${about}`)
                 );
-                if (!compression) {
+                if (compression) whole.children = stepFields(data, dataStart, sset.end, room, stepBudget(), lcwSteps, Infinity);
+                else {
                     const list = new Listed('More tiles');
                     for (let t = 0; t < tiles; t++) list.add(field(`Tile ${n(t)}`, dataStart + t * tileBytes, tileBytes, `${width} × ${height}`, `The pixels of tile ${n(t)}, row by row.`), () => []);
                     if (pixels4.length > tiles * tileBytes || stored.length > pixels4.length)

@@ -1,3 +1,4 @@
+import { stepBudget } from '../../core/steps';
 import { Budget, MAX_BYTES } from '../../core/limits';
 import { bytesLabel } from '../../core/bytes';
 import type { Entry, FormatParser, Preview, TableRow } from '../../core/types';
@@ -656,7 +657,7 @@ const parser: FormatParser = {
             const o = doc.current.get(ref.num);
             return o ? `${ref} → ${about(o)}` : `${ref} → nothing: there’s no object ${ref.num}`;
         };
-        const fields = fileFields({ file, revisionOf, revisions, about, refWords, roles: objectRoles });
+        const fields = fileFields({ file, revisionOf, revisions, about, refWords, roles: objectRoles, steps: stepBudget() });
 
         return {
             title: `PDF document${security ? ', encrypted' : ''}`,

@@ -3,6 +3,8 @@ import { Bytes, bytesLabel, field } from '../../core/bytes';
 import { FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import type { FormatParser } from '../../core/types';
+import { stepBudget, stepFields } from '../../core/steps';
+import { lcwSteps, xorSteps } from './steps';
 import { decodeShp } from './shp-frames';
 import { guessRemap } from './team-colors';
 import { SHP_FORMAT_LCW, SHP_FORMAT_XOR_LCW, SHP_FORMAT_XOR_PREV } from './sniff';
@@ -122,7 +124,8 @@ const parser: FormatParser = {
             });
         });
 
-        const blocks = new Listed(null);
+        const steps = stepBudget();
+        const blocks = new Listed(null, undefined, { fields: 20_000, files: Infinity, steps });
         for (const [at, users] of atOffset) {
             const h = headers[users[0]];
             if (at < table || h.end <= at) continue;
@@ -135,14 +138,14 @@ const parser: FormatParser = {
                     bytesLabel(h.end - at),
                     `${whole ? 'The whole picture, packed with LCW: runs of one color, and copies of what came before.' : `The pixels that differ from frame ${h.keyframe + 1}, as an XOR of the two.`}${users.length > 1 ? ` Shared by frame${users.length > 2 ? 's' : ''} ${someOf(users.slice(1).map((u) => u + 1))}.` : ''}`
                 ),
-                () => []
+                () => stepFields(data, at, h.end, width * height, steps, whole ? lcwSteps : xorSteps)
             );
         }
         const loop = headers[count];
         if (loop.offset >= table && loop.end > loop.offset && !atOffset.has(loop.offset))
             blocks.add(
                 field('Loop frame’s data', loop.offset, loop.end - loop.offset, bytesLabel(loop.end - loop.offset), 'What changes from the last frame back to the first. The games don’t use it.'),
-                () => []
+                () => stepFields(data, loop.offset, loop.end, width * height, steps, xorSteps)
             );
 
         return {
