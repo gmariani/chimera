@@ -6,37 +6,51 @@ import { infLayout } from './sniff';
  * A level's map from above, drawn from its cells' four sides (north, east, south, west: a number each, what that side
  * of the cell is). The game sets up 1 to 24 itself as each level loads (walls, doors, stairs: ScummVM's resetWallData)
  * and clears the rest; the level's .INF sets up the rest, and can change the first ones too. Without the .INF, the
- * ModdingWiki's maze page says what the usual ones are (https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder_Maze_Format).
+ * ModdingWiki's maze page says what the game's own ones are (https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder_Maze_Format).
+ * Its list of the ones past them (25 to 45) doesn't fit the game: in all 12 levels' .INF files the niche is 29, not 30, the
+ * stuck doors are 30 and 31, not 31 and 32, and the teleporter is 52, not 45, as in ScummVM (eobcommon.cpp; facts only).
+ * The ones here are those that mean the same in every level.
  */
 
 export type WallKind = 'open' | 'wall' | 'door' | 'up' | 'down' | 'portal' | 'decoration' | 'other' | 'unset';
 
 /** The numbers the game sets up itself. */
 export const FIXED = 24;
+/** The game draws moving stars for this number, whatever the .INF says of it. */
+export const TELEPORTER = 52;
 
 /** What a side's number usually is, when the level's .INF isn't there to say. */
 export function fixedKind(v: number): WallKind {
     if (v === 0) return 'open';
     if (v === 1 || v === 2) return 'wall';
-    if ((v >= 3 && v <= 22) || v === 31 || v === 32) return 'door';
+    if ((v >= 3 && v <= 22) || v === 30 || v === 31) return 'door';
     if (v === 23) return 'up';
     if (v === 24) return 'down';
-    if (v === 45) return 'portal';
-    if (v === 25 || v === 27 || v === 28 || v === 30) return 'decoration';
+    if (v === 25) return 'open';
+    if (v === TELEPORTER) return 'portal';
+    if (v >= 26 && v <= 29) return 'decoration';
     return 'other';
 }
 
+const LEVELS_OWN: Record<number, string> = {
+    23: 'stairs up',
+    24: 'stairs down',
+    25: 'nothing, but monsters can’t pass',
+    26: 'something on the floor or ceiling',
+    27: 'pit',
+    28: 'something on the floor or ceiling',
+    29: 'niche',
+    30: 'stuck door, the first kind',
+    31: 'stuck door, the second kind',
+    [TELEPORTER]: 'teleporter',
+};
 /** The fixed numbers, in words, for a cell's fields. A door goes from closed (3, 8, 13, 18) to open (4 more), as a saved game's maze shows the doors the party opened. */
 export function fixedName(v: number): string | null {
     if (v === 0) return 'nothing';
     if (v === 1 || v === 2) return 'wall';
     if (v >= 3 && v <= 22)
         return `door, ${v <= 12 ? 'the first' : 'the second'} kind, ${(v - 3) % 10 < 5 ? 'with a button' : 'no button'}, ${['closed', 'partly open', 'partly open', 'partly open', 'open'][(v - 3) % 5]}`;
-    return (
-        { 23: 'stairs up', 24: 'stairs down', 25: 'door frame', 27: 'pit, below', 28: 'door frame, the second kind', 30: 'niche', 31: 'stuck door', 32: 'stuck door, the second kind', 45: 'portal' }[
-            v
-        ] ?? null
-    );
+    return LEVELS_OWN[v] ?? null;
 }
 
 const COLORS: [WallKind | 'floor' | 'rock' | 'party', string, [number, number, number]][] = [
@@ -46,7 +60,7 @@ const COLORS: [WallKind | 'floor' | 'rock' | 'party', string, [number, number, n
     ['door', 'Door', [214, 140, 60]],
     ['up', 'Stairs up', [90, 200, 120]],
     ['down', 'Stairs down', [60, 150, 210]],
-    ['portal', 'Portal', [190, 110, 220]],
+    ['portal', 'Portal or teleporter', [190, 110, 220]],
     ['decoration', 'Something on the floor or wall', [220, 210, 90]],
     ['other', 'Set up by the level’s .INF', [200, 80, 80]],
     ['unset', 'Not set up: the game draws nothing and lets nothing through', [120, 40, 40]],
@@ -100,7 +114,7 @@ export function infWallKinds(inf: Uint8Array): Map<number, WallKind> | null {
         if (code !== 0xfb) continue;
         const [index, wall, decoration] = [inf[at + 1], inf[at + 2], inf[at + 3]];
         const drawn: WallKind[] = ['wall', 'wall', 'door', 'up', 'down', 'portal'];
-        kinds.set(index, wall === 0 ? (decoration === 0xff ? 'open' : 'decoration') : (drawn[wall - 1] ?? 'other'));
+        kinds.set(index, index === TELEPORTER ? 'portal' : wall === 0 ? (decoration === 0xff ? 'open' : 'decoration') : (drawn[wall - 1] ?? 'other'));
     }
     return kinds;
 }

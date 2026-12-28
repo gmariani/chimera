@@ -1,8 +1,8 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, Link, Preview } from '../../core/types';
+import { Budget, FieldReader, plural } from '../../core/field-reader';
+import type { FormatParser, Link, Preview } from '../../core/types';
 import { egaPalette, expandPalette } from '../westwood/vga';
-import { companion, stemOf } from './common';
-import { sniffVcn, VCN_HEADER } from './sniff';
+import { companion, stemOf, within } from './common';
+import { sniffVcn } from './sniff';
 import { readTiles, tileSheet } from './view';
 
 /**
@@ -29,8 +29,58 @@ const parser: FormatParser = {
             if (pal) palette = expandPalette(pal.data);
         }
 
-        const tileFields: Field[] = Array.from({ length: tiles.count }, (_, t) => field(`Tile ${t}`, VCN_HEADER + t * 32, 32, t === 0 ? 'empty: see-through' : '8 × 8'));
-        const colorList = (c: Uint8Array) => [...c].join(', ');
+        const r = new FieldReader(data, 0);
+        r.u16('Number of tiles', 'tile_count', { note: 'How many tiles follow, 32 bytes each.' });
+        const colors = (name: string, term: string, what: string) =>
+            r.group(
+                name,
+                term,
+                () => {
+                    const list = [...data.subarray(r.at, r.at + 16)];
+                    for (let i = 0; i < 16; i++)
+                        r.u8(`Color ${i}`, `${term}[${i}]`, {
+                            note: tiles.ega ? 'Left at 0 in the EGA version.' : `The color a pixel of ${i} has in ${what}: a number in the level’s palette, counted from 0.`,
+                        });
+                    return tiles.ega ? 'not used' : list.join(', ');
+                },
+                tiles.ega
+                    ? 'Empty in the EGA version: its pixels are the EGA’s 16 colors themselves.'
+                    : `The 16 colors of ${what}. A pixel only has 4 bits, so it picks one of these, and that picks one of the palette’s 256.`
+            );
+        colors('Floor and ceiling colors', 'back_palette', 'the floor and ceiling');
+        colors('Wall colors', 'wall_palette', 'the walls');
+        const budget = new Budget();
+        r.group(
+            'Tiles',
+            'blocks',
+            () => {
+                for (let t = 0; t < tiles.count; t++) {
+                    const more = within(r, budget, data.length, plural(tiles.count - t, 'tile'), () =>
+                        r.group(
+                            `Tile ${t}`,
+                            `blocks[${t}]`,
+                            () => {
+                                for (let y = 0; y < 8; y++) {
+                                    const row = [...data.subarray(r.at, r.at + 4)].flatMap((b) => [b >> 4, b & 15]);
+                                    r.bytes(
+                                        `Row ${y + 1}`,
+                                        `pixels[${y}]`,
+                                        4,
+                                        'Eight pixels from left to right, 4 bits each, as numbers in the 16 colors above. The first of each two is in the byte’s high half.'
+                                    );
+                                    r.fields[y].value = row.join(' ');
+                                }
+                                return t === 0 ? 'empty' : '8 × 8 pixels';
+                            },
+                            t === 0 ? 'The first tile is always empty: the view uses 0 where it draws nothing.' : 'A piece of the view, 8 × 8 pixels. The .VMP says where it goes, by this number.'
+                        )
+                    );
+                    if (!more) break;
+                }
+                return plural(tiles.count, 'tile');
+            },
+            'The pieces the view of the dungeon is put together from. Each can be used in many places.'
+        );
         // Without the palette, the 16 colors of a table are shown as grays, darkest first.
         const grays = new Uint8Array(768);
         for (let i = 0; i < 16; i++) grays.fill(i * 17, i * 3, i * 3 + 3);
@@ -52,31 +102,7 @@ const parser: FormatParser = {
                 ['Tiles', tiles.count.toLocaleString('en-US')],
                 ['Colors', tiles.ega ? 'The EGA’s 16' : palette ? `From ${stem}.PAL` : 'Grays: the level’s palette isn’t open'],
             ],
-            fields: [
-                field('Tiles', 0, 2, tiles.count),
-                field(
-                    'Floor and ceiling colors',
-                    2,
-                    16,
-                    tiles.ega ? 'none' : colorList(tiles.back),
-                    tiles.ega ? 'Empty in the EGA version: its pixels are the EGA’s colors.' : 'What a pixel of 0 to 15 is in the level’s palette, in the tiles the floor and ceiling are made of.'
-                ),
-                field(
-                    'Wall colors',
-                    18,
-                    16,
-                    tiles.ega ? 'none' : colorList(tiles.wall),
-                    tiles.ega ? 'Empty in the EGA version.' : 'The same for the walls’ tiles. Color 0 is see-through where a wall is drawn over the floor.'
-                ),
-                {
-                    name: 'Tile pixels',
-                    offset: VCN_HEADER,
-                    length: data.length - VCN_HEADER,
-                    value: `${tiles.count} tiles`,
-                    note: '8 rows of 4 bytes, two pixels a byte, the left one in the top half.',
-                    children: tileFields,
-                },
-            ],
+            fields: r.fields,
             preview,
             links,
             wanted: tiles.ega || palette || !context.find || !stem ? undefined : `Open ${stem}.PAL (in the same EOBDATA PAK) as well, to see the tiles in their colors.`,

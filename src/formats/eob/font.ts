@@ -1,6 +1,7 @@
-import { bytesLabel, field } from '../../core/bytes';
-import type { Field, FormatParser, IndexedImage } from '../../core/types';
-import { FONT_HEADER, sniffEobFont } from './sniff';
+import { bytesLabel } from '../../core/bytes';
+import { FieldReader, plural } from '../../core/field-reader';
+import type { FormatParser, IndexedImage } from '../../core/types';
+import { sniffEobFont } from './sniff';
 
 /**
  * Westwood's second kind of font (Font v2), as Eye of the Beholder (FONT6.FNT, FONT8.FNT), its sequel and BattleTech: The
@@ -34,16 +35,53 @@ const parser: FormatParser = {
         if (wide) warnings.push(`${wide} character${wide === 1 ? ' has' : 's have'} pixels past the font’s width (${width}), which the game never draws.`);
 
         const show = (c: number) => (c >= 0x20 && c < 0x7f ? `“${String.fromCharCode(c)}”` : `0x${c.toString(16).padStart(2, '0')}`);
-        const glyphs: Field[] = [];
-        let covered = FONT_HEADER;
-        for (const at of blocks) {
-            if (at > covered) glyphs.push(field('Unused', covered, at - covered, bytesLabel(at - covered), 'No character points here.'));
-            const start = Math.max(at, covered);
-            const chars = owners.get(at)!;
-            if (at + height > start) glyphs.push(field(chars.length === 1 ? `Character ${show(chars[0])}` : `Characters ${chars.map(show).join(', ')}`, start, at + height - start, `${height} rows`));
-            covered = Math.max(covered, at + height);
-        }
-        if (covered < data.length) glyphs.push(field('Unused', covered, data.length - covered, bytesLabel(data.length - covered), 'No character points here.'));
+        const unused = 'No character points at these bytes, so nothing here is drawn.';
+        const r = new FieldReader(data, 0);
+        r.u16('Size', 'Size', { show: bytesLabel, note: 'The size of the rest of the file, after these 2 bytes.' });
+        r.group(
+            'Where the characters start',
+            'Offsets',
+            () => {
+                offsets.forEach((_, c) =>
+                    r.u16(`Character ${show(c)}`, `Offsets[${c}]`, {
+                        note: 'Where this character’s rows start, in bytes from the start of the file. Characters that look the same can share their rows.',
+                    })
+                );
+                return '128 characters';
+            },
+            'A place in the file for each of 128 character codes, in order from 0: the letter A is 65.'
+        );
+        const pixels = (v: number) => plural(v, 'pixel');
+        r.u8('Height', 'Height', { show: pixels, note: 'How tall every character is. Each row takes a byte, so it’s also how many bytes a character takes.' });
+        r.u8('Width', 'Width', { show: pixels, note: 'How wide every character is, at most 8: a row has a byte, with a bit for each pixel.' });
+        r.group(
+            'Characters',
+            undefined,
+            () => {
+                for (const at of blocks) {
+                    if (at > r.at) r.bytes('Unused', undefined, at - r.at, unused);
+                    const chars = owners.get(at)!;
+                    if (at + height > r.at)
+                        r.group(
+                            chars.length === 1 ? `Character ${show(chars[0])}` : `Characters ${chars.map(show).join(', ')}`,
+                            undefined,
+                            () => {
+                                const rows = at + height - r.at;
+                                while (r.at < at + height)
+                                    r.u8(`Row ${r.at - at + 1}`, undefined, {
+                                        show: (v) => Array.from({ length: width }, (_, x) => ((v >> (7 - x)) & 1 ? '█' : '·')).join(''),
+                                        note: 'One row of the character, a bit for each pixel. The highest bit is the leftmost pixel, and 1 is drawn.',
+                                    });
+                                return plural(rows, 'row');
+                            },
+                            chars.length === 1 ? 'The character’s rows, from the top.' : 'Rows that all of these characters share, from the top.'
+                        );
+                }
+                if (r.at < data.length) r.bytes('Unused', undefined, data.length - r.at, unused);
+                return `${blocks.length} different`;
+            },
+            'The pixels of every character, as rows of 8 bits.'
+        );
 
         const frames: IndexedImage[] = offsets.map((at) => {
             const pixels = new Uint8Array(width * height);
@@ -61,27 +99,7 @@ const parser: FormatParser = {
                 ['Size', `${width} × ${height}`],
                 ...(shared ? ([['Shared', `${shared} character${shared === 1 ? '' : 's'} use another’s rows`]] as [string, string][]) : []),
             ],
-            fields: [
-                {
-                    name: 'Header',
-                    offset: 0,
-                    length: FONT_HEADER,
-                    children: [
-                        field('Size', 0, 2, bytesLabel(data.length - 2), 'Of the rest of the file, after these two bytes.'),
-                        {
-                            name: 'Offsets',
-                            offset: 2,
-                            length: 256,
-                            value: '128 characters',
-                            note: 'Where each character’s rows start, from the start of the file.',
-                            children: offsets.map((at, c) => field(`Character ${show(c)}`, 2 + c * 2, 2, at)),
-                        },
-                        field('Height', 0x102, 1, height, 'Every character’s, in pixels: a byte a row.'),
-                        field('Width', 0x103, 1, width, 'Every character’s, in pixels: the top bits of each row, at most 8.'),
-                    ],
-                },
-                { name: 'Characters', offset: FONT_HEADER, length: data.length - FONT_HEADER, value: `${blocks.length} blocks of ${height} rows`, children: glyphs },
-            ],
+            fields: r.fields,
             preview: { kind: 'images', frames, palette, transparentIndex: 0 },
             end: data.length,
             warnings,

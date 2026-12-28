@@ -148,6 +148,7 @@ export function sniffItemTypes(data: Uint8Array): boolean {
 export const PART = 2040;
 export const PART_WALLS = 1200;
 export const PART_MONSTER = 28;
+export const MONSTER_SLOTS = 30;
 export const LEVELS = 12;
 
 /** A part's walls, unpacked, and where their packed data ends; null when it doesn't unpack to the 4,096 bytes of a level. */

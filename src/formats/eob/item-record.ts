@@ -1,68 +1,28 @@
-import { field } from '../../core/bytes';
+import { FieldReader, plural, quoted, type BitPart } from '../../core/field-reader';
 import type { Field } from '../../core/types';
-import { cellName } from './common';
+import { CELL_NOTE, cellName } from './common';
+import { typeName, USES, valueOf, WAND } from './item-kinds';
 
 /**
  * One item as Eye of the Beholder keeps it (14 bytes), in ITEM.DAT and in a saved game: its names (numbers in ITEM.DAT's
  * list of names, before and after it's identified), what's special about it, its picture and type, and where it is: in a
  * cell of a level, or in a character's hands or pack. Items in the same place are linked to each other.
  * See https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder_item.dat_Format; the order of the fields as ScummVM
- * reads them (engines/kyra/engine/items_eob.cpp, GPL 3; facts only).
+ * reads them (engines/kyra/engine/items_eob.cpp, GPL 3; facts only). What -1 and -2 mean as a cell is ScummVM's too:
+ * the game's own ITEM.DAT has both.
  */
 
-/** Item types, as the ModdingWiki lists them for Eye of the Beholder (the gaps it leaves unnamed). */
-export const ITEM_TYPES: Record<number, string> = {
-    0: 'axe',
-    1: 'long sword',
-    2: 'short sword',
-    3: 'orb of power',
-    5: 'dagger',
-    6: 'potion',
-    7: 'bow',
-    9: 'spear',
-    10: 'halberd',
-    11: 'mace',
-    12: 'flail',
-    13: 'staff',
-    14: 'sling',
-    15: 'dart',
-    16: 'arrow',
-    18: 'rock',
-    20: 'chain mail',
-    21: 'helmet',
-    22: 'leather armor',
-    24: 'plate mail',
-    25: 'scale mail',
-    27: 'shield',
-    28: 'lock picks',
-    29: 'spellbook',
-    30: 'holy symbol',
-    31: 'food',
-    32: 'boots',
-    33: 'bones',
-    34: 'mage scroll',
-    35: 'cleric scroll',
-    36: 'text scroll',
-    37: 'stone',
-    38: 'key',
-    39: 'potion',
-    40: 'gem',
-    41: 'robe',
-    42: 'ring of protection',
-    43: 'bracers',
-    44: 'necklace',
-    46: 'medallion',
-    47: 'ring',
-    48: 'wand',
-    49: 'kenku egg',
-};
-
-const FLAGS: [number, string][] = [
-    [0x80, 'glows magic'],
-    [0x40, 'identified'],
-    [0x20, 'cursed'],
-    [0x08, 'drains its target’s hit points'],
+/** Bits 0 to 5 are a wand's charges instead. */
+const MAGIC: BitPart = [7, 1, 'Magic', 'GlowMagic', 'It glows when someone casts Detect Magic.'];
+const IDENTIFIED: BitPart = [6, 1, 'Identified', 'IsIdentified', 'The party knows what it is, so it’s called by its second name.'];
+const FLAGS: BitPart[] = [
+    MAGIC,
+    IDENTIFIED,
+    [5, 1, 'Cursed', 'IsCursed', 'Once it’s in use, it can’t be put away.'],
+    [4, 1, 'Gone once it hits', undefined, 'It’s used up by its first hit. Some weapons made by a spell are.'],
+    [3, 1, 'Drains hit points', undefined, 'The damage it does is given to whoever holds it.'],
 ];
+const WAND_FLAGS: BitPart[] = [MAGIC, IDENTIFIED, [0, 6, 'Charges', undefined, 'How many more times the wand can be used.']];
 
 export interface ItemRecord {
     unidentified: number;
@@ -91,8 +51,12 @@ export function readItem(data: Uint8Array, at: number): ItemRecord {
     };
 }
 
-export const typeName = (type: number): string => ITEM_TYPES[type] ?? `type ${type}`;
-export const flagWords = (flags: number): string[] => FLAGS.filter(([bit]) => flags & bit).map(([, w]) => w);
+/** What's special about it, in words. */
+export function flagWords(item: ItemRecord): string[] {
+    const wand = item.type === WAND;
+    const words = (wand ? WAND_FLAGS : FLAGS).filter(([shift, width]) => width === 1 && (item.flags >> shift) & 1).map(([, , name]) => name.toLowerCase());
+    return wand && item.flags & 0x3f ? [...words, plural(item.flags & 0x3f, 'charge')] : words;
+}
 
 /** Where it is, in words. */
 export function whereItIs(item: ItemRecord): string {
@@ -100,48 +64,60 @@ export function whereItIs(item: ItemRecord): string {
     return `level ${item.level}, ${cellName(item.cell)}`;
 }
 
+/** A name by its number in ITEM.DAT's list. Undefined when it isn't there, or the list isn't. */
+export type Names = (n: number) => string | undefined;
+
 /** The name it shows: its identified name, or (when that one's blank, as for plain items) the other. */
-export function itemName(item: ItemRecord, names: (n: number) => string): string {
-    return names(item.identified) || names(item.unidentified);
+export function itemName(item: ItemRecord, names: Names): string {
+    return names(item.identified) || names(item.unidentified) || '';
 }
 
-/** Its 14 bytes as fields, with its names from the list when there is one. */
-export function itemFields(data: Uint8Array, at: number, names: (n: number) => string): Field[] {
+const PLACES = ['northwest quarter', 'northeast quarter', 'southwest quarter', 'southeast quarter'];
+const placeName = (v: number) => (PLACES[v] ? `${PLACES[v]} (${v})` : v === 8 ? 'in a niche (8)' : `${v}`);
+const cellWords = (v: number) => (v > 0 ? cellName(v & 0x3ff) : v === -1 ? 'gone (-1)' : v === -2 ? 'in a quiver (-2)' : v ? `${v}` : 'not on a level (0)');
+
+/** Its 14 bytes as fields, with its names from the list. `missing` says why one isn't there. */
+export function itemFields(data: Uint8Array, at: number, names: Names, missing: string): Field[] {
+    const r = new FieldReader(data, at);
     const item = readItem(data, at);
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    return [
-        field('Name', at, 1, `${item.unidentified}: ${names(item.unidentified)}`, 'Before it’s identified: a number in the list of names.'),
-        field('Identified name', at + 1, 1, `${item.identified}: ${names(item.identified) || '(blank: it keeps the other)'}`),
-        field('Flags', at + 2, 1, `0x${item.flags.toString(16).padStart(2, '0')}${flagWords(item.flags).length ? `: ${flagWords(item.flags).join(', ')}` : ''}`),
-        field('Picture', at + 3, 1, item.picture, 'Its icon, in ITEMICN.CPS.'),
-        field('Type', at + 4, 1, `${item.type}: ${typeName(item.type)}`, 'Its kind, in ITEMTYPE.DAT.'),
-        field('Place', at + 5, 1, item.place, 'In a cell: 0 to 3, a quarter of the floor (northwest, northeast, southwest, southeast); 8, in a niche. Carried: its place in the pack.'),
-        field('Cell', at + 6, 2, item.cell > 0 ? cellName(item.cell & 0x3ff) : item.cell, 'Where it lies, y × 32 + x; 0 or less, nowhere on a level.'),
-        field('Next', at + 8, 2, view.getInt16(at + 8, true), 'The next item in the same place.'),
-        field('Previous', at + 10, 2, view.getInt16(at + 10, true)),
-        field('Level', at + 12, 1, item.level),
-        field('Value', at + 13, 1, item.value, 'What kind of key, potion or wand it is; -1 once it’s used up.'),
-    ];
+    const called = (v: number) => {
+        const name = names(v);
+        return name === undefined ? `name ${v}: ${missing}` : name ? `${quoted(name)} (${v})` : `blank (${v})`;
+    };
+    r.u8('Name', 'unid', { show: called, note: 'What it’s called until it’s identified: a number in ITEM.DAT’s list of names, counted from 0.' });
+    r.u8('Identified name', 'id', { show: called, note: 'What it’s called once it’s identified, from the same list. A blank one has the game make a name from the first and the item’s value.' });
+    r.bits('Flags', 'bits', 1, item.type === WAND ? WAND_FLAGS : FLAGS, 'What’s special about it.', () => flagWords(item).join(', ') || 'none');
+    r.i8('Picture', 'pic', { note: 'Its icon’s number in the game’s item pictures, counted from 0.' });
+    r.i8('Type', 'type', { show: (v) => `${typeName(v)} (${v})`, note: 'Which kind of item it is: an entry of ITEMTYPE.DAT, counted from 0.' });
+    r.i8('Place in the cell', 'subpos', { show: placeName, note: 'Which quarter of the cell’s floor it lies on, or that it’s in a niche. While it’s carried, this is left as it was.' });
+    r.i16('Cell', 'pos', { show: cellWords, note: `Where on the level it lies. ${CELL_NOTE}` });
+    r.i16('Next item', 'next', { note: 'The items in one place are linked in a ring: this is the number of the next one. An item alone has its own number, and one that isn’t on a level has 0.' });
+    r.i16('Previous item', 'prev', { note: 'The number of the one before it in the same ring.' });
+    r.u8('Level', 'level', { show: (v) => (v ? `level ${v}` : 'none (0)'), note: 'Which level it’s on, counted from 1.' });
+    const value = valueOf(item.type);
+    r.i8('Value', 'value', { show: value.show, note: value.note });
+    return r.fields;
 }
 
-/** Where an item of a type can go, by bit, as the ModdingWiki names them. */
-const SLOTS: [number, string][] = [
-    [0x01, 'quiver'],
-    [0x02, 'armor'],
-    [0x04, 'bracers'],
-    [0x08, 'pack'],
-    [0x10, 'boots'],
-    [0x20, 'helmet'],
-    [0x40, 'necklace'],
-    [0x80, 'belt'],
-    [0x100, 'ring'],
+/** Where an item of a type can go, by bit, as the ModdingWiki names them. A saved game's hands hold items with the pack's bit. */
+const SLOTS: BitPart[] = [
+    [0, 1, 'Quiver', 'INVENTORY_USAGE_QUIVER', 'It fits in the quiver.'],
+    [1, 1, 'Armor', 'INVENTORY_USAGE_ARMOUR', 'It’s worn on the body.'],
+    [2, 1, 'Bracers', 'INVENTORY_USAGE_BRACERS', 'It’s worn on the wrists.'],
+    [3, 1, 'Pack', 'INVENTORY_USAGE_BACKPACK', 'It fits in the pack and the hands.'],
+    [4, 1, 'Boots', 'INVENTORY_USAGE_BOOTS', 'It’s worn on the feet.'],
+    [5, 1, 'Helmet', 'INVENTORY_USAGE_HELMET', 'It’s worn on the head.'],
+    [6, 1, 'Necklace', 'INVENTORY_USAGE_NECKLACE', 'It’s worn around the neck.'],
+    [7, 1, 'Belt', 'INVENTORY_USAGE_BELT', 'It hangs from the belt.'],
+    [8, 1, 'Ring', 'INVENTORY_USAGE_RING', 'It’s worn on a finger.'],
 ];
-const CLASSES: [number, string][] = [
-    [0x01, 'fighter'],
-    [0x02, 'mage'],
-    [0x04, 'cleric'],
-    [0x08, 'thief'],
+const CLASSES: BitPart[] = [
+    [0, 1, 'Fighter', 'CLASS_USAGE_FIGHTER', 'A fighter can use it.'],
+    [1, 1, 'Mage', 'CLASS_USAGE_MAGE', 'A mage can use it.'],
+    [2, 1, 'Cleric', 'CLASS_USAGE_CLERIC', 'A cleric can use it.'],
+    [3, 1, 'Thief', 'CLASS_USAGE_THIEF', 'A thief can use it.'],
 ];
+const words = (parts: BitPart[], v: number) => parts.filter(([shift]) => (v >> shift) & 1).map(([, , name]) => name.toLowerCase());
 
 export interface ItemType {
     slots: string[];
@@ -160,8 +136,8 @@ const dice = (data: Uint8Array, at: number) => {
 export function readItemType(data: Uint8Array, at: number): ItemType {
     const slots = data[at] | (data[at + 1] << 8);
     return {
-        slots: SLOTS.filter(([bit]) => slots & bit).map(([, w]) => w),
-        classes: CLASSES.filter(([bit]) => data[at + 5] & bit).map(([, w]) => w),
+        slots: words(SLOTS, slots),
+        classes: words(CLASSES, data[at + 5]),
         armor: (data[at + 4] << 24) >> 24,
         hands: data[at + 6],
         small: dice(data, at + 7),
@@ -171,21 +147,44 @@ export function readItemType(data: Uint8Array, at: number): ItemType {
 
 /**
  * An item type's 16 bytes as fields: where it goes, the armor it adds, who can use it, the hands it takes and its damage.
- * See https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder_itemtype.dat_Format; the last three bytes as ScummVM
- * reads them (a byte, then a 16-bit number of extra properties).
+ * See https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder_itemtype.dat_Format; the last number, which the wiki has as
+ * unknown bytes, as ScummVM reads it. In the game's file the second number has the same bits as the first, for the one
+ * place each type does its work from (a helmet the head, a weapon the hands): worked out from the file.
  */
 export function itemTypeFields(data: Uint8Array, at: number): Field[] {
-    const t = readItemType(data, at);
-    const hex = (v: number, digits: number) => `0x${v.toString(16).padStart(digits, '0')}`;
-    return [
-        field('Goes in', at, 2, `${hex(data[at] | (data[at + 1] << 8), 4)}${t.slots.length ? `: ${t.slots.join(', ')}` : ''}`, 'Which of a character’s places it fits, by bit.'),
-        field('Hands', at + 2, 2, hex(data[at + 2] | (data[at + 3] << 8), 4), 'Which hand it can be used in, by bit.'),
-        field('Armor class', at + 4, 1, t.armor, 'What it adds to the armor class.'),
-        field('Classes', at + 5, 1, `${hex(data[at + 5], 2)}${t.classes.length ? `: ${t.classes.join(', ')}` : ': none'}`, 'Who can use it, by bit.'),
-        field('Hands needed', at + 6, 1, t.hands),
-        field('Damage, small', at + 7, 3, t.small, 'Against small monsters: dice, sides, and what’s added.'),
-        field('Damage, large', at + 10, 3, t.large, 'Against large ones.'),
-        field('Unknown', at + 13, 1, data[at + 13]),
-        field('Extra', at + 14, 2, data[at + 14] | (data[at + 15] << 8), 'Further properties the game’s code gives meaning to.'),
-    ];
+    const r = new FieldReader(data, at);
+    const list = (parts: BitPart[], none: string) => (v: number) => words(parts, v).join(', ') || none;
+    r.bits('Where it goes', 'invbits', 2, SLOTS, 'The places on a character it can be put in.', list(SLOTS, 'nowhere'));
+    r.bits('Where it works', 'handbits', 2, SLOTS, 'The places it does its work from, by the same bits.', list(SLOTS, 'nowhere'));
+    r.i8('Armor class', 'acadd', { note: 'What it adds to the armor class of whoever wears it. Lower is better, so armor has a number below 0.' });
+    r.bits('Who can use it', 'profallowed', 1, CLASSES, 'The classes that can use it.', list(CLASSES, 'no one'));
+    r.u8('Hands it needs', 'handallowed', { note: 'With 2, the other hand has to be empty. A weapon with 0 can be used in the second hand as well.' });
+    const roll = (name: string, term: string, note: string) =>
+        r.group(
+            name,
+            term,
+            () => {
+                const from = r.at;
+                r.u8('Dice', 'rolls', { note: 'How many dice are rolled.' });
+                r.u8('Sides', 'sides', { note: 'How many sides each die has.' });
+                r.i8('Added', 'base', { note: 'What’s added to the roll.' });
+                return dice(data, from);
+            },
+            note
+        );
+    roll('Damage to small monsters', 'damageVsSmall', 'How much it hurts a monster of a person’s size or smaller, as a roll of dice: 1d8 is one die of 8 sides.');
+    roll('Damage to large monsters', 'damageVsBig', 'How much it hurts a bigger monster.');
+    r.u8('Unknown', 'unknown1', { note: 'Always 0 in Eye of the Beholder.' });
+    r.bits(
+        'How it’s used',
+        'unknown2, unknown3',
+        2,
+        [
+            [0, 7, 'Use', undefined, 'What happens when it’s used from a hand.', USES],
+            [7, 1, 'A monster can destroy it', undefined, 'Some monsters destroy things that whoever they hit is carrying: only those with this bit.'],
+        ],
+        'What kind of thing it is to use, and whether a monster can destroy it.',
+        (v) => USES[v & 0x7f] ?? `Unknown (${v & 0x7f})`
+    );
+    return r.fields;
 }

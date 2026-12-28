@@ -1,6 +1,7 @@
-import { field } from '../../core/bytes';
+import { FieldReader, plural } from '../../core/field-reader';
 import type { FormatParser, TableRow } from '../../core/types';
-import { itemTypeFields, readItemType, typeName } from './item-record';
+import { typeName } from './item-kinds';
+import { itemTypeFields, readItemType } from './item-record';
 import { ITEM_TYPE, sniffItemTypes } from './sniff';
 
 /**
@@ -15,9 +16,10 @@ const parser: FormatParser = {
         if (!sniffItemTypes(data)) throw new Error('This isn’t Eye of the Beholder’s ITEMTYPE.DAT: its count of 16-byte types has to make up the file, and their hands and dice be in range.');
         const count = data[0] | (data[1] << 8);
         const rows: TableRow[] = [];
-        const types = Array.from({ length: count }, (_, i) => {
-            const at = 2 + i * ITEM_TYPE;
-            const t = readItemType(data, at);
+        const r = new FieldReader(data, 0);
+        r.u16('Number of types', 'NumberOfItems', { note: 'How many types follow, 16 bytes each.' });
+        const type = (i: number) => {
+            const t = readItemType(data, r.at);
             rows.push({
                 group: 'Type',
                 cells: {
@@ -31,12 +33,30 @@ const parser: FormatParser = {
                     large: t.large,
                 },
             });
-            return { name: `Type ${i}`, offset: at, length: ITEM_TYPE, value: typeName(i), children: itemTypeFields(data, at) };
-        });
+            r.group(
+                `Type ${i}`,
+                `Items[${i}]`,
+                () => {
+                    for (const f of itemTypeFields(data, r.at)) r.push(f);
+                    r.at += ITEM_TYPE;
+                    return typeName(i);
+                },
+                i > 50 && i < 57 ? 'One of six types the game fills in itself, for the weapons its spells make.' : 'One kind of item. An item in ITEM.DAT says its type by this number.'
+            );
+        };
+        r.group(
+            'Types',
+            'Items',
+            () => {
+                for (let i = 0; i < count; i++) type(i);
+                return plural(count, 'type');
+            },
+            'Every kind of item. The file has only numbers: the names are what the items of each type are.'
+        );
         return {
             title: 'Item types (Eye of the Beholder ITEMTYPE.DAT)',
             summary: [['Types', count.toLocaleString('en-US')]],
-            fields: [field('Number of types', 0, 2, count), { name: 'Types', offset: 2, length: count * ITEM_TYPE, children: types }],
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [

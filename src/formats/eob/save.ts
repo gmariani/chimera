@@ -1,9 +1,12 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, Link, Preview, TableRow } from '../../core/types';
-import { cellName, direction, nameAt } from './common';
-import { itemFields, itemName as shownName, itemTypeFields, readItem } from './item-record';
+import { FieldReader, plural, type BitPart } from '../../core/field-reader';
+import type { FormatParser, Link, Preview, TableRow } from '../../core/types';
+import { CELL_NOTE, cellName, direction, nameAt } from './common';
+import { typeName } from './item-kinds';
+import { itemFields, itemName as shownName, itemTypeFields, readItem, type ItemRecord } from './item-record';
 import { levelState } from './level-state';
 import { fixedKind, mazeMap } from './maze-map';
+import { facing as facingWords } from './monsters';
+import { MAGE_SPELLS, spellName, type SpellList } from './spells';
 import { CHARACTER, ITEM, ITEM_NAME, ITEM_TYPE, itemCounts, LEVELS, PART, SAVE_ITEMS, sniffSave } from './sniff';
 
 /**
@@ -13,7 +16,9 @@ import { CHARACTER, ITEM, ITEM_NAME, ITEM_TYPE, itemCounts, LEVELS, PART, SAVE_I
  *
  * The characters' fields as the ModdingWiki has them (https://moddingwiki.shikadi.net/wiki/Eye_of_the_Beholder_Save_Game_Format,
  * by TheAlmightyGuru); the rest of the file as ScummVM reads and writes it (engines/kyra/gui/saveload_eob.cpp,
- * readOriginalSaveFile; GPL 3; facts only). Checked against a real save: the parts add up to its size exactly.
+ * readOriginalSaveFile; GPL 3; facts only), and what it's for as its game code uses it (timer_eob.cpp, magic_eob.cpp,
+ * eobcommon.cpp). The terms are the wiki's names where it has one, and ScummVM's past them. Checked against a real save:
+ * the parts add up to its size exactly, and its characters wear and carry what each place in the inventory is for.
  */
 
 const RACES = ['human', 'elf', 'half-elf', 'dwarf', 'gnome', 'halfling'];
@@ -37,18 +42,210 @@ const CLASSES = [
 const ALIGNMENTS = ['lawful good', 'neutral good', 'chaotic good', 'lawful neutral', 'true neutral', 'chaotic neutral', 'lawful evil', 'neutral evil', 'chaotic evil'];
 const race = (v: number) => (RACES[v >> 1] ? `${RACES[v >> 1]}, ${v & 1 ? 'female' : 'male'}` : `${v}`);
 
+const named = (list: string[]) => (v: number) => (list[v] ? `${list[v]} (${v})` : `unknown (${v})`);
+/** The 27 places a character carries things in. */
+const PLACES = [
+    'Main hand',
+    'Other hand',
+    ...Array.from({ length: 14 }, (_, i) => `Pack, place ${i + 1}`),
+    'Quiver',
+    'Armor',
+    'Bracers',
+    'Helmet',
+    'Necklace',
+    'Boots',
+    ...[1, 2, 3].map((i) => `Belt, place ${i}`),
+    'First ring',
+    'Second ring',
+];
+const CHARACTER_FLAGS: BitPart[] = [
+    [0, 1, 'In the party', undefined, 'Without it, this place in the party is empty.'],
+    [1, 1, 'Poisoned', undefined, 'Poison keeps taking hit points until it’s cured.'],
+    [2, 1, 'Paralyzed', undefined, 'The character can’t do anything.'],
+    [3, 1, 'Turned to stone', undefined, 'The character is a statue until a spell undoes it.'],
+];
+/** What a character's timer does when it runs out. Below 0, it ends the spell with that number. */
+const EVENTS: Record<number, string> = {
+    0: 'readies the main hand',
+    1: 'readies the other hand',
+    2: 'clears the main hand’s last hit',
+    3: 'clears the other hand’s last hit',
+    4: 'readies the main hand',
+    5: 'readies the other hand',
+    6: 'clears the damage shown',
+    7: 'ends extra strength',
+    8: 'poison takes hit points',
+    9: 'ends paralysis',
+    11: 'readies the spellbook',
+    12: 'ends an effect',
+};
+
 const PARTY = 6 * CHARACTER;
 const FLAGS = PARTY + 12;
 const ITEMS = FLAGS + 13 * 4;
 const PARTS = ITEMS + SAVE_ITEMS * ITEM;
-const SKIPPED = PARTS + LEVELS * PART;
-const TYPES = SKIPPED + 3;
+
+/** A character's 243 bytes. */
+function characterFields(r: FieldReader, itemName: (n: number) => string): void {
+    const start = r.at;
+    r.u8('Number', 'Character Id', { note: 'The place the character had in the party when it was made, counted from 0. Someone who joined in the dungeon can have the same number as another.' });
+    r.bits('Condition', 'Active', 1, CHARACTER_FLAGS, 'Whether there’s a character here, and what’s wrong with them.');
+    r.fixed('Name', 'Name', 11, 'Up to 10 letters, then a 0 byte.');
+    for (const [name, what] of [
+        ['Strength', 'How strong the character is, from 3 to 18 or a little more.'],
+        ['Exceptional Strength', 'Extra strength that a fighter with 18 can have, as a percentage.'],
+        ['Intelligence', 'How clever the character is.'],
+        ['Wisdom', 'How wise the character is.'],
+        ['Dexterity', 'How quick the character is. It helps the armor class.'],
+        ['Constitution', 'How healthy the character is. It helps the hit points.'],
+        ['Charisma', 'How others see the character.'],
+    ]) {
+        const plain = name === name.split(' ')[0] ? name : 'Exceptional strength';
+        r.i8(`${plain} now`, `Modified ${name}`, { note: `${what} This is with any spell or curse on them.` });
+        r.i8(`${plain} normally`, `Base ${name}`, { note: `${what} This is without spells or curses.` });
+    }
+    // A byte, but the game counts below 0 to -10 as dying: only lower ones are meant as 128 and up.
+    const points = (name: string, term: string, note: string) => r.u8(name, term, { show: (v) => `${v > 245 ? v - 256 : v}`, note });
+    points('Hit points', 'Hit Points', 'How much more damage the character can take. At 0 and below they’re unconscious, and at -10 dead.');
+    points('Most hit points', 'Max Hit Points', 'The hit points the character has when healthy.');
+    r.i8('Armor class', 'Armor Class', { note: 'How hard the character is to hit: lower is better. The game works it out again whenever their armor changes.' });
+    r.bits(
+        'Not ready',
+        'disabledSlots',
+        1,
+        [
+            [0, 1, 'Main hand', undefined, 'It was just used, and can’t be used again yet.'],
+            [1, 1, 'Other hand', undefined, 'It was just used, and can’t be used again yet.'],
+            [2, 1, 'Spellbook', undefined, 'A spell was just cast, and another can’t be yet.'],
+        ],
+        'What the character has just used, and can’t use again for a moment.'
+    );
+    r.u8('Race', 'Race', { show: (v) => `${race(v)} (${v})`, note: 'The character’s race, with a number for a man and one for a woman of each.' });
+    r.u8('Class', 'Class', { show: named(CLASSES), note: 'What the character does. Some have two or three classes at once.' });
+    r.u8('Alignment', 'Alignment', { show: named(ALIGNMENTS), note: 'What the character believes in.' });
+    r.i8('Portrait', 'Portrait', {
+        show: (v) => (v < 0 ? `someone met in the dungeon (${v})` : `${v}`),
+        note: 'Which of the game’s faces the character has. Below 0, it’s one of the faces kept for people met in the dungeon.',
+    });
+    r.u8('Food', 'Food %', { show: (v) => `${v}%`, note: 'How full the character is. At 0 they’re starving.' });
+    const which = ['', ' in the second class', ' in the third class'];
+    for (let i = 0; i < 3; i++) r.u8(`Level${which[i]}`, i ? `Level Multi-Class ${i}` : 'Level', { note: 'How far the character has come. Only those with several classes use the second and third.' });
+    for (let i = 0; i < 3; i++) r.u32(`Experience${which[i]}`, i ? `Experience Multi-Class ${i}` : 'Experience', { note: 'The points earned so far. Enough of them bring the next level.' });
+    r.u32('Not used', 'faceShape', { hex: true, note: 'Where the character’s portrait was in the game’s memory when it saved. It isn’t read back.' });
+    const spells = (list: SpellList, name: string, term: string) =>
+        r.group(
+            name,
+            term,
+            () => {
+                let known = 0;
+                for (let l = 1; l <= 5; l++)
+                    r.group(
+                        `Spell level ${l}`,
+                        undefined,
+                        () => {
+                            let ready = 0;
+                            for (let i = 1; i <= 6; i++) {
+                                const v = r.i8(`Spell ${i}`, `${term}[${(l - 1) * 6 + i - 1}]`, {
+                                    show: (x) => (x ? `${spellName(list, Math.abs(x))}${x < 0 ? ', not ready' : ''}` : 'none (0)'),
+                                    note: 'A spell to cast, by its number. Below 0, it’s been cast and has to be learned again with some rest.',
+                                });
+                                if (v) known++;
+                                if (v > 0) ready++;
+                            }
+                            return ready ? `${ready} ready` : 'none';
+                        },
+                        'Room for the 6 spells of this level a character can have ready.'
+                    );
+                return known ? plural(known, 'spell') : 'none';
+            },
+            `The ${list}’s spells the character has ready, for each of 5 spell levels.`
+        );
+    spells('mage', 'Mage spells', 'mageSpells');
+    spells('cleric', 'Cleric spells', 'clericSpells');
+    r.bits(
+        'Spellbook',
+        'mageSpellsAvailableFlags',
+        4,
+        Array.from({ length: MAGE_SPELLS }, (_, i) => [i, 1, spellName('mage', i + 1), undefined, 'Whether this spell is in the character’s book.']),
+        'The mage’s spells in the character’s book, a bit for each. Only these can be made ready.'
+    );
+    r.group(
+        'Inventory',
+        'inventory',
+        () => {
+            let carried = 0;
+            for (const [i, place] of PLACES.entries()) {
+                const v = r.i16(place, `inventory[${i}]`, {
+                    show: (x) => (x ? `${itemName(x) || 'not one of the save’s items'} (${x})` : 'empty (0)'),
+                    note: i === 16 ? 'The first of the arrows in the quiver, by its number in the items below: each leads to the next.' : 'The item here, by its number in the items below.',
+                });
+                if (v) carried++;
+            }
+            return plural(carried, 'item');
+        },
+        'What the character holds, wears and carries, in 27 places.'
+    );
+    const timers = r.at;
+    const running = Array.from({ length: 10 }, (_, i) => r.u32At(timers + i * 4)).filter((v) => v).length;
+    r.group(
+        'Timers',
+        'timers',
+        () => {
+            for (let i = 0; i < 10; i++)
+                r.u32(`Timer ${i + 1}`, `timers[${i}]`, {
+                    show: (v) => (v ? plural(v, 'tick') : 'not running'),
+                    note: 'How long until it runs out, in ticks of the game’s clock, about 18 per second. What it does then comes next.',
+                });
+            return `${running} running`;
+        },
+        'Ten timers for things that end or happen later.'
+    );
+    r.group(
+        'What the timers do',
+        'events',
+        () => {
+            for (let i = 0; i < 10; i++) {
+                const on = r.u32At(timers + i * 4);
+                r.i8(`Timer ${i + 1}`, `events[${i}]`, {
+                    show: (v) => (!on && !v ? 'nothing (0)' : `${v < 0 ? `ends spell ${-v}` : (EVENTS[v] ?? 'unknown')} (${v})${on ? '' : ', not running'}`),
+                    note: 'What happens when the timer runs out. A timer that isn’t running still has what it last did.',
+                });
+            }
+            return `${running} running`;
+        },
+        'What each of the ten timers does when it runs out.'
+    );
+    r.group(
+        'What’s left of spells',
+        'effectsRemainder',
+        () => {
+            r.u8('Armor', 'effectsRemainder[0]', { note: 'How much more damage the spell Armor takes before it ends.' });
+            r.u8('Stone Skin', 'effectsRemainder[1]', { note: 'How many more hits the spell Stone Skin stops.' });
+            r.u8('Not known', 'effectsRemainder[2]', { note: 'What this is for isn’t known.' });
+            r.u8('Aid', 'effectsRemainder[3]', { note: 'How many of the extra hit points from the spell Aid are left.' });
+            const left = ['Armor', 'Stone Skin', '', 'Aid'].filter((name, n) => name && r.u8At(r.at - 4 + n));
+            return left.join(', ') || 'nothing';
+        },
+        'Spells that wear off by being used, not with time.'
+    );
+    r.u32('Spells on the character', 'effectFlags', {
+        hex: true,
+        note: 'The spells working on the character, a bit for each. Which bit is which isn’t known: they aren’t the ones Eye of the Beholder II uses.',
+    });
+    r.u8('Damage shown', 'damageTaken', { note: 'The number shown over the portrait after a hit. 0 shows nothing.' });
+    r.i8('Main hand’s last hit', 'slotStatus[0]', { note: 'The damage shown over the hand after it’s used. 0 shows nothing, and below 0 is a miss.' });
+    r.i8('Other hand’s last hit', 'slotStatus[1]', { note: 'The same for the other hand.' });
+    r.i8('Spell picked', 'slotStatus[2]', { note: 'Which line of the open spellbook is picked.' });
+    r.i8('Spell level shown', 'slotStatus[3]', { note: 'Which spell level the spellbook is open at.' });
+    r.i8('Spellbook’s first line', 'slotStatus[4]', { note: 'How far down the list of spells has been moved.' });
+    r.bytes('Not used', undefined, start + CHARACTER - r.at, 'The game skips these.');
+}
 
 const parser: FormatParser = {
     parse(data, context) {
         if (!sniffSave(data)) throw new Error('This isn’t Eye of the Beholder’s saved game (EOBDATA.SAV): that’s 33,101 bytes, starting with six characters named in their 11 bytes.');
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-        const [i8, u16, i16, u32] = [(at: number) => view.getInt8(at), (at: number) => view.getUint16(at, true), (at: number) => view.getInt16(at, true), (at: number) => view.getUint32(at, true)];
+        const [i8, u16] = [(at: number) => view.getInt8(at), (at: number) => view.getUint16(at, true)];
         // Hit points are a byte, but the game counts below 0 to -10 as dying.
         const hp = (at: number) => (i8(at) < -10 ? data[at] : i8(at));
 
@@ -61,11 +258,14 @@ const parser: FormatParser = {
             const counts = found && itemCounts(found.data);
             if (found && counts) names = Array.from({ length: counts.names }, (_, i) => nameAt(found.data, counts.namesAt + 2 + i * ITEM_NAME, ITEM_NAME) ?? '');
         }
-        const nameOf = (n: number) => names[n] ?? (names.length ? `not in ITEM.DAT’s ${names.length}` : 'ITEM.DAT isn’t open');
-        const itemName = (n: number) => (n > 0 && n < SAVE_ITEMS ? shownName(readItem(data, ITEMS + n * ITEM), nameOf) : '');
+        const nameOf = (n: number): string | undefined => names[n];
+        const missing = names.length ? `ITEM.DAT has ${names.length}` : 'ITEM.DAT isn’t open';
+        // Without its names, an item's type still says what it is.
+        const called = (item: ItemRecord) => shownName(item, nameOf) || typeName(item.type);
+        const itemName = (n: number) => (n > 0 && n < SAVE_ITEMS ? called(readItem(data, ITEMS + n * ITEM)) : '');
 
         const partyRows: TableRow[] = [];
-        const characters: Field[] = Array.from({ length: 6 }, (_, c) => {
+        for (let c = 0; c < 6; c++) {
             const at = c * CHARACTER;
             const name = nameAt(data, at + 2, 11) ?? '';
             const active = !!(data[at + 1] & 1);
@@ -84,101 +284,140 @@ const parser: FormatParser = {
                         food: `${data[at + 35]}%`,
                     },
                 });
-            const stat = (label: string, o: number) => field(label, at + o, 2, `${i8(at + o)} (${i8(at + o + 1)} without what changes it)`);
-            const spells = (label: string, o: number) => ({
-                name: label,
-                offset: at + o,
-                length: 30,
-                value: [...data.subarray(at + o, at + o + 30)].filter((s) => s).length + ' memorized',
-                note: '6 for each of 5 spell levels: the spells memorized, by number.',
-                children: Array.from({ length: 5 }, (_, l) => field(`Level ${l + 1}`, at + o + l * 6, 6, [...data.subarray(at + o + l * 6, at + o + l * 6 + 6)].join(', '))),
-            });
-            const inventory = Array.from({ length: 27 }, (_, s) => {
-                const item = i16(at + 119 + s * 2);
-                return field(`Slot ${s}`, at + 119 + s * 2, 2, item ? `item ${item}: ${itemName(item)}` : 'empty');
-            });
-            return {
-                name: `Character ${c + 1}`,
-                offset: at,
-                length: CHARACTER,
-                value: active ? name : 'none',
-                children: [
-                    field('Number', at, 1, data[at]),
-                    field('Flags', at + 1, 1, `0x${data[at + 1].toString(16).padStart(2, '0')}`, `Bit 0: in the party${active ? '' : ' (not set: this slot is empty)'}.`),
-                    field('Name', at + 2, 11, name, 'Up to 10 letters, ending in a NUL.'),
-                    stat('Strength', 13),
-                    stat('Exceptional strength', 15),
-                    stat('Intelligence', 17),
-                    stat('Wisdom', 19),
-                    stat('Dexterity', 21),
-                    stat('Constitution', 23),
-                    stat('Charisma', 25),
-                    field('Hit points', at + 27, 1, hp(at + 27)),
-                    field('Hit points, most', at + 28, 1, hp(at + 28)),
-                    field('Armor class', at + 29, 1, i8(at + 29), 'Worked out again as armor changes.'),
-                    field('Slots out of use', at + 30, 1, data[at + 30]),
-                    field('Race', at + 31, 1, race(data[at + 31])),
-                    field('Class', at + 32, 1, CLASSES[data[at + 32]] ?? data[at + 32]),
-                    field('Alignment', at + 33, 1, ALIGNMENTS[data[at + 33]] ?? data[at + 33]),
-                    field('Portrait', at + 34, 1, i8(at + 34)),
-                    field('Food', at + 35, 1, `${data[at + 35]}%`),
-                    field('Levels', at + 36, 3, [...data.subarray(at + 36, at + 39)].join(', '), 'One for each class a multi-class character has.'),
-                    field('Experience', at + 39, 12, [0, 1, 2].map((i) => u32(at + 39 + i * 4).toLocaleString('en-US')).join(', '), 'For each class.'),
-                    field('Unused', at + 51, 4, u32(at + 51)),
-                    spells('Mage spells', 55),
-                    spells('Cleric spells', 85),
-                    field(
-                        'Spellbook',
-                        at + 115,
-                        4,
-                        `0x${u32(at + 115)
-                            .toString(16)
-                            .padStart(8, '0')}`,
-                        'The mage spells in the book, by bit.'
-                    ),
-                    { name: 'Inventory', offset: at + 119, length: 54, note: '27 places, each an item’s number in the items below (0: empty).', children: inventory },
-                    field('Timers', at + 173, 40, `${[...Array(10).keys()].filter((i) => u32(at + 173 + i * 4)).length} running`, 'Ticks left of 10 timed effects.'),
-                    field('Timed events', at + 213, 10, [...data.subarray(at + 213, at + 223)].join(', '), 'What each timer does when it runs out.'),
-                    field('Effects left', at + 223, 4, [...data.subarray(at + 223, at + 227)].join(', ')),
-                    field(
-                        'Effects',
-                        at + 227,
-                        4,
-                        `0x${u32(at + 227)
-                            .toString(16)
-                            .padStart(8, '0')}`,
-                        'Spells on the character, by bit (Eye of the Beholder’s own, unlike its sequel’s).'
-                    ),
-                    field('Damage taken', at + 231, 1, data[at + 231]),
-                    field('Slot status', at + 232, 5, [...data.subarray(at + 232, at + 237)].join(', ')),
-                    field('Unused', at + 237, 6, [...data.subarray(at + 237, at + 243)].join(', ')),
-                ],
-            };
-        });
+        }
 
-        const [level, cell, facing, inHand, kept, effects] = [u16(PARTY), u16(PARTY + 2), u16(PARTY + 4), i16(PARTY + 6), u16(PARTY + 8), u16(PARTY + 10)];
+        const [level, cell, facing, kept] = [u16(PARTY), u16(PARTY + 2), u16(PARTY + 4), u16(PARTY + 8)];
         const keptLevels = Array.from({ length: LEVELS }, (_, i) => !!(kept & (1 << i)));
         const warnings: string[] = [];
         if (level < 1 || level > LEVELS) warnings.push(`The party is said to be on level ${level}; the game has 1 to 12.`);
         if (kept >> LEVELS) warnings.push(`Levels past the 12th are marked as kept (0x${kept.toString(16)}).`);
 
-        const items: Field[] = Array.from({ length: SAVE_ITEMS }, (_, i) => {
-            const at = ITEMS + i * ITEM;
-            const empty = data.subarray(at, at + ITEM).every((b) => !b);
-            return empty
-                ? field(`Item ${i}`, at, ITEM, 'unused')
-                : { name: `Item ${i}`, offset: at, length: ITEM, value: shownName(readItem(data, at), nameOf), children: itemFields(data, at, nameOf) };
-        });
         const levels = keptLevels.map((k, i) => levelState(data, PARTS + i * PART, i + 1, k));
         const broken = levels.filter((l, i) => keptLevels[i] && !l.walls).map((l) => l.field.name);
         if (broken.length)
             warnings.push(`${broken.join(', ')} ${broken.length === 1 ? 'is' : 'are'} marked as kept, but ${broken.length === 1 ? 'its walls don’t' : 'their walls don’t'} unpack to a maze.`);
-        const types: Field[] = Array.from({ length: 6 }, (_, i) => ({
-            name: `Type ${51 + i}`,
-            offset: TYPES + i * ITEM_TYPE,
-            length: ITEM_TYPE,
-            children: itemTypeFields(data, TYPES + i * ITEM_TYPE),
-        }));
+        const r = new FieldReader(data, 0);
+        r.group(
+            'Characters',
+            undefined,
+            () => {
+                for (let c = 0; c < 6; c++)
+                    r.group(
+                        `Character ${c + 1}`,
+                        undefined,
+                        () => {
+                            characterFields(r, itemName);
+                            return data[c * CHARACTER + 1] & 1 ? (nameAt(data, c * CHARACTER + 2, 11) ?? '') : 'none';
+                        },
+                        'One of the 6 places in the party, in 243 bytes. It’s here even when it’s empty.'
+                    );
+                return `${partyRows.length} in the party`;
+            },
+            'The party’s characters: what they’re like, what they know and what they carry.'
+        );
+        r.group(
+            'The party',
+            undefined,
+            () => {
+                r.u16('Level', '_currentLevel', { note: 'Which level the party is on, counted from 1.' });
+                r.u16('Cell', '_currentBlock', { show: cellName, note: `Where on the level the party stands. ${CELL_NOTE}` });
+                r.u16('Facing', '_currentDirection', { show: facingWords, note: 'Which way the party looks.' });
+                r.i16('In hand', '_itemInHand', {
+                    show: (v) => (v > 0 ? `${itemName(v) || 'not one of the save’s items'} (${v})` : 'nothing'),
+                    note: 'The item the mouse pointer holds, by its number in the items below.',
+                });
+                r.bits(
+                    'Levels kept',
+                    '_hasTempDataFlags',
+                    2,
+                    keptLevels.map((_, i) => [i, 1, `Level ${i + 1}`, undefined, 'The party has been there, so the level is kept below as it was left.']),
+                    'Which levels the party has been to.'
+                );
+                r.u16('Party’s spells', '_partyEffectFlags', { hex: true, note: 'The spells working on the whole party, a bit for each. Which bit is which isn’t known.' });
+                return `level ${level}, ${cellName(cell)}`;
+            },
+            'Where the party is.'
+        );
+        r.group(
+            'Script flags',
+            '_flagTable',
+            () => {
+                const flags = (name: string, term: string, note: string) => {
+                    const set = Array.from({ length: 32 }, (_, i) => i).filter((i) => r.u32At(r.at) & (1 << i));
+                    r.u32(name, term, { show: () => (set.length ? `set: ${set.join(', ')}` : 'none set'), note });
+                    const f = r.fields[r.fields.length - 1];
+                    f.raw = `0x${(Number(f.raw) >>> 0).toString(16).padStart(8, '0')}`;
+                };
+                for (let i = 0; i < LEVELS; i++)
+                    flags(
+                        i ? `Level ${i}` : 'Not used',
+                        `_flagTable[${i}]`,
+                        i
+                            ? 'The 32 flags of this level’s script, a bit for each, counted from 0. What each means is up to the script.'
+                            : 'There’s no level 0. Because of this first one, there’s no room here for the 12th level’s flags.'
+                    );
+                flags('Whole game', '_flagTable[17]', 'The 32 flags every level’s script can use, a bit for each, counted from 0.');
+                return '13 sets of 32';
+            },
+            'What the levels’ scripts remember, such as whether something has already happened.'
+        );
+        let used = 0;
+        r.group(
+            'Items',
+            '_items',
+            () => {
+                for (let i = 0; i < SAVE_ITEMS; i++) {
+                    if (data.subarray(r.at, r.at + ITEM).every((b) => !b)) {
+                        r.bytes(`Item ${i}`, `_items[${i}]`, ITEM, 'Room for an item, with none in it.');
+                        r.fields[i].value = 'unused';
+                        continue;
+                    }
+                    r.group(
+                        `Item ${i}`,
+                        `_items[${i}]`,
+                        () => {
+                            const item = readItem(data, r.at);
+                            if (item.cell !== -1) used++;
+                            for (const f of itemFields(data, r.at, nameOf, missing)) r.push(f);
+                            r.at += ITEM;
+                            return called(item);
+                        },
+                        'One item, wherever it is now: on a level or carried by someone.'
+                    );
+                }
+                return `${used} of 500 in use`;
+            },
+            'Every item in the game, as ITEM.DAT has them but where they are now. A new one takes the place of one that’s gone, or is added at the end.'
+        );
+        r.group(
+            'Levels',
+            undefined,
+            () => {
+                for (const l of levels) r.push(l.field);
+                r.at += LEVELS * PART;
+                return `${keptLevels.filter(Boolean).length} kept`;
+            },
+            'The 12 levels, 2,040 bytes each, as the party left them.'
+        );
+        r.bytes('Not used', undefined, 3, 'The game skips these.');
+        r.group(
+            'Types of the spells’ weapons',
+            '_itemTypes',
+            () => {
+                for (let i = 0; i < 6; i++)
+                    r.group(
+                        `Type ${51 + i}`,
+                        `_itemTypes[${51 + i}]`,
+                        () => {
+                            for (const f of itemTypeFields(data, r.at)) r.push(f);
+                            r.at += ITEM_TYPE;
+                        },
+                        'An item type the game fills in when a spell makes a weapon, such as Flame Blade.'
+                    );
+                return '6 types';
+            },
+            'Item types 51 to 56, as ITEMTYPE.DAT has them. They change during the game, so they’re kept here.'
+        );
 
         const maps = levels.flatMap((l, i) =>
             l.walls ? [{ title: `Level ${i + 1}${i + 1 === level ? ', where the party is' : ''}`, preview: mazeMap(l.walls, fixedKind, i + 1 === level ? cell : undefined) }] : []
@@ -222,59 +461,7 @@ const parser: FormatParser = {
                         .join(', ') || 'none',
                 ],
             ],
-            fields: [
-                { name: 'Characters', offset: 0, length: PARTY, value: `${partyRows.length} in the party`, children: characters },
-                {
-                    name: 'The party',
-                    offset: PARTY,
-                    length: 12,
-                    children: [
-                        field('Level', PARTY, 2, level),
-                        field('Cell', PARTY + 2, 2, cellName(cell), `Cell ${cell}.`),
-                        field('Facing', PARTY + 4, 2, direction(facing)),
-                        field('In hand', PARTY + 6, 2, inHand ? `item ${inHand}: ${itemName(inHand)}` : 'nothing', 'The item held by the pointer.'),
-                        field('Levels kept', PARTY + 8, 2, `0x${kept.toString(16).padStart(4, '0')}`, 'A bit for each level whose state is kept below: the levels the party has been to.'),
-                        field('Party effects', PARTY + 10, 2, `0x${effects.toString(16).padStart(4, '0')}`, 'Spells on the whole party, by bit.'),
-                    ],
-                },
-                {
-                    name: 'Script flags',
-                    offset: FLAGS,
-                    length: 52,
-                    note: 'What the scripts have set: 32 flags for each level, by its number (0 to 11: the levels count from 1, so the 12th level’s aren’t kept), then 32 for the whole game.',
-                    children: [
-                        ...Array.from({ length: LEVELS }, (_, i) =>
-                            field(
-                                i ? `Level ${i}` : 'Entry 0',
-                                FLAGS + i * 4,
-                                4,
-                                `0x${u32(FLAGS + i * 4)
-                                    .toString(16)
-                                    .padStart(8, '0')}`
-                            )
-                        ),
-                        field(
-                            'Game',
-                            FLAGS + 48,
-                            4,
-                            `0x${u32(FLAGS + 48)
-                                .toString(16)
-                                .padStart(8, '0')}`
-                        ),
-                    ],
-                },
-                {
-                    name: 'Items',
-                    offset: ITEMS,
-                    length: SAVE_ITEMS * ITEM,
-                    value: `${items.filter((f) => f.value !== 'unused').length} of 500 in use`,
-                    note: 'As in ITEM.DAT, where they stand now.',
-                    children: items,
-                },
-                { name: 'Levels', offset: PARTS, length: LEVELS * PART, value: `${keptLevels.filter(Boolean).length} kept`, children: levels.map((l) => l.field) },
-                field('Unused', SKIPPED, 3, [...data.subarray(SKIPPED, SKIPPED + 3)].join(', '), 'The game skips these.'),
-                { name: 'Hand spells', offset: TYPES, length: 6 * ITEM_TYPE, note: 'Item types 51 to 56, as ITEMTYPE.DAT has them: the spells cast from a hand, as they stand.', children: types },
-            ],
+            fields: r.fields,
             preview,
             links,
             wanted: names.length || !context.find ? undefined : 'Open ITEM.DAT (in EOBDATA6.PAK) as well, to see the items’ names.',

@@ -4548,14 +4548,14 @@ export function eobItemTypes(): Uint8Array {
     return bytes(u16(3), type(0x08, 0x08, 0, 0x09, 1, [1, 6, 0], [1, 4, 0]), type(0x08, 0, 0, 0x0f, 0, [0, 0, 0], [0, 0, 0]), type(0x100, 0, 1, 0x0f, 0, [0, 0, 0], [0, 0, 0], 1));
 }
 
-/** A level (.INF, unpacked): its files, doors, timers, two monsters, its walls and decorations, a short script and two cells that run it. */
+/** A level (.INF, unpacked): its files, doors, timers, two monsters, its walls and decorations (a lever, and the gap it opens), a short script and two cells that run it. */
 export function eobLevel(): Uint8Array {
     const name = (s: string) => padded(s, 12);
     const monster = (slot: number, cell: number, facing: number, type: number) => [slot, 0, ...u16(cell), 4, facing, type, 0, 0, 0, ...u16(0), ...u16(slot === 1 ? 2 : 0)];
     const header = [...name('level1.maz'), ...name('brick'), ...name('brick'), 0, 3, 0xff, 0, 0, ...u16(0), ...u16(0), 1, ...name('kobold'), 0xff, ...name('')];
     const timers = [0, 25, 1, 35, 0xff];
-    const monsters = [...monster(1, 5 * 32 + 7, 3, 4), ...monster(2, 5 * 32 + 8, 3, 4), ...new Array(28 * 14).fill(0)];
-    const commands = [0xec, ...name('brick1.cps'), ...name('brick.dat'), 0xfb, 40, 1, 0, 6, 4, 0xfb, 41, 0, 1, 0, 3];
+    const monsters = [...monster(1, 5 * 32 + 7, 3, 0), ...monster(2, 5 * 32 + 8, 3, 0), ...new Array(28 * 14).fill(0)];
+    const commands = [0xec, ...name('brick1.cps'), ...name('brick.dat'), 0xfb, 40, 1, 0, 3, 4, 0xfb, 41, 0, 1, 0, 3];
     // The script: a message (0xF8, the text, then its color), and its end (0xF1); then a second part that only ends.
     const script = [0xf8, ...text('going down...'), 0, 5, 0, 0xf1, 0xf1];
     const before = 2 + header.length + timers.length + monsters.length + 2 + commands.length;
@@ -4567,7 +4567,7 @@ export function eobLevel(): Uint8Array {
 /** A level as the game leaves it: the maze packed into 1,200 bytes, then 30 monsters of 28 bytes (one there, one killed). */
 function eobLevelState(walls: Uint8Array): number[] {
     const packed = lcwRuns(walls);
-    const monster = (cell: number, hp: number) => [4, 0, ...u16(cell), 4, 3, 0, 0, 0, 0, 0, 0, ...u16(8), ...u16(hp & 0xffff), ...u16(cell), ...u16(0), ...u16(0), 0x40, 0x21, 5, 0, 0, 0];
+    const monster = (cell: number, hp: number) => [0, 0, ...u16(cell), 4, 3, 0, 0, 0, 0, 0, 0, ...u16(8), ...u16(hp & 0xffff), ...u16(cell), ...u16(0), ...u16(0), 0x40, 0x21, 5, 0, 0, 0];
     const empty = [...new Array(23).fill(0), 0x11, 0, 0, 0, 0];
     return [...packed, ...new Array(1200 - packed.length).fill(0), ...monster(5 * 32 + 7, 8), ...monster(0, -3), ...Array.from({ length: 28 }, () => empty).flat()];
 }

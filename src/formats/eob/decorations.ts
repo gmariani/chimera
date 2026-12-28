@@ -1,5 +1,6 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, TableRow } from '../../core/types';
+import { Budget, FieldReader, plural } from '../../core/field-reader';
+import type { FormatParser, TableRow } from '../../core/types';
+import { within } from './common';
 import { DECORATION, decorationCounts } from './sniff';
 
 /**
@@ -38,50 +39,129 @@ const parser: FormatParser = {
             );
         const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
         const rows: TableRow[] = [];
-        const decorations: Field[] = Array.from({ length: counts.decorations }, (_, d) => {
-            const at = 2 + d * DECORATION;
-            const next = data[at + 10];
-            const flags = data[at + 11];
-            const places = Array.from({ length: 10 }, (_, p) => ({ rect: data[at + p], x: view.getInt16(at + 12 + p * 2, true), y: view.getInt16(at + 32 + p * 2, true) }));
-            const shown = places.map((p, i) => ({ ...p, i })).filter((p) => p.rect !== 0xff);
-            rows.push({ group: 'Decoration', cells: { number: String(d), places: String(shown.length), next: next ? String(next) : '', mirrored: flags & 1 ? 'yes' : '' } });
-            return {
-                name: `Decoration ${d}`,
-                offset: at,
-                length: DECORATION,
-                value: `${shown.length} of 10 places${next ? `, then ${next}` : ''}`,
-                children: [
-                    {
-                        name: 'Rectangles',
-                        offset: at,
-                        length: 10,
-                        value: places.map((p) => (p.rect === 0xff ? '–' : p.rect)).join(' '),
-                        note: 'For each of the 10 places in view, a rectangle below (0xFF: not drawn there).',
-                    },
-                    field('Then', at + 10, 1, next || 'nothing', 'Another decoration drawn with it (0: none).'),
-                    field(
-                        'Flags',
-                        at + 11,
-                        1,
-                        `0x${flags.toString(16).padStart(2, '0')}`,
-                        flags & 1 ? 'Bit 0: on a wall in front, drawn mirrored too (the right half of something symmetric).' : 'Bit 0, unset: not mirrored.'
-                    ),
-                    { name: 'Across', offset: at + 12, length: 20, value: places.map((p) => p.x).join(' '), note: 'Where each place’s rectangle goes on the 176-pixel-wide view.' },
-                    { name: 'Down', offset: at + 32, length: 20, value: places.map((p) => p.y).join(' ') },
-                ],
-                note: shown.map((p) => `${PLACES[p.i]}: rectangle ${p.rect} at (${p.x}, ${p.y})`).join('; ') || undefined,
-            };
-        });
-        const rectangles: Field[] = Array.from({ length: counts.rectangles }, (_, r) => {
-            const at = counts.rectanglesAt + 2 + r * 8;
-            const [x, y, w, h] = [0, 2, 4, 6].map((o) => view.getUint16(at + o, true));
-            return field(`Rectangle ${r}`, at, 8, `${w * 8} × ${h} at (${x * 8}, ${y})`, 'Across and its width in 8s of pixels, down and its height in pixels, in the decorations’ picture.');
-        });
         const warnings: string[] = [];
-        const outside = rectangles.filter((_, r) => {
-            const at = counts.rectanglesAt + 2 + r * 8;
-            return (view.getUint16(at, true) + view.getUint16(at + 4, true)) * 8 > 320 || view.getUint16(at + 2, true) + view.getUint16(at + 6, true) > 200;
-        }).length;
+        let outside = 0;
+        for (let d = 0; d < counts.decorations; d++) {
+            const at = 2 + d * DECORATION;
+            const [next, flags] = [data[at + 10], data[at + 11]];
+            const shown = data.subarray(at, at + 10).filter((v) => v !== 0xff).length;
+            rows.push({ group: 'Decoration', cells: { number: String(d), places: String(shown), next: next ? String(next) : '', mirrored: flags & 1 ? 'yes' : '' } });
+        }
+        for (let i = 0; i < counts.rectangles; i++) {
+            const [x, y, w, h] = [0, 2, 4, 6].map((o) => view.getUint16(counts.rectanglesAt + 2 + i * 8 + o, true));
+            if ((x + w) * 8 > 320 || y + h > 200) outside++;
+        }
+        const r = new FieldReader(data, 0);
+        const budget = new Budget();
+        /** The same number for each of the 10 places. */
+        const each = (name: string, term: string, read: (place: string, term: string) => void, note: string) =>
+            r.group(
+                name,
+                term,
+                () => {
+                    const at = r.at;
+                    PLACES.forEach((place, p) => read(`On ${place}`, `${term}[${p}]`));
+                    const wide = r.at - at === 20;
+                    return Array.from({ length: 10 }, (_, p) => (wide ? view.getInt16(at + p * 2, true) : data[at + p] === 0xff ? '–' : data[at + p])).join(' ');
+                },
+                note
+            );
+        r.u16('Number of decorations', 'nbrDecorations', { note: 'How many decorations follow, 52 bytes each.' });
+        r.group(
+            'Decorations',
+            'decorations',
+            () => {
+                for (let d = 0; d < counts.decorations; d++) {
+                    const more = within(r, budget, counts.rectanglesAt, plural(counts.decorations - d, 'decoration'), () =>
+                        r.group(
+                            `Decoration ${d}`,
+                            `decorations[${d}]`,
+                            () => {
+                                const shown = [...data.subarray(r.at, r.at + 10)].filter((v) => v !== 0xff).length;
+                                each(
+                                    'Rectangles',
+                                    'rectangleIndices',
+                                    (place, term) =>
+                                        r.u8(place, term, {
+                                            show: (v) => (v === 0xff ? 'not drawn (255)' : `rectangle ${v}`),
+                                            note: 'Which of the rectangles below is drawn when the decoration is at this place in view, counted from 0. 255 draws nothing.',
+                                        }),
+                                    'What’s drawn at each of the 10 places in view a decoration can be: nearer places use bigger pictures of the same thing.'
+                                );
+                                const next = r.u8('Drawn with it', 'linkToNextDecoration', {
+                                    show: (v) => (v ? `decoration ${v}` : 'nothing (0)'),
+                                    note: 'Another decoration drawn at the same time, for one made of several parts.',
+                                });
+                                r.bits(
+                                    'Flags',
+                                    'flags',
+                                    1,
+                                    [
+                                        [
+                                            0,
+                                            1,
+                                            'Mirrored too',
+                                            undefined,
+                                            'On a wall that’s straight ahead, it’s drawn a second time as in a mirror. This saves keeping the right half of something symmetric.',
+                                        ],
+                                    ],
+                                    'How it’s drawn.'
+                                );
+                                const position = (way: string) => ({
+                                    show: (v: number) => plural(v, 'pixel'),
+                                    note: `Where its rectangle goes at this place in view: how far ${way} of the view, which is 176 × 120. It isn’t used when nothing’s drawn here.`,
+                                });
+                                each(
+                                    'Positions, across',
+                                    'xCoords',
+                                    (place, term) => r.i16(place, term, position('from the left')),
+                                    'Where the rectangle goes on the screen at each of the 10 places: how far across.'
+                                );
+                                each(
+                                    'Positions, down',
+                                    'yCoords',
+                                    (place, term) => r.i16(place, term, position('from the top')),
+                                    'Where the rectangle goes on the screen at each of the 10 places: how far down.'
+                                );
+                                return `drawn at ${shown} of 10 places${next ? `, with ${next}` : ''}`;
+                            },
+                            'Something drawn over a wall or on the floor, such as a lever, a plaque or a pit. The level’s .INF says which of its walls have it, by this number.'
+                        )
+                    );
+                    if (!more) break;
+                }
+                return plural(counts.decorations, 'decoration');
+            },
+            'Every decoration this kind of dungeon has.'
+        );
+        r.u16('Number of rectangles', 'nbrDecorationRectangles', { note: 'How many rectangles follow, 8 bytes each.' });
+        r.group(
+            'Rectangles',
+            'rectangles',
+            () => {
+                for (let i = 0; i < counts.rectangles; i++) {
+                    const more = within(r, budget, data.length, plural(counts.rectangles - i, 'rectangle'), () =>
+                        r.group(
+                            `Rectangle ${i}`,
+                            `rectangles[${i}]`,
+                            () => {
+                                const eights = (v: number) => plural(v * 8, 'pixel');
+                                const pixels = (v: number) => plural(v, 'pixel');
+                                const x = r.u16('Left', 'x', { show: eights, note: 'How far across the picture it starts, stored as a number of 8-pixel steps: 2 is 16 pixels.' });
+                                const y = r.u16('Top', 'y', { show: pixels, note: 'How far down the picture it starts.' });
+                                const w = r.u16('Width', 'w', { show: eights, note: 'How wide it is, stored in 8-pixel steps too.' });
+                                const h = r.u16('Height', 'h', { show: pixels, note: 'How tall it is.' });
+                                return `${w * 8} × ${h} at (${x * 8}, ${y})`;
+                            },
+                            'A part to cut out of the decorations’ picture, a 320 × 200 CPS file that the level’s .INF names beside this one.'
+                        )
+                    );
+                    if (!more) break;
+                }
+                return plural(counts.rectangles, 'rectangle');
+            },
+            'Where each piece is in the decorations’ picture.'
+        );
         if (outside) warnings.push(`${outside} rectangle${outside === 1 ? ' reaches' : 's reach'} past the 320 × 200 picture they’re cut from.`);
 
         return {
@@ -90,12 +170,7 @@ const parser: FormatParser = {
                 ['Decorations', counts.decorations.toLocaleString('en-US')],
                 ['Rectangles', counts.rectangles.toLocaleString('en-US')],
             ],
-            fields: [
-                field('Number of decorations', 0, 2, counts.decorations),
-                { name: 'Decorations', offset: 2, length: counts.decorations * DECORATION, children: decorations },
-                field('Number of rectangles', counts.rectanglesAt, 2, counts.rectangles),
-                { name: 'Rectangles', offset: counts.rectanglesAt + 2, length: counts.rectangles * 8, children: rectangles },
-            ],
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [

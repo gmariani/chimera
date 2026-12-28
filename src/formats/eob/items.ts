@@ -1,7 +1,8 @@
-import { field } from '../../core/bytes';
-import type { Field, FormatParser, TableRow } from '../../core/types';
-import { nameAt } from './common';
-import { flagWords, itemFields, itemName, readItem, typeName, whereItIs } from './item-record';
+import { Budget, FieldReader, plural } from '../../core/field-reader';
+import type { FormatParser, TableRow } from '../../core/types';
+import { nameAt, within } from './common';
+import { typeName } from './item-kinds';
+import { flagWords, itemFields, itemName, readItem, whereItIs } from './item-record';
 import { ITEM, ITEM_NAME, itemCounts } from './sniff';
 
 /**
@@ -15,22 +16,59 @@ const parser: FormatParser = {
         const counts = itemCounts(data);
         if (!counts) throw new Error('This isn’t Eye of the Beholder’s ITEM.DAT: its count of 14-byte items and count of 35-byte names have to make up the file.');
         const names = Array.from({ length: counts.names }, (_, i) => nameAt(data, counts.namesAt + 2 + i * ITEM_NAME, ITEM_NAME) ?? '');
-        const nameOf = (n: number) => names[n] ?? `not in the list (${names.length} names)`;
+        const nameOf = (n: number): string | undefined => names[n];
         const warnings: string[] = [];
         const rows: TableRow[] = [];
         let badNames = 0;
-        const items: Field[] = Array.from({ length: counts.items }, (_, i) => {
-            const at = 2 + i * ITEM;
-            const item = readItem(data, at);
-            if (item.unidentified >= names.length || item.identified >= names.length) badNames++;
-            rows.push({
-                group: 'Item',
-                cells: { number: String(i), name: itemName(item, nameOf), type: typeName(item.type), where: whereItIs(item), flags: flagWords(item.flags).join(', ') },
-            });
-            return { name: `Item ${i}`, offset: at, length: ITEM, value: itemName(item, nameOf), children: itemFields(data, at, nameOf) };
-        });
+        const r = new FieldReader(data, 0);
+        const budget = new Budget();
+        r.u16('Number of items', 'NumberOfItems', { note: 'How many items follow, 14 bytes each. The first two are the pointer and nothing: item 0 means “no item”.' });
+        r.group(
+            'Items',
+            undefined,
+            () => {
+                for (let i = 0; i < counts.items; i++) {
+                    const item = readItem(data, 2 + i * ITEM);
+                    if (item.unidentified >= names.length || item.identified >= names.length) badNames++;
+                    rows.push({
+                        group: 'Item',
+                        cells: { number: String(i), name: itemName(item, nameOf), type: typeName(item.type), where: whereItIs(item), flags: flagWords(item).join(', ') },
+                    });
+                    if (r.at === counts.namesAt) continue;
+                    within(r, budget, counts.namesAt, plural(counts.items - i, 'item'), () =>
+                        r.group(
+                            `Item ${i}`,
+                            `Item[${i}]`,
+                            () => {
+                                for (const f of itemFields(data, r.at, nameOf, `the list has ${names.length}`)) r.push(f);
+                                r.at += ITEM;
+                                return itemName(item, nameOf) || '(no name)';
+                            },
+                            'One item, as it is when a new game starts. Other files call it by its number here.'
+                        )
+                    );
+                }
+                return plural(counts.items, 'item');
+            },
+            'Every item in the game.'
+        );
         if (badNames) warnings.push(`${badNames} item${badNames === 1 ? '’s name is a number' : 's’ names are numbers'} past the ${names.length} in the list.`);
-        const nameFields = names.map((n, i) => field(`Name ${i}`, counts.namesAt + 2 + i * ITEM_NAME, ITEM_NAME, n));
+        r.u16('Number of names', 'NumberOfItemName', { note: 'How many names follow, 35 bytes each.' });
+        r.group(
+            'Names',
+            'ItemName',
+            () => {
+                for (let i = 0; i < names.length; i++) {
+                    const more = within(r, budget, data.length, plural(names.length - i, 'name'), () => {
+                        r.fixed(`Name ${i}`, `ItemName[${i}]`, ITEM_NAME, 'A name items can have. It ends at the first 0 byte, and what’s after that is left over from other names.');
+                        return r.fields[r.fields.length - 1];
+                    });
+                    if (!more) break;
+                }
+                return plural(names.length, 'name');
+            },
+            'What the items are called. Several items can share a name.'
+        );
 
         return {
             title: 'Items (Eye of the Beholder ITEM.DAT)',
@@ -38,12 +76,7 @@ const parser: FormatParser = {
                 ['Items', counts.items.toLocaleString('en-US')],
                 ['Names', counts.names.toLocaleString('en-US')],
             ],
-            fields: [
-                field('Number of items', 0, 2, counts.items),
-                { name: 'Items', offset: 2, length: counts.items * ITEM, children: items },
-                field('Number of names', counts.namesAt, 2, counts.names),
-                { name: 'Names', offset: counts.namesAt + 2, length: counts.names * ITEM_NAME, note: '35 bytes each, ending in a NUL; what follows it is left over.', children: nameFields },
-            ],
+            fields: r.fields,
             preview: {
                 kind: 'table',
                 columns: [

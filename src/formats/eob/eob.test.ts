@@ -139,7 +139,7 @@ describe('Eye of the Beholder maze and level', () => {
         expect(alone.wanted).toMatch(/^Open LEVEL1\.INF/);
         const both = parse(maze, eobMaze(), 'LEVEL1.MAZ', { 'LEVEL1.INF': eobLevel() });
         expect(summary(both, 'Numbers')).toBe('as LEVEL1.INF sets them up');
-        expect(child(both, 'Cells', 'Row 6', '(4, 6)', 'North')!.value).toBe('40 (wall as LEVEL1.INF sets it up)');
+        expect(child(both, 'Cells', 'Row 6', '(4, 6)', 'North')!.value).toBe('40 (wall, as LEVEL1.INF sets it up)');
         // A number the INF doesn't set up is nothing, as the game clears them: said, not warned about.
         const unset = eobMaze();
         unset[6 + (6 * 32 + 5) * 4] = 53;
@@ -156,10 +156,10 @@ describe('Eye of the Beholder maze and level', () => {
         expect(r.warnings).toEqual([]);
         expect(summary(r, 'Monsters')).toBe('2');
         expect(summary(r, 'Script')).toBe('19 bytes');
-        expect(child(r, 'Header', 'Monster timers')!.value).toBe('unit 0 every 25 ticks, unit 1 every 35 ticks');
-        expect(child(r, 'Walls and decorations', 'Maze number 40', 'Lets through')!.value).toBe('0x04: nothing');
-        expect(child(r, 'Walls and decorations', 'Maze number 41', 'Lets through')!.value).toBe('0x03: the party and big thrown items, small thrown items, monsters');
-        expect(child(r, 'Cells that run the script', 'Cell (4, 6)', 'When')!.value).toBe('0x20');
+        expect(child(r, 'Header', 'Monster timers')!.value).toBe('2 groups');
+        expect(child(r, 'Walls and decorations', 'Maze number 40', 'What it lets through')!.value).toBe('nothing');
+        expect(child(r, 'Walls and decorations', 'Maze number 41', 'What it lets through')!.value).toBe('the party and big thrown items, small thrown items, monsters');
+        expect(child(r, 'Cells that run the script', 'Cell (4, 6)', 'When it runs')!.value).toBe('an item is put down or lands on it');
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
     });
 
@@ -181,7 +181,7 @@ describe('Eye of the Beholder maze and level', () => {
     it('reads the decorations, and says when a rectangle reaches past the picture', () => {
         const r = parse(decorations, eobDecorations(), 'BRICK.DAT');
         expect(r.warnings).toEqual([]);
-        expect(child(r, 'Decorations', 'Decoration 0', 'Then')!.value).toBe('1');
+        expect(child(r, 'Decorations', 'Decoration 0', 'Drawn with it')!.value).toBe('decoration 1');
         expect(child(r, 'Rectangles', 'Rectangle 2')!.value).toBe('24 × 24 at (32, 20)');
         const wide = eobDecorations();
         wide.set(u16(40), wide.length - 8 + 4);
@@ -228,7 +228,7 @@ describe('Eye of the Beholder saved game and LEVELS.TMP', () => {
         const expected = eobMazeWalls();
         expected.set([0, 7, 0, 7], (5 * 32 + 10) * 4);
         expect(walls).toEqual(expected);
-        expect(child(r, 'Level 1', 'Monsters', 'Monster 1')!.value).toBe('type 4, no longer on the level (killed)');
+        expect(child(r, 'Level 1', 'Monsters', 'Monster 1')!.value).toBe('kobold (0), no longer on the level: killed');
         const broken = data.slice();
         broken.set([0x81, 1, 0x80], PART);
         expect(parse(levels, broken, 'LEVELS.TMP').warnings).toEqual(['1 level’s walls don’t unpack to a maze: Level 2.']);
@@ -244,8 +244,8 @@ describe('Eye of the Beholder saved game and LEVELS.TMP', () => {
         expect(summary(r, 'Party')).toBe('ANYA, BRAM');
         expect(summary(r, 'Where')).toBe('level 1, (3, 5), facing east');
         expect(summary(r, 'Levels kept')).toBe('1');
-        expect(child(r, 'Characters', 'Character 2', 'Race')!.value).toBe('dwarf, male');
-        expect(child(r, 'Characters', 'Character 1', 'Inventory', 'Slot 0')!.value).toBe('item 1: Long Sword');
+        expect(child(r, 'Characters', 'Character 2', 'Race')!.value).toBe('dwarf, male (6)');
+        expect(child(r, 'Characters', 'Character 1', 'Inventory', 'Main hand')!.value).toBe('Long Sword (1)');
         expect(stackTitles(r.preview)).toEqual(['The party', 'Level 1, where the party is']);
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
     });
