@@ -81,7 +81,8 @@ export function dosStub(data: Uint8Array, from: number, to: number): { children?
             ],
             from,
             to,
-            'After the message'
+            'After the message',
+            'Nothing prints or runs these: usually room left so the header after starts at a round place.'
         ),
     };
 }

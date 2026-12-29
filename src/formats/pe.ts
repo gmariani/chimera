@@ -15,6 +15,7 @@ import {
     date,
     debugEntry,
     debugKind,
+    debugNote,
     delayDescriptor,
     DIRECTORIES,
     exportDirectory,
@@ -39,6 +40,7 @@ import {
     tlsDirectory,
     u64,
 } from './pe-fields';
+import { notBrokenDown } from '../core/field-reader';
 
 /**
  * Windows programs and libraries from Windows 95 and NT on, "Portable Executable" (PE): .exe, .dll, .sys, .ocx, .cpl,
@@ -89,6 +91,30 @@ interface Imported {
     ordinal?: number;
     hint?: number;
 }
+
+/** What ends a list whose length nothing gives. */
+const LIST_END = 'Zeros in place of an entry: nothing says how many there are, so this is how a reader knows to stop.';
+
+/** What the sections linkers make are for, by name. */
+const SECTION_NOTES: Record<string, string> = {
+    '.text': 'The program’s code. Microsoft’s linker keeps read-only tables here too.',
+    '.code': 'The program’s code.',
+    CODE: 'The program’s code, as Borland’s linker names it.',
+    '.data': 'Variables that start with a value. The program can change them.',
+    DATA: 'Variables that start with a value, as Borland’s linker names them.',
+    '.rdata': 'What the program only reads: constants and text, and often the import and export tables.',
+    '.idata': 'The imports: the libraries the program needs, and the functions it uses from each.',
+    '.edata': 'The exports: the functions other programs may call.',
+    '.didat': 'The addresses of functions whose libraries are loaded when first called.',
+    '.pdata': 'The exception table: how to unwind each function’s stack.',
+    '.xdata': 'How to undo what each function did to the stack, which the exception table points to.',
+    '.eh_frame': 'How to unwind each function’s stack, in the form GCC uses.',
+    '.rsrc': 'The resources: icons, dialogs, text, version information.',
+    '.reloc': 'Where addresses are, to change if the program isn’t loaded where it asks to be.',
+    '.tls': 'The data each thread gets its own copy of.',
+    '.CRT': 'Functions the C library calls before the program’s own code, and after it.',
+};
+const sectionNote = (name: string, code: boolean) => SECTION_NOTES[name] ?? (code ? 'A section with code in it, under a name of its own.' : 'A section of data, under a name of its own.');
 
 const parser: FormatParser = {
     parse(data, context) {
@@ -238,7 +264,7 @@ const parser: FormatParser = {
         const part = (name: string, at: number, length: number, value?: string | number, note?: string, children?: Field[], term?: string) =>
             place({ ...field(name, at, length, value, note, term), ...(children ? { children } : {}) });
         /** Short runs one after another (names), made one field each run. */
-        const runs = (name: string, items: Field[]) => {
+        const runs = (name: string, items: Field[], note: string) => {
             items.sort((x, y) => x.offset - y.offset);
             let run: Field[] = [];
             const flush = () => {
@@ -246,12 +272,21 @@ const parser: FormatParser = {
                 const from = run[0].offset;
                 const to = run.at(-1)!.offset + run.at(-1)!.length;
                 const parts = run.reduce((n, f) => n + (f.children?.length ?? 0), 0);
-                part(name, from, to - from, plural(run.length, 'name'), undefined, spend(parts) ? run : run.map((f) => ({ ...f, children: undefined })));
+                part(name, from, to - from, plural(run.filter((f) => f.name !== 'Padding').length, 'name'), note, spend(parts) ? run : run.map((f) => ({ ...f, children: undefined })));
                 run = [];
             };
             for (const it of items) {
-                // Names are padded to an even offset, so one byte between them is still the same run.
-                if (run.length && it.offset > run.at(-1)!.offset + run.at(-1)!.length + 1) flush();
+                // Names are padded to an even offset, and by Wine's linker with up to 3 zeros: still the same run.
+                const last = run.at(-1);
+                const end = last ? last.offset + last.length : 0;
+                if (last && it.offset > end) {
+                    if (it.offset > end + 3 || !data.subarray(end, it.offset).every((v) => v === 0)) flush();
+                    else {
+                        const pad = field('Padding', end, it.offset - end, bytesLabel(it.offset - end), 'Zeros, so that the next name starts at an even offset.');
+                        if (last.children) run[run.length - 1] = { ...last, length: it.offset - last.offset, children: [...last.children, pad] };
+                        else run.push(pad);
+                    }
+                }
                 run.push(it);
             }
             flush();
@@ -332,7 +367,7 @@ const parser: FormatParser = {
             }
             const ended = p < f.at + f.room && b.u32(p) === 0 && (!wide || b.u32(p + 4) === 0);
             if (!ended) repeat('unended', `The list of functions ${what} runs to the end of its section without the 0 that ends it.`);
-            else fields.push(field('End', p, width, 'Zero: the end of the list', undefined, thunkTerm, '0'));
+            else fields.push(field('End', p, width, 'Zero: the end of the list', LIST_END, thunkTerm, '0'));
             return { out, at: f.at, length: p - f.at + (ended ? width : 0), fields };
         };
         /** A list's entries, as its children while the budget lasts. */
@@ -349,7 +384,7 @@ const parser: FormatParser = {
             let ended = false;
             for (let i = 0; i < Math.floor(f.room / 20); i++, p += 20) {
                 if (data.subarray(p, p + 20).every((v) => v === 0)) {
-                    children.push(field('End', p, 20, 'Zeros: the end of the list', undefined, 'IMAGE_IMPORT_DESCRIPTOR'));
+                    children.push(field('End', p, 20, 'Zeros: the end of the list', LIST_END, 'IMAGE_IMPORT_DESCRIPTOR'));
                     ended = true;
                     break;
                 }
@@ -358,7 +393,7 @@ const parser: FormatParser = {
                 const iat = b.u32(p + 16);
                 const name = stringAt(nameRva, 256);
                 if (!name) missing(`name of imported library ${i + 1}`, nameRva, 'library name');
-                else part('Library name', name.at, name.length, name.text);
+                else part('Library name', name.at, name.length, name.text, 'The library’s file name, ending with a zero byte. Windows looks for it beside the program, then in its own folders.');
                 const dll = name?.text || `library ${i + 1}`;
                 // Borland's linker leaves the lookup table out (0): the address table names the functions until Windows fills it in.
                 const listed = readThunks(lookup || iat, `imported from ${dll}`);
@@ -387,7 +422,11 @@ const parser: FormatParser = {
                                 at,
                                 width,
                                 !fn ? 'Zero: the end of the list' : same ? 'As in the lookup table, until Windows writes the address' : `Bound to 0x${raw(at).slice(2)}`,
-                                fn && !same ? 'An address worked out ahead of time, for the version of the library it was bound to.' : undefined,
+                                !fn
+                                    ? LIST_END
+                                    : same
+                                      ? 'Windows writes the function’s address here when it loads the program, and the program calls the function through it.'
+                                      : 'An address worked out ahead of time, for the version of the library it was bound to.',
                                 thunkTerm,
                                 raw(at)
                             );
@@ -426,13 +465,13 @@ const parser: FormatParser = {
             const children: Field[] = [];
             for (let i = 0; i < Math.floor(f.room / 32); i++, p += 32) {
                 if (data.subarray(p, p + 32).every((v) => v === 0)) {
-                    children.push(field('End', p, 32, 'Zeros: the end of the list', undefined, 'IMAGE_DELAYLOAD_DESCRIPTOR'));
+                    children.push(field('End', p, 32, 'Zeros: the end of the list', LIST_END, 'IMAGE_DELAYLOAD_DESCRIPTOR'));
                     p += 32;
                     break;
                 }
                 const toRva = b.u32(p) & 1 ? (v: number) => v : (v: number) => v - (imageBase % 2 ** 32);
                 const name = stringAt(toRva(b.u32(p + 4)), 256);
-                if (name) part('Library name', name.at, name.length, name.text);
+                if (name) part('Library name', name.at, name.length, name.text, 'The library’s file name, ending with a zero byte. Windows looks for it beside the program, then in its own folders.');
                 const dll = name?.text || `library ${i + 1}`;
                 const listed = readThunks(toRva(b.u32(p + 16)), `loaded later from ${dll}`, toRva);
                 if (listed.length)
@@ -458,7 +497,7 @@ const parser: FormatParser = {
                 'Delay-Load Directory Table'
             );
         }
-        runs('Imported names', names);
+        runs('Imported names', names, 'The names of the functions it imports, each with a hint. The lists of functions say where each is.');
         for (const lib of libraries)
             for (const fn of lib.functions)
                 rows.push({ group: lib.delayed ? `${lib.name} (when needed)` : lib.name, cells: { name: fn.name, ordinal: fn.ordinal?.toString() ?? '', hint: fn.hint?.toString() ?? '', where: '' } });
@@ -500,9 +539,17 @@ const parser: FormatParser = {
                             const k = b.u16(ordsAt.at + i * 2);
                             const s = stringAt(b.u32(namesAt.at + i * 4), 512);
                             const label = s?.text || `Name ${i + 1}`;
-                            pointers.push(field(label, namesAt.at + i * 4, 4, rvaText(b.u32(namesAt.at + i * 4)), undefined, 'Export Name Pointer', `0x${hex(b.u32(namesAt.at + i * 4))}`));
+                            pointers.push(field(label, namesAt.at + i * 4, 4, rvaText(b.u32(namesAt.at + i * 4)), 'Where this name is.', 'Export Name Pointer', `0x${hex(b.u32(namesAt.at + i * 4))}`));
                             ordinals.push(
-                                field(label, ordsAt.at + i * 2, 2, k < fnCount ? `Address ${k}, ordinal ${base + k}` : `${k}, past the end of the addresses`, undefined, 'Export Ordinal', k)
+                                field(
+                                    label,
+                                    ordsAt.at + i * 2,
+                                    2,
+                                    k < fnCount ? `Address ${k}, ordinal ${base + k}` : `${k}, past the end of the addresses`,
+                                    'Which entry of the export addresses this name is for, counting from 0. The names are in the same order as the name pointers.',
+                                    'Export Ordinal',
+                                    k
+                                )
                             );
                             if (!s || k >= fnCount) {
                                 wrong++;
@@ -533,7 +580,7 @@ const parser: FormatParser = {
                             warnings.push(
                                 `${plural(wrong, 'exported name')} ${wrong === 1 ? 'isn’t' : 'aren’t'} in the file, or ${wrong === 1 ? 'names' : 'name'} a function past the end of the list.`
                             );
-                        runs('Exported names', strings);
+                        runs('Exported names', strings, 'The names other programs ask for the functions by. The export name pointers say where each is.');
                     }
                     const forwards: Field[] = [];
                     const addresses: Field[] = [];
@@ -576,7 +623,7 @@ const parser: FormatParser = {
                         brokenDown(addresses),
                         'Export Address Table'
                     );
-                    runs('Forwarded to', forwards);
+                    runs('Forwarded to', forwards, 'Functions this library passes on to others, by name.');
                 }
             }
         }
@@ -648,7 +695,10 @@ const parser: FormatParser = {
                     what,
                     levelNote ?? 'A level past the three Windows reads.',
                     [
-                        { ...field('Header', at, 16, `${b.u16(at + 12)} named, ${b.u16(at + 14)} numbered`), children: resourceDirectoryHeader(b, at) },
+                        {
+                            ...field('Header', at, 16, `${b.u16(at + 12)} named, ${b.u16(at + 14)} numbered`, 'How many entries follow, and when and as what version the directory was made.'),
+                            children: resourceDirectoryHeader(b, at),
+                        },
                         ...(count
                             ? [
                                   {
@@ -695,7 +745,7 @@ const parser: FormatParser = {
             if (deep) warnings.push('The resource tree goes deeper than its three levels (type, name, language); Windows doesn’t look there.');
             if (looped) warnings.push('The resource tree points back to one of its own directories, which a reader that trusts it would follow forever.');
             if (crowded) warnings.push('The resource tree lists more entries than its table could hold: its directories overlap, so the rest weren’t read.');
-            runs('Resource names', nameFields);
+            runs('Resource names', nameFields, 'The names of the resources, and types of resource, that have one instead of a number.');
         }
         // What the resources hold, shown and in Contents (see win-resource-view.ts), and broken into fields where they're read.
         const stem = (context.name ?? 'program').replace(/\.[^.]*$/, '');
@@ -703,7 +753,14 @@ const parser: FormatParser = {
         const { items, entries, version, undrawn, nameOf: resName } = view;
         for (const r of resources) {
             const known = view.inside.get(r);
-            part(resName(r), r.at, r.length, known?.value ?? bytesLabel(r.length), undefined, known?.fields && fillGaps(data, known.fields, r.at, r.at + r.length, 'Not read'));
+            part(
+                resName(r),
+                r.at,
+                r.length,
+                known?.value ?? bytesLabel(r.length),
+                'The resource itself, as the program gets it when it asks for it.',
+                known?.fields && fillGaps(data, known.fields, r.at, r.at + r.length, 'Not read', 'Nothing in the resource says what these are.')
+            );
         }
 
         // Base relocations: blocks of a page's address, the block's size, then a 2-byte entry for each place (4 bits of type, 12 of offset).
@@ -763,8 +820,18 @@ const parser: FormatParser = {
                         }
                     }
                     if ((size - 8) % 2) children.push(field('Odd byte', p + size - 1, 1, hex(data[p + size - 1], 2), 'A block’s size should be a multiple of 4.'));
-                }
-                blocks.push({ ...field(`Page ${rvaText(page)}`, p, size, plural(n, 'place'), undefined, 'IMAGE_BASE_RELOCATION'), children });
+                } else if (size > 8) children.push(notBrokenDown(p + 8, size - 8, plural(n, 'place')));
+                blocks.push({
+                    ...field(
+                        `Page ${rvaText(page)}`,
+                        p,
+                        size,
+                        plural(n, 'place'),
+                        'The places to change on one 4 KB page of memory. Each has the difference between where the program is and where it asked to be added to it.',
+                        'IMAGE_BASE_RELOCATION'
+                    ),
+                    children,
+                });
                 p += size;
             }
             part(
@@ -808,7 +875,7 @@ const parser: FormatParser = {
                 // CodeView: "RSDS", the PDB's GUID and age, then its path; or (older) "NB10", an offset, a date and age, then the path.
                 const cv = type === 2 ? codeView(b, at, size) : null;
                 if (cv) pdb = cv.path;
-                const debugField = cv?.field ?? field(`Debug info (${kind})`, at, size, bytesLabel(size));
+                const debugField = cv?.field ?? field(`Debug info (${kind})`, at, size, bytesLabel(size), debugNote(type));
                 // Data no section holds is after them, where a linker can append it.
                 if (sections.some((s) => s.fileAt !== null && at >= s.fileAt && at < s.fileAt + s.fileLength) || at < sizeOfHeaders) place(debugField);
                 else appended.push(debugField);
@@ -846,7 +913,7 @@ const parser: FormatParser = {
                     );
                 }
                 const ended = p + width <= list.at + list.room;
-                if (ended) each.push(field('End', p, width, 'Zero: the end of the list'));
+                if (ended) each.push(field('End', p, width, 'Zero: the end of the list', LIST_END));
                 part('TLS callbacks', list.at, p - list.at + (ended ? width : 0), plural(callbacks, 'function'), 'Windows runs each before the program’s own entry point.', brokenDown(each));
             }
         }
@@ -885,7 +952,7 @@ const parser: FormatParser = {
                           const e = exceptionsAt.at + i * 12;
                           const [from, to, unwind] = [b.u32(e), b.u32(e + 4), b.u32(e + 8)];
                           return {
-                              ...field(rvaText(from), e, 12, bytesLabel(to - from), undefined, 'RUNTIME_FUNCTION'),
+                              ...field(rvaText(from), e, 12, bytesLabel(to - from), 'One function: where it starts and ends, and how to unwind its stack.', 'RUNTIME_FUNCTION'),
                               children: [
                                   field('Starts at', e, 4, rvaText(from), 'Where the function starts.', 'BeginAddress', `0x${hex(from)}`),
                                   field('Ends at', e + 4, 4, rvaText(to), 'Where it ends.', 'EndAddress', `0x${hex(to)}`),
@@ -928,7 +995,7 @@ const parser: FormatParser = {
             let libraryCount = 0;
             while (p + 8 <= end && children.length < 4096) {
                 if (data.subarray(p, p + 8).every((v) => v === 0)) {
-                    children.push(field('End', p, 8, 'Zeros: the end of the list', undefined, 'IMAGE_BOUND_IMPORT_DESCRIPTOR'));
+                    children.push(field('End', p, 8, 'Zeros: the end of the list', LIST_END, 'IMAGE_BOUND_IMPORT_DESCRIPTOR'));
                     p += 8;
                     break;
                 }
@@ -954,7 +1021,7 @@ const parser: FormatParser = {
                     children.push({
                         ...field(boundName(p), p, 8, date(b.u32(p)), 'A library the one before passes functions on to.', 'IMAGE_BOUND_FORWARDER_REF'),
                         children: [
-                            field('Bound to', p, 4, date(b.u32(p)), undefined, 'TimeDateStamp', b.u32(p)),
+                            field('Bound to', p, 4, date(b.u32(p)), 'The link time of that library, when the addresses were worked out.', 'TimeDateStamp', b.u32(p)),
                             field('Name at', p + 4, 2, b.u16(p + 4), nameNote, 'OffsetModuleName'),
                             field('Reserved', p + 6, 2, b.u16(p + 6), 'Should be 0.', 'Reserved'),
                         ],
@@ -1004,7 +1071,10 @@ const parser: FormatParser = {
                         repeat('signature', `Signature ${children.length + 1} isn’t a signature Windows could read: ${e instanceof Error ? e.message : String(e)}.`);
                     }
                 }
-                children.push({ ...field(`Signature ${children.length + 1}`, p, length, said || kind, undefined, 'WIN_CERTIFICATE'), children: fillGaps(data, inside, p, p + length, 'Not read') });
+                children.push({
+                    ...field(`Signature ${children.length + 1}`, p, length, said || kind, 'One signature, with a small header saying how long it is and what kind.', 'WIN_CERTIFICATE'),
+                    children: fillGaps(data, inside, p, p + length, 'Not read', 'Past the end of what the signature says it holds.'),
+                });
                 entries.push({
                     name: `${stem}-signature-${children.length}.${type === 2 ? 'p7s' : 'bin'}`,
                     label: `Signature ${children.length}`,
@@ -1029,12 +1099,40 @@ const parser: FormatParser = {
                     children,
                 });
         }
+        /** The COFF string table: its size, then the names. */
+        const stringFields = (at: number, end: number, size: number) => {
+            const out = [field('Size', at, Math.min(4, end - at), bytesLabel(size), 'How many bytes the table takes, these 4 included.', 'Size', size)];
+            for (let p = at + 4; p < end;) {
+                if (!spend(1)) {
+                    out.push(notBrokenDown(p, end - p, 'The rest of the names'));
+                    break;
+                }
+                let to = p;
+                while (to < end && data[to]) to++;
+                const next = Math.min(end, to + 1);
+                out.push(
+                    field(
+                        'Name',
+                        p,
+                        next - p,
+                        `"${b.ascii(p, Math.min(to - p, 1024))}"`,
+                        `A symbol’s or a section’s name, which is said to be at ${p - at}, counted from the start of this table. It ends with a zero byte.`
+                    )
+                );
+                p = next;
+            }
+            return out;
+        };
         /** The COFF symbols, each with its auxiliary records. */
         const symbolFields = (at: number, count: number, strings: number) => {
             const out: Field[] = [];
             const end = Math.min(data.length, at + count * 18);
             for (let p = at; p + 18 <= end;) {
-                const sym = coffSymbol(b, p, strings, (n) => sections[n - 1]?.name ?? 'not one of its sections');
+                if (!spend(18)) {
+                    out.push(notBrokenDown(p, end - p, 'The rest of the symbols'));
+                    break;
+                }
+                const sym = coffSymbol(b, p, end, strings, (n) => sections[n - 1]?.name ?? 'not one of its sections');
                 out.push(sym.field);
                 p += sym.records * 18;
             }
@@ -1068,7 +1166,7 @@ const parser: FormatParser = {
                                           'An 18-byte record for each symbol, some followed by records with more about it.',
                                           'COFF Symbol Table'
                                       ),
-                                      ...(symbolCount <= 0x100000 && spend(symbolCount * 7) ? { children: symbolFields(symbolsAt, symbolCount, strings) } : {}),
+                                      children: symbolFields(symbolsAt, symbolCount, strings),
                                   },
                               ]
                             : []),
@@ -1081,7 +1179,7 @@ const parser: FormatParser = {
                                 'The names longer than 8 characters, each ending with a zero byte.',
                                 'COFF String Table'
                             ),
-                            children: [field('Size', strings, 4, bytesLabel(stringsSize), 'How many bytes the table takes, these 4 included.', 'Size', stringsSize)],
+                            children: stringFields(strings, Math.min(data.length, strings + Math.max(4, stringsSize)), stringsSize),
                         },
                     ],
                 });
@@ -1111,7 +1209,13 @@ const parser: FormatParser = {
                     const count = (b.u32(p + 4) ^ key) >>> 0;
                     sum = (sum + rotl(tool, count)) >>> 0;
                     records.push({
-                        ...field(`Tool ${hex(tool >>> 16, 4)}, build ${tool & 0xffff}`, p, 8, `used ${plural(count, 'time')}`),
+                        ...field(
+                            `Tool ${hex(tool >>> 16, 4)}, build ${tool & 0xffff}`,
+                            p,
+                            8,
+                            `used ${plural(count, 'time')}`,
+                            'One of the tools that made the program, and how much of it that tool made.'
+                        ),
                         children: [
                             field(
                                 'Tool',
@@ -1138,7 +1242,7 @@ const parser: FormatParser = {
                         'Left by Microsoft’s linker: the tools that made each part of the program, and how often. Undocumented.'
                     ),
                     children: [
-                        field('"DanS" and padding', dans, 16, 'XORed with the key'),
+                        field('"DanS" and padding', dans, 16, 'XORed with the key', 'Where the list starts: "DanS", then 12 zeros, all of it XORed with the key at the end.'),
                         ...records,
                         field('"Rich" and the key', richAt, 8, hex(key), sum === key ? 'The key is a checksum, and it matches.' : 'The key is a checksum, and it doesn’t match.'),
                     ],
@@ -1197,9 +1301,16 @@ const parser: FormatParser = {
                     from,
                     to - from,
                     `${code ? 'Code' : 'Data'}, ${bytesLabel(to - from)}`,
-                    bits > RANDOM ? `Its bytes look random (${bits.toFixed(2)} bits a byte, of 8): compressed or encrypted, to be unpacked when it runs.` : undefined
+                    bits > RANDOM ? `Its bytes look random (${bits.toFixed(2)} bits per byte, of 8): compressed or encrypted, to be unpacked when it runs.` : sectionNote(s.name, code)
                 ),
-                children: fillGaps(data, inside, from, to, code ? 'Code' : 'Data'),
+                children: fillGaps(
+                    data,
+                    inside,
+                    from,
+                    to,
+                    code ? 'Code' : 'Data',
+                    code ? 'Instructions for the processor. .chimera doesn’t take them apart.' : 'Bytes no table in the headers points to: only the program’s own code knows what they are.'
+                ),
             });
         }
         // The tables outside every section: in the headers (bound imports), or appended.

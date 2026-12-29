@@ -245,6 +245,52 @@ describe('the structure: every value as DER writes it, named as its specificatio
         expect(parse(digest).warnings).toEqual(['A signer’s signed attributes have no message digest, which RFC 5652 (5.3) has them hold: the signature doesn’t cover what was signed.']);
     });
 
+    it('has a note on every field, whatever a value is', () => {
+        const without = (fields: Field[]): string[] => all(fields).flatMap((f) => (f.note ? [] : [f.name]));
+        expect(without(parse(authenticode()).fields)).toEqual([]);
+        expect(without(parse(certificateBag()).fields)).toEqual([]);
+    });
+
+    it('reads attribute certificates: version 1’s, and the kind Microsoft’s timestamps come with', () => {
+        // RFC 5652, appendix A.2: AttributeCertificateV1, in [1]. A subject by name, its issuer, and one attribute.
+        const cn = (s: string) => der(0x30, der(0x31, der(0x30, derOid('2.5.4.3'), der(0x13, text(s)))));
+        const sha1Rsa = der(0x30, derOid('1.2.840.113549.1.1.5'), der(0x05));
+        const info = der(
+            0x30,
+            der(0x02, [0]),
+            der(0xa1, der(0xa4, cn('Stamp'))),
+            der(0x30, der(0xa4, cn('Maker'))),
+            sha1Rsa,
+            der(0x02, [7]),
+            der(0x30, der(0x18, text('20160907175854Z')), der(0x18, text('20180907175854Z'))),
+            der(0x30, der(0x30, derOid('1.2.3.4'), der(0x31, der(0x02, [1]))))
+        );
+        const bagOf = (attributeInfo: number[]) =>
+            parse(der(0x30, der(0x02, [1]), der(0x31), der(0x30, derOid('1.2.840.113549.1.7.1')), der(0xa0, certificate(), der(0xa1, attributeInfo, sha1Rsa, der(0x03, [0, 1, 2]))), der(0x31)));
+        const r = bagOf(info);
+        expect(r.warnings).toEqual([]);
+        expect(summary(r).Certificates).toBe('1');
+        const said = Object.fromEntries(byTerm(r, 'AttributeCertificateInfoV1').children!.map((f) => [f.term, f.value]));
+        expect(said).toMatchObject({
+            version: '1',
+            subjectName: 'Stamp',
+            issuer: 'Maker',
+            serialNumber: '07',
+            attCertValidityPeriod: '2016-09-07 17:58:54 UTC to 2018-09-07 17:58:54 UTC',
+            attributes: '1',
+        });
+
+        // Microsoft's: RFC 5755's layout (a holder, by name and by its certificate's hash; the issuer in [0]), still in [1].
+        const holder = der(0x30, der(0xa1, der(0xa4, cn('Stamp'))), der(0xa2, der(0x0a, [1]), der(0x30, derOid('1.3.14.3.2.26'), der(0x05)), der(0x03, [0, 0xab, 0xcd])));
+        const valid = der(0x30, der(0x18, text('20170913170426Z')), der(0x18, text('20170914170426Z')));
+        const newer = bagOf(der(0x30, der(0x02, [1]), holder, der(0xa0, der(0x30, der(0xa4, cn('Master Clock')))), sha1Rsa, der(0x02, [7]), valid, der(0x30)));
+        expect(newer.warnings).toEqual([]);
+        const saidNewer = Object.fromEntries(byTerm(newer, 'AttributeCertificateInfo').children!.map((f) => [f.term, f.value]));
+        expect(saidNewer).toMatchObject({ version: '2', holder: 'Stamp', issuer: 'Master Clock', attributes: '0' });
+        expect(byTerm(newer, 'digestedObjectType').value).toBe('Their certificate');
+        expect(byTerm(newer, 'objectDigest').value).toBe('ABCD');
+    });
+
     it('leaves values whole past its budget of fields', () => {
         const bag = der(0x30, der(0x02, [1]), der(0x31), der(0x30, derOid('1.2.840.113549.1.7.1')), der(0xa0, ...new Array(250).fill(certificate())), der(0x31));
         const r = parse(bag);

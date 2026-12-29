@@ -168,6 +168,20 @@ export const DEBUG_TYPES: Record<number, [string, string]> = {
     19: ['PDB checksum', 'IMAGE_DEBUG_TYPE_PDBCHECKSUM'],
     20: ['more DLL flags', 'IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS'],
 };
+/** What a debug entry's data is, by its kind. */
+const DEBUG_NOTES: Record<number, string> = {
+    1: 'The COFF symbols and line numbers, as old linkers kept them.',
+    2: 'Where the debugger finds the program’s symbols.',
+    3: 'Frame pointer omission: how to find the stack frame in functions that don’t keep a pointer to it.',
+    4: 'The name of the file the debug information was moved to.',
+    12: 'Counts of how many of its object files were built with each of Visual C++’s protections, such as /GS.',
+    13: 'The parts the linker put the program together from, by name, with where each is and how long.',
+    16: 'A hash of what went into the program. The same source gives the same program, and the headers’ times are taken from this hash.',
+    17: 'A whole portable PDB, compressed: .NET’s own debug information, inside the program.',
+    19: 'A hash of the PDB, so a debugger can tell it has the right one.',
+    20: 'More of the flags in the optional header’s DLL flags, which had run out of room.',
+};
+export const debugNote = (t: number) => DEBUG_NOTES[t] ?? 'Data for a debugger, or about how the program was linked.';
 export const debugKind = (t: number) => DEBUG_TYPES[t]?.[0] ?? `type ${t}`;
 
 /** Each named flag set in `value`, in words. */
@@ -197,15 +211,15 @@ export function flagsField(name: string, at: number, length: number, value: numb
 }
 
 /** Fields that cover the bytes `from` to `to`, with what none of them covers named `between`. */
-function within(fields: Field[], from: number, to: number, between: string): Field[] {
+function within(fields: Field[], from: number, to: number, between: string, note: string): Field[] {
     const out: Field[] = [];
     let covered = from;
     for (const f of fields.filter((f) => f.offset >= from && f.offset + f.length <= to).sort((x, y) => x.offset - y.offset)) {
-        if (f.offset > covered) out.push(field(between, covered, f.offset - covered, bytesLabel(f.offset - covered)));
+        if (f.offset > covered) out.push(field(between, covered, f.offset - covered, bytesLabel(f.offset - covered), note));
         out.push(f);
         covered = Math.max(covered, f.offset + f.length);
     }
-    if (covered < to) out.push(field(between, covered, to - covered, bytesLabel(to - covered)));
+    if (covered < to) out.push(field(between, covered, to - covered, bytesLabel(to - covered), note));
     return out;
 }
 
@@ -472,7 +486,9 @@ export function importDescriptor(b: Bytes, p: number, dll: string, functions: nu
             p,
             20,
             plural(functions, 'function'),
-            stamp ? `Bound: the addresses are filled in already${stamp === 0xffffffff ? ', as the bound imports say' : `, for the library of ${date(stamp)}`}.` : undefined,
+            stamp
+                ? `Bound: the addresses are filled in already${stamp === 0xffffffff ? ', as the bound imports say' : `, for the library of ${date(stamp)}`}.`
+                : 'A library the program needs: Windows loads it first, and won’t start the program without it.',
             'IMAGE_IMPORT_DESCRIPTOR'
         ),
         children: [
@@ -583,7 +599,14 @@ export function resourceDirectoryEntry(b: Bytes, e: number, name: string, level:
     const what = ['type', 'name', 'language'][level] ?? 'level';
     const dir = (target & 0x80000000) !== 0;
     return {
-        ...field(name, e, 8, dir ? `A directory at ${(target & 0x7fffffff).toLocaleString('en-US')}` : `A resource at ${target.toLocaleString('en-US')}`, undefined, 'IMAGE_RESOURCE_DIRECTORY_ENTRY'),
+        ...field(
+            name,
+            e,
+            8,
+            dir ? `A directory at ${(target & 0x7fffffff).toLocaleString('en-US')}` : `A resource at ${target.toLocaleString('en-US')}`,
+            `One ${what}, and where what’s under it is, counting from the start of the resource table.`,
+            'IMAGE_RESOURCE_DIRECTORY_ENTRY'
+        ),
         children: [
             key & 0x80000000
                 ? field('Name at', e, 4, (key & 0x7fffffff).toLocaleString('en-US'), `The top bit set: the ${what} is a name, which is this far into the resource table.`, 'NameOffset', h(key, 8))
@@ -627,10 +650,10 @@ export function resourceDataEntry(b: Bytes, at: number, path: string): Field {
 /** IMAGE_RESOURCE_DIR_STRING_U: a resource's name, a length and that many UTF-16 characters. */
 export function resourceName(at: number, n: number, text: string): Field {
     return {
-        ...field(text, at, 2 + n * 2, `"${text}"`, undefined, 'IMAGE_RESOURCE_DIR_STRING_U'),
+        ...field(text, at, 2 + n * 2, `"${text}"`, 'A name for a resource or a type of resource, with its length first.', 'IMAGE_RESOURCE_DIR_STRING_U'),
         children: [
             field('Length', at, 2, n, 'How many characters the name has. It has no zero at its end.', 'Length'),
-            field('Name', at + 2, n * 2, `"${text}"`, 'In UTF-16, two bytes a character.', 'NameString'),
+            field('Name', at + 2, n * 2, `"${text}"`, 'The name in UTF-16, two bytes per character.', 'NameString'),
         ],
     };
 }
@@ -678,7 +701,7 @@ export function relocationKind(type: number, machine: number): [string, string] 
 export function debugEntry(b: Bytes, e: number, value: string, note?: string): Field {
     const type = b.u32(e + 12);
     return {
-        ...field(debugKind(type)[0].toUpperCase() + debugKind(type).slice(1), e, 28, value, note, 'IMAGE_DEBUG_DIRECTORY'),
+        ...field(debugKind(type)[0].toUpperCase() + debugKind(type).slice(1), e, 28, value, note ?? debugNote(type), 'IMAGE_DEBUG_DIRECTORY'),
         children: [
             field('Flags', e, 4, b.u32(e), 'Reserved: 0.', 'Characteristics'),
             field('Made', e + 4, 4, date(b.u32(e + 4)), 'When the debug information was made, in seconds since 1970; in a reproducible build, a hash instead.', 'TimeDateStamp', b.u32(e + 4)),
@@ -720,7 +743,7 @@ export function codeView(b: Bytes, at: number, size: number): { path: string; fi
         path,
         field: {
             ...field('Debug info (CodeView)', at, size, path, 'Where the debugger finds the program’s symbols: the PDB file the linker wrote.', seven ? 'CV_INFO_PDB70' : 'CV_INFO_PDB20'),
-            children: within(children, at, at + size, 'After the path'),
+            children: within(children, at, at + size, 'After the path', 'Nothing says what these are. Usually zeros, to line up what follows.'),
         },
     };
 }
@@ -770,7 +793,10 @@ export function clrHeader(b: Bytes, at: number): Field {
         const size = b.u32(at + k + 4);
         return {
             ...field(name, at + k, 8, rva || size ? `${rvaText(rva)}, ${bytesLabel(size)}` : 'None', note, term),
-            children: [field('Address', at + k, 4, rvaText(rva), undefined, 'VirtualAddress', h(rva, 8)), field('Size', at + k + 4, 4, bytesLabel(size), undefined, 'Size', size)],
+            children: [
+                field('Address', at + k, 4, rvaText(rva), 'Where it is once loaded, from the image base, or 0 when there’s none.', 'VirtualAddress', h(rva, 8)),
+                field('Size', at + k + 4, 4, bytesLabel(size), 'How many bytes it takes.', 'Size', size),
+            ],
         };
     };
     const flags = b.u32(at + 16);
@@ -837,7 +863,7 @@ export function metadata(b: Bytes, at: number, room: number): { version: string;
         const name = b.asciiz(q + 8).text.slice(0, 32);
         const nameLength = Math.ceil((name.length + 1) / 4) * 4;
         children.push({
-            ...field(`Stream header ${name}`, q, 8 + nameLength, `${bytesLabel(size)} at ${offset.toLocaleString('en-US')}`, undefined, 'Stream header'),
+            ...field(`Stream header ${name}`, q, 8 + nameLength, `${bytesLabel(size)} at ${offset.toLocaleString('en-US')}`, 'One stream: where it is, how long, and its name.', 'Stream header'),
             children: [
                 field('Offset', q, 4, offset.toLocaleString('en-US'), 'Where the stream is, from the metadata root.', 'Offset'),
                 field('Size', q + 4, 4, bytesLabel(size), 'How long it is, a multiple of 4 bytes.', 'Size', size),
@@ -855,7 +881,7 @@ export function metadata(b: Bytes, at: number, room: number): { version: string;
         version: text,
         field: {
             ...field('.NET metadata', at, room, `for runtime ${text}`, 'The program’s types and methods, which the .NET runtime reads.', 'Metadata'),
-            children: within(placed, at, at + room, 'Not in a stream'),
+            children: within(placed, at, at + room, 'Not in a stream', 'None of the stream headers points here.'),
         },
     };
 }
@@ -983,9 +1009,9 @@ export function loadConfig(b: Bytes, at: number, length: number, wide: boolean, 
             {
                 ...field('Code integrity', p, 12, b.u16(p) ? h(b.u16(p), 4) : 'None', 'Settings for checking the program’s signature as it loads.', 'CodeIntegrity'),
                 children: [
-                    field('Flags', p, 2, h(b.u16(p), 4), undefined, 'Flags'),
+                    field('Flags', p, 2, h(b.u16(p), 4), 'Whether it has a catalog of signatures, and what kind.', 'Flags'),
                     field('Catalog', p + 2, 2, b.u16(p + 2), '0xFFFF when there is no catalog.', 'Catalog'),
-                    field('Catalog offset', p + 4, 4, b.u32(p + 4), undefined, 'CatalogOffset'),
+                    field('Catalog offset', p + 4, 4, b.u32(p + 4), 'Where the catalog is in the file.', 'CatalogOffset'),
                     field('Reserved', p + 8, 4, b.u32(p + 8), 'Should be 0.', 'Reserved'),
                 ],
             },
@@ -1023,7 +1049,7 @@ export function loadConfig(b: Bytes, at: number, length: number, wide: boolean, 
             'Settings for the loader, and where the tables of Windows’ protections are.',
             wide ? 'IMAGE_LOAD_CONFIG_DIRECTORY64' : 'IMAGE_LOAD_CONFIG_DIRECTORY32'
         ),
-        children: within(out, at, at + length, 'Newer than this reader'),
+        children: within(out, at, at + length, 'Newer than this reader', 'Fields a later Windows added.'),
     };
 }
 
@@ -1077,11 +1103,109 @@ const STORAGE_CLASSES: Record<number, [string, string]> = {
     255: ['the end of a function', 'IMAGE_SYM_CLASS_END_OF_FUNCTION'],
 };
 
+/** What the linker does when several files have the same section (a COMDAT), by its number. */
+const SELECTION: Record<number, [string, string]> = {
+    0: ['Not one of several', '0'],
+    1: ['Only one may have it', 'IMAGE_COMDAT_SELECT_NODUPLICATES'],
+    2: ['Any one is kept', 'IMAGE_COMDAT_SELECT_ANY'],
+    3: ['Any one is kept, all being the same size', 'IMAGE_COMDAT_SELECT_SAME_SIZE'],
+    4: ['Any one is kept, all being the same', 'IMAGE_COMDAT_SELECT_EXACT_MATCH'],
+    5: ['Kept if another section is', 'IMAGE_COMDAT_SELECT_ASSOCIATIVE'],
+    6: ['The largest is kept', 'IMAGE_COMDAT_SELECT_LARGEST'],
+};
+const WEAK: Record<number, [string, string]> = {
+    1: ['Libraries aren’t searched for it', 'IMAGE_WEAK_EXTERN_SEARCH_NOLIBRARY'],
+    2: ['Libraries are searched for it', 'IMAGE_WEAK_EXTERN_SEARCH_LIBRARY'],
+    3: ['It’s another name for that symbol', 'IMAGE_WEAK_EXTERN_SEARCH_ALIAS'],
+};
+
 /**
- * IMAGE_SYMBOL: an 18-byte COFF symbol, and its auxiliary records. `strings` is where the string table is, for names
+ * A symbol's auxiliary records, in the five forms "PE Format" gives: a file's name, a section, a function, a function's
+ * start and end, and a weak external. Null for any other. The names are the ones that page gives.
+ */
+function auxiliary(b: Bytes, at: number, length: number, sym: { cls: number; section: number; fn: boolean; value: number }): { value: string; note: string; children?: Field[] } | null {
+    if (sym.cls === 103)
+        return { value: `"${b.ascii(at, length).replace(/\0[\s\S]*$/, '')}"`, note: 'The source file’s name, padded with zeros. The symbols after it, up to the next file, come from it.' };
+    if (length < 18) return null;
+    const u32 = (name: string, k: number, note: string, term: string, show: (v: number) => string | number = (v) => v) => field(name, at + k, 4, show(b.u32(at + k)), note, term, b.u32(at + k));
+    const unused = (k: number, n: number) => field('Unused', at + k, n, plural(n, 'byte'), 'Not used.', 'Unused');
+    const more = length > 18 ? [field('More records', at + 18, length - 18, bytesLabel(length - 18), 'This kind of symbol has one record: the spec says nothing of any after it.')] : [];
+    const none = (v: number) => (v ? v.toLocaleString('en-US') : 'None');
+    // GNU's linker gives functions defined elsewhere a function's record too, all zeros: one with no choice is no weak external.
+    const weak = sym.cls === 105 || (sym.cls === 2 && sym.section === 0 && sym.value === 0 && b.u32(at + 4) !== 0);
+    if (sym.fn && (sym.cls === 2 || sym.cls === 3) && !weak) {
+        return {
+            value: b.u32(at + 4) ? `${bytesLabel(b.u32(at + 4))} of code` : 'Its size isn’t given',
+            note: 'A function’s size, and where to find more about it.',
+            children: [
+                u32('Start symbol', 0, 'The number of the symbol for the function’s start (.bf), counting symbols and their records from 0.', 'TagIndex', none),
+                u32('Size', 4, 'How many bytes of code the function has. GNU’s linker leaves it 0.', 'TotalSize', (v) => (v ? bytesLabel(v) : 'Not given')),
+                u32('Line numbers at', 8, 'Where the function’s line numbers are in the file, or 0.', 'PointerToLinenumber', none),
+                u32('Next function', 12, 'The number of the symbol for the next function, or 0.', 'PointerToNextFunction', none),
+                unused(16, 2),
+                ...more,
+            ],
+        };
+    }
+    if (sym.cls === 101)
+        return {
+            value: `line ${b.u16(at + 4).toLocaleString('en-US')}`,
+            note: 'Where a function starts or ends in its source file.',
+            children: [
+                unused(0, 4),
+                field('Line', at + 4, 2, b.u16(at + 4), 'The line in the source file, from 1.', 'Linenumber'),
+                unused(6, 6),
+                u32('Next function', 12, 'The number of the symbol for the next function’s start, or 0.', 'PointerToNextFunction', none),
+                unused(16, 2),
+                ...more,
+            ],
+        };
+    if (weak) {
+        const how = b.u32(at + 4);
+        return {
+            value: `symbol ${b.u32(at).toLocaleString('en-US')} if there’s no other`,
+            note: 'A weak external: the symbol to use instead if no file defines this one.',
+            children: [
+                u32('Instead', 0, 'The number of the symbol to use instead, counting symbols and their records from 0.', 'TagIndex', (v) => `Symbol ${v.toLocaleString('en-US')}`),
+                field('How', at + 4, 4, WEAK[how]?.[0] ?? how, 'Whether the linker looks for it in libraries first.', 'Characteristics', WEAK[how]?.[1] ?? how),
+                unused(8, 10),
+                ...more,
+            ],
+        };
+    }
+    if (sym.cls === 3) {
+        const pick = b.u8(at + 14);
+        return {
+            value: bytesLabel(b.u32(at)),
+            note: 'One file’s piece of a section, as it was before linking.',
+            children: [
+                u32('Size', 0, 'How many bytes the piece takes.', 'Length', bytesLabel),
+                field('Relocations', at + 4, 2, b.u16(at + 4), 'How many places in it had to be changed when it was linked.', 'NumberOfRelocations'),
+                field('Line numbers', at + 6, 2, b.u16(at + 6), 'How many line numbers it has.', 'NumberOfLinenumbers'),
+                field('Checksum', at + 8, 4, h(b.u32(at + 8), 8), 'A checksum of its bytes, for the linker to compare pieces of the same name by. 0 when it isn’t given.', 'CheckSum'),
+                field('Goes with section', at + 12, 2, b.u16(at + 12) || 'None', 'For a piece kept only if another is: that one’s section number.', 'Number', b.u16(at + 12)),
+                field(
+                    'When there are several',
+                    at + 14,
+                    1,
+                    SELECTION[pick]?.[0] ?? pick,
+                    'What the linker does when more than one file has a piece of this name.',
+                    'Selection',
+                    SELECTION[pick]?.[1] ?? pick
+                ),
+                unused(15, 3),
+                ...more,
+            ],
+        };
+    }
+    return null;
+}
+
+/**
+ * IMAGE_SYMBOL: an 18-byte COFF symbol, and its auxiliary records. `end` is where the symbol table ends, `strings` where the string table is, for names
  * longer than 8 characters. Returns the field and how many records it took.
  */
-export function coffSymbol(b: Bytes, at: number, strings: number, sectionName: (n: number) => string): { field: Field; records: number; name: string } {
+export function coffSymbol(b: Bytes, at: number, end: number, strings: number, sectionName: (n: number) => string): { field: Field; records: number; name: string } {
     const long = b.u32(at) === 0;
     const offset = b.u32(at + 4);
     const name = long ? (strings + offset < b.length ? b.asciiz(strings + offset).text.slice(0, 256) : '') : b.ascii(at, 8).replace(/\0[\s\S]*$/, '');
@@ -1092,7 +1216,10 @@ export function coffSymbol(b: Bytes, at: number, strings: number, sectionName: (
         long
             ? {
                   ...field('Name', at, 8, `"${name}"`, 'Longer than 8 characters: four zero bytes, then where the name is in the string table.', 'N'),
-                  children: [field('Zeros', at, 4, 0, undefined, 'Zeroes'), field('Name at', at + 4, 4, offset, 'How far into the string table the name is.', 'Offset')],
+                  children: [
+                      field('Zeros', at, 4, 0, 'Zeros where a short name would be: the name is in the string table.', 'Zeroes'),
+                      field('Name at', at + 4, 4, offset, 'How far into the string table the name is.', 'Offset'),
+                  ],
               }
             : field('Name', at, 8, `"${name}"`, 'Up to 8 characters, padded with zeros.', 'ShortName'),
         field('Value', at + 8, 4, h(b.u32(at + 8), 8), 'What it stands for: for most, where it is in its section.', 'Value'),
@@ -1117,6 +1244,18 @@ export function coffSymbol(b: Bytes, at: number, strings: number, sectionName: (
         field('Storage class', at + 16, 1, STORAGE_CLASSES[cls]?.[0] ?? `class ${cls}`, 'What kind of symbol it is.', 'StorageClass', STORAGE_CLASSES[cls]?.[1] ?? cls),
         field('Auxiliary records', at + 17, 1, aux, 'How many 18-byte records with more about it follow.', 'NumberOfAuxSymbols'),
     ];
-    if (aux) children.push(field('More about it', at + 18, aux * 18, plural(aux, 'record'), 'Auxiliary records: what they hold depends on the kind of symbol.'));
-    return { field: { ...field(name || '(no name)', at, 18 + aux * 18, STORAGE_CLASSES[cls]?.[0] ?? `class ${cls}`, undefined, 'IMAGE_SYMBOL'), children }, records: 1 + aux, name };
+    const auxLength = Math.min(aux * 18, Math.max(0, end - at - 18));
+    if (auxLength) {
+        const f = field('More about it', at + 18, auxLength, plural(aux, 'record'), 'Auxiliary records: what they hold depends on the kind of symbol.', 'Auxiliary Symbol Records');
+        const parts = auxiliary(b, at + 18, auxLength, { cls, section, fn: b.u16(at + 14) === 0x20, value: b.u32(at + 8) });
+        children.push(parts ? { ...f, ...parts } : f);
+    }
+    return {
+        field: {
+            ...field(name || '(no name)', at, 18 + auxLength, STORAGE_CLASSES[cls]?.[0] ?? `class ${cls}`, 'One symbol: a name, and what in the program it stands for.', 'IMAGE_SYMBOL'),
+            children,
+        },
+        records: 1 + aux,
+        name,
+    };
 }

@@ -470,6 +470,81 @@ describe('Windows programs’ parts, as Microsoft names them', () => {
     });
 });
 
+describe('A program’s symbols (COFF)', () => {
+    const u16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+    const u32 = (v: number) => [...u16(v & 0xffff), ...u16(v >>> 16)];
+    const chars = (s: string, n: number) => Array.from({ length: n }, (_, i) => s.charCodeAt(i) || 0);
+    const symbol = (name: number[], value: number, section: number, type: number, cls: number, ...records: number[][]) => [
+        ...name,
+        ...u32(value),
+        ...u16(section & 0xffff),
+        ...u16(type),
+        cls,
+        records.length,
+        ...records.flat(),
+    ];
+    const symbols = [
+        symbol(chars('.file', 8), 0, -2, 0, 103, chars('hello.c', 18)),
+        symbol(chars('.text', 8), 0, 1, 0, 3, [...u32(0x40), ...u16(2), ...u16(0), ...u32(0x1234), ...u16(1), 5, 0, 0, 0]),
+        symbol([...u32(0), ...u32(4)], 0x10, 1, 0x20, 2, [...u32(0), ...u32(48), ...u32(0), ...u32(9), 0, 0]),
+        symbol(chars('puts', 8), 0, 0, 0x20, 2, new Array(18).fill(0)),
+        symbol(chars('weak', 8), 0, 0, 0, 2, [...u32(4), ...u32(3), ...new Array(10).fill(0)]),
+    ];
+    const strings = [...u32(4 + 18), ...chars('a_long_function_x', 18)];
+    const program = windowsProgram();
+    const data = Uint8Array.from([...program, ...symbols.flat(), ...strings]);
+    new DataView(data.buffer).setUint32(PE + 12, program.length, true);
+    new DataView(data.buffer).setUint32(PE + 16, 10, true);
+    const r = parse(data);
+    const table = fieldAt(r.fields, 'Symbols', 'Symbol table');
+    const more = (i: number) => fieldAt(table.children!, table.children![i].name, 'More about it');
+    const said = (f: Field) => f.children!.map((c) => [c.term, c.value]);
+
+    it('reads each symbol, and the records with more about it', () => {
+        expect(r.warnings).toEqual([]);
+        expect(table.children!.map((f) => f.name)).toEqual(['.file', '.text', 'a_long_function_x', 'puts', 'weak']);
+        expect(more(0).value).toBe('"hello.c"');
+        expect(said(more(1))).toEqual([
+            ['Length', '64 bytes'],
+            ['NumberOfRelocations', '2'],
+            ['NumberOfLinenumbers', '0'],
+            ['CheckSum', '0x00001234'],
+            ['Number', '1'],
+            ['Selection', 'Kept if another section is'],
+            ['Unused', '3 bytes'],
+        ]);
+        expect(said(more(2)).slice(0, 4)).toEqual([
+            ['TagIndex', 'None'],
+            ['TotalSize', '48 bytes'],
+            ['PointerToLinenumber', 'None'],
+            ['PointerToNextFunction', '9'],
+        ]);
+        // GNU's linker gives a function defined elsewhere a record of zeros: a function's, not a weak external's.
+        expect(more(3).value).toBe('Its size isn’t given');
+        expect(said(more(4)).slice(0, 2)).toEqual([
+            ['TagIndex', 'Symbol 4'],
+            ['Characteristics', 'It’s another name for that symbol'],
+        ]);
+    });
+
+    it('keeps a symbol’s records inside the table, however many it claims', () => {
+        const odd = data.slice();
+        odd[program.length + 8 * 18 + 17] = 200; // the last symbol's
+        const at = fieldAt(parse(odd).fields, 'Symbols', 'Symbol table');
+        const last = at.children!.at(-1)!;
+        expect(last.offset + last.length).toBe(at.offset + at.length);
+    });
+
+    it('lists the names in the string table', () => {
+        expect(fieldAt(r.fields, 'Symbols', 'String table').children!.map((f) => f.value)).toEqual(['22 bytes', '"a_long_function_x"']);
+    });
+
+    it('has a note on every field', () => {
+        const without = (fields: Field[]): string[] => fields.flatMap((f) => [...(f.note ? [] : [f.name]), ...without(f.children ?? [])]);
+        expect(without(r.fields)).toEqual([]);
+    });
+});
+
 // A library Microsoft built and signed, whose checksum its tools wrote: the ground truth for working it out.
 const xinput = gameDir('redAlert3') && join(gameDir('redAlert3')!, 'Data/xinput1_3.dll');
 describe.skipIf(!xinput || !existsSync(xinput))('XInput, as Red Alert 3 ships it', () => {

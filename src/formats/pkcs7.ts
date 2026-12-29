@@ -20,6 +20,7 @@ import {
     timeText,
     type Tlv,
 } from './der';
+import { contentsNote, NAMED_NOTES, OTHER_TYPE_NOTE, TYPE_NOTES } from './der-notes';
 
 /**
  * Signatures and certificates: PKCS #7 (Cryptographic Message Syntax) signed data, as Windows programs carry their
@@ -36,7 +37,7 @@ import {
  *
  * Every value is shown as DER has it (its tag, its length, its contents: X.690's identifier, length and contents
  * octets), and named as the ASN.1 of its specification names it: RFC 5652 (CMS: ContentInfo, SignedData, SignerInfo),
- * RFC 5280 (certificates and their extensions: TBSCertificate, Extension), RFC 3161 (timestamps: TSTInfo), RFC 8017
+ * RFC 5280 (certificates and their extensions: TBSCertificate, Extension), RFC 3161 (timestamps: TSTInfo), RFC 5755 (attribute certificates), RFC 8017
  * (RSAPublicKey), and Microsoft's "Windows Authenticode Portable Executable Signature Format"
  * (https://learn.microsoft.com/windows-hardware/drivers/install/authenticode; SpcIndirectDataContent, SpcSpOpusInfo).
  * The DER inside an extension's value, a public key and a timestamp's information is read and named too.
@@ -265,7 +266,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
     const labels = new Map<Tlv, Label>();
     /** Names a value: the ASN.1's name for it (`term`), in words, what it says, and what the specification says about it. */
     const label = (t: Tlv | undefined, term: string | undefined, name: string, value?: string, note?: string) => {
-        if (t) labels.set(t, { name, term, value, note });
+        if (t) labels.set(t, { name, term, value, note: note ?? (term === undefined ? undefined : NAMED_NOTES[term]) });
     };
     // The DER inside a primitive value (an extension's value, a public key, a timestamp's information), read in its place.
     const inner = new Map<Tlv, Tlv>();
@@ -297,7 +298,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
     /** An AlgorithmIdentifier: the algorithm, then its parameters (NULL for RSA's, a curve for an elliptic curve key). */
     const algorithm = (t: Tlv | undefined, term: string, name: string, note?: string) => {
         const oid = oidOf(t?.children?.[0]);
-        label(t, term, name, oidName(oid), note);
+        label(t, term, name, oidName(oid), note ?? NAMED_NOTES[term] ?? NAMED_NOTES.algorithm);
         label(t?.children?.[0], 'algorithm', 'Algorithm', oidName(oid), 'Which algorithm, by its object identifier.');
         const parameters = t?.children?.[1];
         if (parameters)
@@ -313,13 +314,13 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
     /** A Name: a SEQUENCE of RelativeDistinguishedNames, each a SET of a kind of name and its value. */
     const name = (t: Tlv | undefined, term: string, words: string, note?: string) => {
         const parts = readName(data, t);
-        label(t, term, words, nameText(parts, true), note);
+        label(t, term, words, nameText(parts, true), note ?? NAMED_NOTES[term] ?? NAMED_NOTES.Name);
         for (const rdn of t?.children ?? []) {
             for (const atv of rdn.children ?? []) {
                 const [type, value] = atv.children ?? [];
                 const kind = capital(oidName(oidOf(type)));
                 label(atv, 'AttributeTypeAndValue', kind, text(value));
-                label(type, 'type', 'Kind', kind);
+                label(type, 'type', 'Kind', kind, 'Which kind of name this is, by its object identifier.');
                 label(value, 'value', 'Value', text(value), value ? `Written as a ${tagName(value.tag)}.` : undefined);
             }
             const first = rdn.children?.[0];
@@ -345,7 +346,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
     };
     const generalNames = (t: Tlv | undefined, term: string, words: string, note?: string) => {
         const values = (t?.children ?? []).map(generalName);
-        label(t, term, words, values.filter(Boolean).join(', '), note);
+        label(t, term, words, values.filter(Boolean).join(', '), note ?? NAMED_NOTES[term] ?? NAMED_NOTES.GeneralNames);
     };
 
     /** An extension's value, by its kind: the DER inside its OCTET STRING, named (RFC 5280 4.2). */
@@ -573,6 +574,76 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
         return c;
     };
 
+    /**
+     * An attribute certificate, which says something about someone and holds no key: the version 1 kind in [1]
+     * (AttributeCertificateV1, RFC 5652 appendix A.2, obsolete), or RFC 5755's in [2]. Microsoft's timestamps of the
+     * 2010s have one, its "Time Source Master Clock" vouching for the timestamping service's: RFC 5755's kind, but in
+     * [1]. So which it is is told from its second value: a holder is a SEQUENCE, version 1's subject isn't.
+     */
+    const readAttributeCertificate = (t: Tlv) => {
+        const [info, algorithmUsed, signature] = t.children ?? [];
+        const [version, subject, issuer, signedWith, serial, validity, attributes, ...rest] = info?.children ?? [];
+        const newer = subject?.tag === SEQUENCE;
+        label(version, 'version', 'Version', version?.tag === INTEGER ? String(data[version.end - 1] + 1) : undefined, 'Written as the version less one: 0 for version 1.');
+        if (newer) {
+            // Holder: [0] whose certificate, [1] their name, [2] a hash of their certificate or key.
+            for (const part of subject.children ?? []) {
+                if (part.tag === 0xa1) generalNames(part, 'entityName', 'Holder’s name');
+                else if (part.tag === 0xa0) label(part, 'baseCertificateID', 'Holder’s certificate');
+                else if (part.tag === 0xa2) {
+                    const kids = part.children ?? [];
+                    const kind = kids.find((x) => x.tag === 0x0a);
+                    const what = kind ? data[kind.end - 1] : -1;
+                    label(kind, 'digestedObjectType', 'Hash of', ['Their public key', 'Their certificate', 'Something else'][what] ?? String(what));
+                    algorithm(
+                        kids.find((x) => x.tag === SEQUENCE),
+                        'digestAlgorithm',
+                        'Hash algorithm'
+                    );
+                    const hash = kids.find((x) => x.tag === BIT_STRING);
+                    label(hash, 'objectDigest', 'Hash', hash ? hexText(data, Math.min(hash.contentAt + 1, hash.end), hash.end) : undefined);
+                    label(part, 'objectDigestInfo', 'Holder’s hash');
+                }
+            }
+            const named = subject.children?.find((x) => x.tag === 0xa1);
+            label(subject, 'holder', 'Holder', named && labels.get(named)?.value);
+        } else if (subject?.tag === 0xa1) generalNames(subject, 'subjectName', 'Subject');
+        else if (subject?.tag === 0xa0) {
+            generalNames(subject.children?.[0], 'issuer', 'Issuer');
+            label(subject.children?.[1], 'serial', 'Serial number', undefined, 'The number that issuer gave the certificate.');
+            label(subject, 'baseCertificateID', 'Subject’s certificate');
+        }
+        if (issuer?.tag === 0xa0) {
+            const names = issuer.children?.[0];
+            generalNames(names, 'issuerName', 'Issuer’s name');
+            label(issuer, 'issuer', 'Issuer', names && labels.get(names)?.value, 'Who says it.');
+        } else generalNames(issuer, 'issuer', 'Issuer', 'Who says it.');
+        algorithm(signedWith, 'signature', 'Signed with', 'How the issuer signed it, inside what’s signed, so it can’t be changed.');
+        label(serial, 'serialNumber', 'Serial number', serial?.tag === INTEGER ? integerHex(data, serial) : undefined, 'The number the issuer gave it.');
+        const [from, to] = validity?.children ?? [];
+        label(from, 'notBeforeTime', 'From', time(from));
+        label(to, 'notAfterTime', 'To', time(to));
+        label(validity, 'attCertValidityPeriod', 'Valid', `${time(from)} to ${time(to)}`);
+        for (const attr of attributes?.children ?? []) {
+            const [type, values] = attr.children ?? [];
+            label(type, 'attrType', 'Which', oidName(oidOf(type)));
+            label(values, 'attrValues', 'Values', String(values?.children?.length ?? 0));
+            label(attr, 'Attribute', capital(oidName(oidOf(type))));
+        }
+        label(attributes, 'attributes', 'Attributes', String(attributes?.children?.length ?? 0));
+        for (const x of rest) if (x.tag === SEQUENCE) label(x, 'extensions', 'Extensions', undefined, 'More about it, in the form a certificate’s extensions have.');
+        label(info, newer ? 'AttributeCertificateInfo' : 'AttributeCertificateInfoV1', 'What’s signed');
+        algorithm(algorithmUsed, 'signatureAlgorithm', 'Signed with', 'How the issuer signed it: the same as the algorithm inside what’s signed.');
+        label(
+            signature,
+            'signature',
+            'Issuer’s signature',
+            signature ? bytesLabel(Math.max(0, signature.end - signature.contentAt - 1)) : undefined,
+            'The issuer’s signature over the hash of what’s signed.'
+        );
+        label(t, t.tag === 0xa1 ? 'v1AttrCert' : 'v2AttrCert', 'Attribute certificate');
+    };
+
     /** An SpcString: [0] UTF-16 (a BMPString, most significant byte first), or [1] ASCII. */
     const spcString = (t: Tlv | undefined): string => {
         if (!t || t.children) return '';
@@ -603,7 +674,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
         );
         if (sid?.tag === SEQUENCE) {
             name(sid.children?.[0], 'issuer', 'Issuer');
-            label(sid.children?.[1], 'serialNumber', 'Serial number', signer.serial);
+            label(sid.children?.[1], 'serialNumber', 'Serial number', signer.serial, 'The number that issuer gave the certificate.');
             label(
                 sid,
                 'sid',
@@ -664,7 +735,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
                     label(value, 'SpcSpOpusInfo', 'Program name and web address', said, 'What Windows shows as the program’s name, and the link it gives for more.');
                 } else if (oid === '1.3.6.1.4.1.311.2.1.11' && value) {
                     said = (value.children ?? []).map((x) => oidName(oidOf(x))).join(', ');
-                    for (const x of value.children ?? []) label(x, undefined, 'Kind', oidName(oidOf(x)));
+                    for (const x of value.children ?? []) label(x, undefined, 'Kind', oidName(oidOf(x)), 'Whether it’s an individual’s or a company’s signature, by its object identifier.');
                     label(value, 'SpcStatementType', 'Statement type', said, 'Whether an individual or a company signed it.');
                 } else if (oid === '1.2.840.113549.1.9.6' && value) {
                     // A countersignature: a SignerInfo whose signing time is the timestamp.
@@ -715,7 +786,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
             const [what, digestInfo] = eContent.children ?? [];
             const kind = oidName(oidOf(what?.children?.[0]));
             label(what, 'data', 'What it is', kind);
-            label(what?.children?.[0], 'type', 'Kind', kind);
+            label(what?.children?.[0], 'type', 'Kind', kind, 'What kind of thing the hash is of, by its object identifier: a program, an installer, a script.');
             const image = what?.children?.[1];
             if (image?.tag === SEQUENCE) {
                 const flags = image.children?.find((x) => x.tag === BIT_STRING);
@@ -740,30 +811,34 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
                 const [tv, policy, imprint, serial, genTime] = tst.children ?? [];
                 const at = genTime?.tag === 0x18 ? time(genTime) : '';
                 if (timestamp) timestamp.at = at;
-                label(tv, 'version', 'Version', tv ? String(data[tv.end - 1]) : undefined);
+                label(tv, 'version', 'Version', tv ? String(data[tv.end - 1]) : undefined, 'The version of TSTInfo: always 1.');
                 label(policy, 'policy', 'Policy', oidName(oidOf(policy)), 'The rules the timestamping authority says it followed.');
                 algorithm(imprint?.children?.[0], 'hashAlgorithm', 'Hash algorithm');
                 const hashed = imprint?.children?.[1];
                 label(hashed, 'hashedMessage', 'Hash stamped', hashed ? hexText(data, hashed.contentAt, hashed.end) : undefined, 'The hash of the signature it stamps.');
                 label(imprint, 'messageImprint', 'What it stamped');
-                label(serial, 'serialNumber', 'Serial number', serial?.tag === INTEGER ? integerHex(data, serial) : undefined);
+                label(serial, 'serialNumber', 'Serial number', serial?.tag === INTEGER ? integerHex(data, serial) : undefined, 'The number the authority gave this stamp, different for each.');
                 label(genTime, 'genTime', 'When', at, 'When the timestamping authority says it stamped it, by its own clock.');
                 for (const x of (tst.children ?? []).slice(5)) {
                     if (x.tag === SEQUENCE) label(x, 'accuracy', 'Accuracy', undefined, 'How far from the time it may be: seconds, milliseconds, microseconds.');
                     else if (x.tag === BOOLEAN) label(x, 'ordering', 'Ordering');
                     else if (x.tag === INTEGER) label(x, 'nonce', 'Nonce', integerHex(data, x), 'A number from the request, to match the answer to it.');
                     else if (x.tag === 0xa0) generalNames(x, 'tsa', 'Timestamping authority');
-                    else if (x.tag === 0xa1) label(x, 'extensions', 'Extensions');
+                    else if (x.tag === 0xa1) label(x, 'extensions', 'Extensions', undefined, 'More about the stamp, in the form a certificate’s extensions have.');
                 }
                 label(tst, 'TSTInfo', 'Timestamp information', at);
             }
             label(eContent, undefined, 'Timestamp information', timestamp?.at, 'TSTInfo’s DER, inside an OCTET STRING.');
-        } else if (eContent?.tag === OCTET_STRING) label(eContent, undefined, 'Data', bytesLabel(eContent.end - eContent.contentAt));
+        } else if (eContent?.tag === OCTET_STRING) label(eContent, undefined, 'Data', bytesLabel(eContent.end - eContent.contentAt), 'What was signed, as it is.');
         // Then [0] certificates, [1] revocation lists, and the signers.
         const rest = sd.children.slice(3);
         const certs = rest.find((x) => x.tag === 0xa0);
         const start = certificates.length;
         for (const c of certs?.children ?? []) {
+            if (c.tag === 0xa1 || c.tag === 0xa2) {
+                readAttributeCertificate(c);
+                continue;
+            }
             const read = readCertificate(c, certificates.length + 1);
             if (read) certificates.push(read);
         }
@@ -851,9 +926,12 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
                 else value = n <= 32 ? hexText(data, t.contentAt, t.end, true) : bytesLabel(n);
             }
         }
+        // A value that holds others says how many, when there's nothing closer to say.
+        else value ??= `${t.children.length} ${t.children.length === 1 ? 'value' : 'values'}`;
+        const note = l?.note ?? (universal ? TYPE_NOTES[kind] : undefined) ?? OTHER_TYPE_NOTE;
         const problem = derProblem(data, t);
         if (problem) derSaid.push(`${l?.name ?? tagName(t.tag)} at ${t.at.toLocaleString('en-US')} ${problem}.`);
-        const whole: Field = { ...field(l?.name ?? tagName(t.tag), t.at, t.end - t.at, value, l?.note, l?.term ?? tagName(t.tag), raw) };
+        const whole: Field = { ...field(l?.name ?? tagName(t.tag), t.at, t.end - t.at, value, note, l?.term ?? tagName(t.tag), raw) };
         if (--budget < 0) return whole;
         const lengthSize = t.contentAt - t.at - 1;
         const long = lengthSize > 1;
@@ -886,7 +964,7 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
         const children: Field[] = [tag, length];
         if (t.children) children.push(...t.children.map(toField));
         else if (n) {
-            const contents = field('Contents', t.contentAt, n, value, undefined, 'contents octets', raw);
+            const contents = field('Contents', t.contentAt, n, value, contentsNote(t.tag), 'contents octets', raw);
             const encapsulatedTlv = inner.get(t);
             if (t.tag === BIT_STRING) {
                 contents.children = [
@@ -903,7 +981,14 @@ export function readSignature(data: Uint8Array, at: number, end: number): Signat
                         ? [
                               encapsulatedTlv
                                   ? toField(encapsulatedTlv)
-                                  : field('Bits', t.contentAt + 1, n - 1, n - 1 <= 32 ? hexText(data, t.contentAt + 1, t.end, true) : bytesLabel(n - 1), undefined, 'bits'),
+                                  : field(
+                                        'Bits',
+                                        t.contentAt + 1,
+                                        n - 1,
+                                        n - 1 <= 32 ? hexText(data, t.contentAt + 1, t.end, true) : bytesLabel(n - 1),
+                                        'The bits themselves, the first in the top of the first byte.',
+                                        'bits'
+                                    ),
                           ]
                         : []),
                 ];
