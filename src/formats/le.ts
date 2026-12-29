@@ -42,7 +42,14 @@ const parser: FormatParser = {
         return {
             title: `${lin.what} (${lin.kind})`,
             summary: lin.summary,
-            fields: fillGaps(data, [...parts, ...lin.fields], 0, Math.min(end, data.length), 'Not pointed to'),
+            fields: fillGaps(
+                data,
+                [...parts, ...lin.fields],
+                0,
+                Math.min(end, data.length),
+                'Not pointed to',
+                'Nothing in the headers says what this is. It may be padding up to where the next part starts, or left over from the linker.'
+            ),
             entries: lin.entries.length ? lin.entries : undefined,
             preview: lin.rows.length
                 ? {

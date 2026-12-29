@@ -461,7 +461,12 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'each segment’s relocations are one block, not listed',
         against: 'TD’s and RA’s installers, Dune II’s icons',
     },
-    le: { depth: 'solid', checked: 'real files', reads: 'LE and LX: every header field, object, page and fixup', against: 'TD’s and Counterstrike’s DOS/4GW programs' },
+    le: {
+        depth: 'solid',
+        checked: 'real files',
+        reads: 'LE and LX: every header field, object, page, name and entry point, and each fixup record part by part',
+        against: 'the addresses linkers left in the pages of DOS/4GW programs and OS/2 drivers (66,414 fixups), and 82 real programs and drivers',
+    },
     dos16m: { depth: 'solid', checked: 'real files', reads: 'DOS/16M’s modules: every header field, the segments, and the places in them to correct', against: 'TD’s and Counterstrike’s' },
     mz: {
         depth: 'solid',

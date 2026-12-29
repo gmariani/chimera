@@ -323,7 +323,8 @@ export function readDos16m(data: Uint8Array, from: number, stem: string, { alone
                 ],
                 at,
                 to,
-                'Not pointed to'
+                'Not pointed to',
+                'Nothing in the headers says what this is. It may be padding up to where the next part starts, or left over from the linker.'
             );
             fields.push({
                 name: 'Bound program',
