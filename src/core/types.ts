@@ -411,6 +411,8 @@ export interface ParseContext {
      * map's tiles, or the mission INI next to a map.
      */
     find?(name: string): Companion[];
+    /** The file it was opened from, and which entry of it this is (its label): for a part that can only be read with the rest. */
+    inside?: { name: string; data: Uint8Array; entry: string };
 }
 
 export interface Companion {
@@ -448,5 +450,7 @@ export interface FormatDescriptor {
     thumbnail?: boolean;
     /** Its preview plays sound, worth a play button in a list of files. */
     sound?: boolean;
+    /** Its files are parts of another, read with the rest of it: opening one brings the file it's in along (see ParseContext.inside). */
+    partOf?: boolean;
     load(): Promise<FormatParser>;
 }

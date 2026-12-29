@@ -218,18 +218,22 @@ function artColor(v: number): string {
     return css;
 }
 
-/** Reads the drawing records in `data` from `from` to `to`; `r` holds the fields made and where they're placed. */
-/** A picture a drawing keeps elsewhere: in Word, in the WordDocument stream. */
+/** A picture a drawing keeps elsewhere: in Word, in the WordDocument stream; in PowerPoint, in the Pictures stream. */
 export interface DelayedPicture {
     at: number;
     size: number;
 }
 
-export function readOfficeArt(data: Uint8Array, from: number, to: number, budget: Budget, shift = 0, pictures: ArtPicture[] = [], delayed: DelayedPicture[] = []): Field[] {
-    return records(new FieldReader(data, from, shift), to, budget, Object.assign(pictures, { delayed }), 0);
+/** What reads the records whose contents are the program's own: a shape's place, its text, its data. Returns what it says. */
+export type ArtClient = (r: FieldReader, type: 0xf00d | 0xf010 | 0xf011, end: number) => string | undefined;
+const CLIENT = new Set([0xf00d, 0xf010, 0xf011]);
+
+/** Reads the drawing records in `data` from `from` to `to`. */
+export function readOfficeArt(data: Uint8Array, from: number, to: number, budget: Budget, shift = 0, pictures: ArtPicture[] = [], delayed: DelayedPicture[] = [], client?: ArtClient): Field[] {
+    return records(new FieldReader(data, from, shift), to, budget, Object.assign(pictures, { delayed, client }), 0);
 }
 
-type Found = ArtPicture[] & { delayed?: DelayedPicture[] };
+type Found = ArtPicture[] & { delayed?: DelayedPicture[]; client?: ArtClient };
 
 /** Whether a drawing record starts at `at`: its number is in the drawings' range. */
 export const isOfficeArt = (data: Uint8Array, at: number) => at + 8 <= data.length && data[at + 3] === 0xf0 && data[at + 2] < 0x2b;
@@ -254,6 +258,11 @@ function records(r: FieldReader, to: number, budget: Budget, pictures: Found, de
             known?.[0],
             () => {
                 header(r, type);
+                if (pictures.client && CLIENT.has(type)) {
+                    const says = pictures.client(r, type as 0xf00d, end);
+                    if (r.at < end) r.bytes('The rest', undefined, end - r.at, 'More of the record than this app reads.');
+                    return says;
+                }
                 // A container's records may go on in the program's next record: what's here is read.
                 if (container && known && depth < DEEPEST && type !== 0xf11a && type !== 0xf11e) {
                     const inside = records(r, end, budget, pictures, depth + 1);
@@ -264,9 +273,11 @@ function records(r: FieldReader, to: number, budget: Budget, pictures: Found, de
                 if (r.at < end) r.bytes(known ? 'The rest' : 'Contents', undefined, end - r.at, known ? 'More of the record than this app reads.' : 'A record this app doesn’t know.');
                 return says;
             },
-            known?.[2]
+            known?.[2] ?? 'A record this app doesn’t know.'
         );
-        if (f) budget.take({ ...f, children: f.children?.filter((c) => !c.term?.startsWith('OfficeArt')) });
+        // What a container holds was counted as it was read, and so was what the program's own reader made.
+        const counted = pictures.client && CLIENT.has(type) ? f?.children?.slice(0, 3) : f?.children?.filter((c) => !c.term?.startsWith('OfficeArt'));
+        if (f) budget.take({ ...f, children: counted });
         r.at = Math.max(end, start + 8);
     }
     if (r.at < to) r.bytes('Left over', undefined, to - r.at, 'Too short to be a drawing record.');
@@ -303,7 +314,7 @@ function atom(r: FieldReader, type: number, end: number, budget: Budget, picture
             r.u32('Drawings', 'cdgSaved', { note: 'How many drawings there are.' });
             for (let i = 1; i < clusters && room() >= 8; i++) {
                 if (i > 200) {
-                    r.bytes('More blocks', 'Rgidcl', Math.min(room(), (clusters - i) * 8));
+                    r.bytes('More blocks', 'Rgidcl', Math.min(room(), (clusters - i) * 8), 'More blocks of shape numbers, too many to list.');
                     break;
                 }
                 r.group(
@@ -328,7 +339,7 @@ function atom(r: FieldReader, type: number, end: number, budget: Budget, picture
             const size = r.u32('Picture’s size', 'size', { note: 'How many bytes the picture’s record takes.', show: bytesLabel });
             const uses = r.u32('Used by', 'cRef', { note: 'How many shapes use it. 0 leaves an empty place in the list.', show: (v) => plural(v, 'shape') });
             const delay = r.u32('Place', 'foDelay', {
-                note: 'Where the picture is when it isn’t here: in Word, in the WordDocument stream. 0xFFFFFFFF when there’s none.',
+                note: 'Where the picture is when it isn’t here: in Word, in the WordDocument stream; in PowerPoint, in the Pictures stream. 0xFFFFFFFF when there’s none.',
                 show: (v) => (v === 0xffffffff ? 'None' : n(v)),
             });
             r.u8('Unused', 'unused1', { note: 'Ignored.' });
@@ -381,6 +392,34 @@ function atom(r: FieldReader, type: number, end: number, budget: Budget, picture
             if (room() === 18) return cellAnchor(r);
             if (room() === 4) r.i32('Place', 'clientAnchor', { note: 'In Word: where the shape is in the document’s list of shapes, or a mark that it goes in the text.' });
             return undefined;
+        case 0xf012:
+            if (room() < 24) return undefined;
+            r.u32('Rule', 'ruid', { note: 'The rule’s own number.' });
+            r.u32('First shape', 'spidA', { note: 'The number of the shape the connector starts at.' });
+            r.u32('Second shape', 'spidB', { note: 'The number of the shape it ends at.' });
+            r.u32('Connector', 'spidC', { note: 'The number of the shape that is the connector.' });
+            r.i32('Place on the first', 'cptiA', { note: 'Which of the first shape’s connection points it’s at, from 0; -1 for none.' });
+            r.i32('Place on the second', 'cptiB', { note: 'Which of the second shape’s connection points it’s at, from 0; -1 for none.' });
+            return undefined;
+        case 0xf014:
+        case 0xf017:
+            if (room() < 8) return undefined;
+            r.u32('Rule', 'ruid', { note: 'The rule’s own number.' });
+            r.u32('Shape', 'spid', { note: 'The number of the shape the rule is for.' });
+            return undefined;
+        case 0xf118:
+            for (let i = 1; i <= instance && room() >= 4 && i <= 1000; i++)
+                r.group(
+                    `Regrouping ${n(i)}`,
+                    'OfficeArtFRIT',
+                    () => {
+                        const id = r.u16('New number', 'fridNew', { note: 'The last number given to the group.' });
+                        const old = r.u16('Old number', 'fridOld', { note: 'The number the group had before; 0 for none.' });
+                        return old ? `${n(id)}, before ${n(old)}` : n(id);
+                    },
+                    'A group that was ungrouped, by the numbers it had.'
+                );
+            return plural(instance, 'regrouping');
         case 0xf00d:
             if (room() === 4)
                 r.u32('Text', 'clienttextbox', {
@@ -432,14 +471,35 @@ export function columnName(i: number): string {
 }
 
 /** A list of properties: 6 bytes each, then the data of those too big for their 4. */
+/** The properties whose data is a list (IMsoArray): points, formulas, colors along a gradient, dashes, wrapping outlines. */
+const LISTS = new Set([0x145, 0x146, 0x151, 0x152, 0x155, 0x156, 0x157, 0x197, 0x1cf, 0x1d9, 0x383]);
+
+/** A property's list. Office leaves the 6 bytes that say how long it is out of the size it gives for some. */
+function list(r: FieldReader, end: number, name: string, term: string, size: number): void {
+    const each = r.u16At(r.at + 4) === 0xfff0 ? 4 : r.u16At(r.at + 4);
+    const items = r.u16At(r.at) * each;
+    const stop = items === size && r.at + size + 6 <= end ? r.at + size + 6 : r.at + size;
+    r.group(
+        name,
+        term,
+        () => {
+            const count = r.u16('Items', 'nElems', { note: 'How many items the list has.' });
+            r.u16('Room for', 'nElemsAlloc', { note: 'How many items the program had made room for.' });
+            r.u16('Item’s size', 'cbElem', { note: 'How many bytes each item takes. 0xFFF0 stands for 4, each half the size it was made from.', show: (v) => bytesLabel(v === 0xfff0 ? 4 : v) });
+            if (r.at < stop) r.bytes('Items', 'data', stop - r.at, 'The items, one after another.');
+            return plural(count, 'item');
+        },
+        'The property’s data, a list: too long to fit in its place in the list of properties.'
+    );
+}
+
 function properties(r: FieldReader, end: number, count: number, budget: Budget): string {
     const own = budget.list();
-    let extra = r.at + count * 6;
     let shown = 0;
-    const later: { name: string; term: string; size: number; text: boolean }[] = [];
+    const later: { name: string; term: string; size: number; text: boolean; list: boolean }[] = [];
     for (let i = 0; i < count && r.at + 6 <= end; i++) {
         if (!own.open) {
-            r.bytes('More properties', 'fopt', Math.min(end - r.at, (count - i) * 6));
+            r.bytes('More properties', 'fopt', Math.min(end - r.at, (count - i) * 6), 'More of the shape’s properties, too many to list.');
             break;
         }
         const id = r.u16At(r.at);
@@ -492,13 +552,12 @@ function properties(r: FieldReader, end: number, count: number, budget: Budget):
         if (f) own.take(f);
         if (f) budget.take(f);
         shown++;
-        if (complex && value) later.push({ name, term: term ? `${term}_complex` : 'complexData', size: value, text: kind === 'text' });
+        if (complex && value) later.push({ name, term: term ? `${term}_complex` : 'complexData', size: value, text: kind === 'text', list: LISTS.has(id & 0x3fff) });
     }
-    extra = Math.max(extra, r.at);
-    r.at = Math.min(extra, end);
     for (const c of later) {
         if (r.at + c.size > end || c.size > end) break;
         if (c.text) r.utf16(`${c.name}: its text`, c.term, c.size >> 1, 'The property’s text, in UTF-16: too long to fit in its place in the list.');
+        else if (c.list && c.size >= 6) list(r, end, `${c.name}: its data`, c.term, c.size);
         else r.bytes(`${c.name}: its data`, c.term, c.size, 'The property’s data: too long to fit in its place in the list.');
         if (c.text && c.size & 1) r.bytes('Padding', undefined, 1);
     }

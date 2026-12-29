@@ -69,10 +69,10 @@ describe('compound files', () => {
             ['Entry 7: unused', 'unused'],
         ]);
         expect(r.entries!.map((e) => [e.label, e.size, e.format])).toEqual([
-            ['WordDocument', 4608, undefined],
-            ['[1]CompObj', 110, undefined],
+            ['WordDocument', 4608, 'ole-stream'],
+            ['[1]CompObj', 110, 'ole-stream'],
             ['[5]SummaryInformation', summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 6.0').length, 'ole-properties'],
-            ['ObjectPool/_1234/[1]Ole', 20, undefined],
+            ['ObjectPool/_1234/[1]Ole', 20, 'ole-stream'],
         ]);
         // Each stream's bytes, at the place its first sector is.
         const word = r.entries![0];

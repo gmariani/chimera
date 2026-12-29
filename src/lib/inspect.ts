@@ -22,6 +22,8 @@ export interface OpenFile {
      * and its picture): looked in first, before the files in use.
      */
     beside?: { name: string; data: Uint8Array }[];
+    /** The file it came from and which entry of it this is, for a format whose files are parts of another (a document's stream). */
+    inside?: { name: string; data: Uint8Array; entry: string };
 }
 
 export type ParseState =
@@ -103,7 +105,7 @@ export function useParsed(file: OpenFile, names: readonly string[], { version, n
         // Each read is dropped only by its own cleanup (the file or what it's read with changing, or the page going).
         let canceled = false;
         setState((s) => (s.status === 'ready' && read.file === file ? s : { status: 'loading', since: Date.now() }));
-        engine.inspect(file.data, { name: file.knownName, shownName: file.name, as: file.as, hint: file.hint, near, beside: file.beside }).then(
+        engine.inspect(file.data, { name: file.knownName, shownName: file.name, as: file.as, hint: file.hint, near, beside: file.beside, inside: file.inside }).then(
             (inspection) => {
                 if (canceled) return;
                 kept.set(file, { names, near, generation, version: watched, inspection });
@@ -149,8 +151,15 @@ export function typeEntries(entries: Entry[], formats?: string[]): TypedEntry[] 
     });
 }
 
-/** An entry to open; with the archive's other entries, those beside it, when its format uses other files. */
-export function openEntry({ entry, format, fileName }: TypedEntry, all?: TypedEntry[]): OpenFile {
+/** An entry to open; with the archive's other entries, those beside it, when its format uses other files, and with the archive itself when it's read as a part of it. */
+export function openEntry({ entry, format, fileName }: TypedEntry, all?: TypedEntry[], archive?: { name: string; data: Uint8Array }): OpenFile {
     const beside = format.companions && all ? all.filter((t) => t.entry !== entry && t.entry.name).map((t) => ({ name: t.entry.name!, data: t.entry.data })) : undefined;
-    return { name: fileName, knownName: entry.name, data: entry.data, ...(format !== RAW ? { hint: format.id } : {}), ...(beside?.length ? { beside } : {}) };
+    return {
+        name: fileName,
+        knownName: entry.name,
+        data: entry.data,
+        ...(format !== RAW ? { hint: format.id } : {}),
+        ...(beside?.length ? { beside } : {}),
+        ...(format.partOf && archive ? { inside: { ...archive, entry: entry.label } } : {}),
+    };
 }

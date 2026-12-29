@@ -43,10 +43,16 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
         if ('blob' in ref) store.set(ref.key, await readBlob(ref.blob));
         else if ('parent' in ref) await readAhead(ref.parent);
     };
-    const refsOf = (r: Request): (DataRef | undefined)[] => ['data' in r ? r.data : undefined, ...('beside' in r ? (r.beside ?? []).map((b) => b.data) : [])];
+    const refsOf = (r: Request): (DataRef | undefined)[] => [
+        'data' in r ? r.data : undefined,
+        ...('beside' in r ? (r.beside ?? []).map((b) => b.data) : []),
+        'inside' in r ? r.inside?.data : undefined,
+    ];
 
     /** Bytes of the worker's own, to send with a key so the page can send them back as one. */
-    const own = (bytes: Uint8Array) => {
+    const own = (part: Uint8Array) => {
+        // Only the bytes in view: a message copies the whole buffer they're in, for each of them.
+        const bytes = part.byteLength === part.buffer.byteLength ? part : part.slice();
         const key = nextKey--;
         store.set(key, bytes);
         return { key, bytes };
@@ -108,7 +114,11 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
                 const beside = (r.beside ?? []).map((b) => ({ name: b.name.replace(/^.*[\\/]/, '').toLowerCase(), data: b.data }));
                 const besideSource = 'beside it, in the archive it came from';
                 const find = (name: string) => [...beside.filter((b) => b.name === name.toLowerCase()).map((b) => ({ data: resolve(b.data), source: besideSource })), ...library.find(name, r.near)];
-                const found = await inspect(data, { name: r.name, names: library.names, find }, { as: r.as, hint: r.hint, shownName: r.shownName });
+                const found = await inspect(
+                    data,
+                    { name: r.name, names: library.names, find, inside: r.inside && { ...r.inside, data: resolve(r.inside.data) } },
+                    { as: r.as, hint: r.hint, shownName: r.shownName }
+                );
                 const { entries, preview, ...parsed } = found.parsed;
                 const result: WireInspection = {
                     ...parsed,

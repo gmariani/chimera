@@ -448,6 +448,7 @@ export const FORMATS: FormatDescriptor[] = [
         load: parserOf(() => import('./tnef')),
     },
     { id: 'ole-properties', name: 'Document properties (OLE property set)', extensions: ['bin'], sniff: () => false, byNameAlone: false, load: parserOf(() => import('./cfb/properties')) },
+    { id: 'ole-stream', name: 'Document stream (OLE)', extensions: ['bin'], sniff: () => false, byNameAlone: false, partOf: true, load: parserOf(() => import('./cfb/stream')) },
     { id: 'vba-dir', name: 'Macro project directory (VBA dir stream)', extensions: ['bin'], sniff: () => false, byNameAlone: false, load: parserOf(() => import('./cfb/vba-dir')) },
     { id: 'rtpatch', name: 'RTPatch patch (RTP)', extensions: ['rtp'], sniff: sniffRtPatch, load: parserOf(() => import('./rtpatch')) },
     { id: 'winhelp', name: 'Windows Help file (HLP)', extensions: ['hlp', 'ann', 'gid', 'mvb'], sniff: sniffWinHelp, load: parserOf(() => import('./winhelp')) },

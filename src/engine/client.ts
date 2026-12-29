@@ -295,12 +295,38 @@ export class Engine {
 
     async inspect(
         data: Uint8Array,
-        { name, shownName, as, hint, near, beside }: { name: string | null; shownName: string; as?: string; hint?: string; near?: string; beside?: { name: string; data: Uint8Array }[] }
+        {
+            name,
+            shownName,
+            as,
+            hint,
+            near,
+            beside,
+            inside,
+        }: {
+            name: string | null;
+            shownName: string;
+            as?: string;
+            hint?: string;
+            near?: string;
+            beside?: { name: string; data: Uint8Array }[];
+            inside?: { name: string; data: Uint8Array; entry: string };
+        }
     ): Promise<UiInspection> {
         const generation = this.generation;
         const wire = await this.request<'inspect'>(
             `Reading ${shownName}${as ? ` as ${formatOf(as).name}` : ''}`,
-            () => ({ op: 'inspect', data: this.ref(data), name, shownName, as, hint, near, beside: beside?.map((b) => ({ name: b.name, data: this.ref(b.data) })) }),
+            () => ({
+                op: 'inspect',
+                data: this.ref(data),
+                name,
+                shownName,
+                as,
+                hint,
+                near,
+                beside: beside?.map((b) => ({ name: b.name, data: this.ref(b.data) })),
+                inside: inside && { ...inside, data: this.ref(inside.data) },
+            }),
             this.poisonKey(data, as)
         );
         return this.fromWire(wire, data, generation);

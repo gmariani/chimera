@@ -252,6 +252,7 @@ export function Inspector({
                                     <Guard what='contents list'>
                                         <ContentsTab
                                             archiveName={file.name}
+                                            archive={file.data}
                                             entries={parsed.entries}
                                             formats={state.status === 'ready' ? state.entryFormats : []}
                                             names={names}

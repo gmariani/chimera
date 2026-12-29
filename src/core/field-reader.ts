@@ -193,7 +193,7 @@ export class FieldReader {
             const value = says ? says(v) : set.length ? glimpse(set.join(', '), 100) : parts.every((p) => p[1] === 1 && !p[5]) ? 'None set' : h(v, size * 2);
             const other = (v & ~known) >>> 0;
             if (other) children.push(field('Other bits', at, size, h(other, size * 2), 'Bits with no known meaning.'));
-            this.push({ ...field(name, at, size, value, note, term, h(v, size * 2)), children });
+            this.push({ ...field(name, at, size, value, note, term, h(v, size * 2)), children: children.length ? children : undefined });
         }
         this.at += size;
         return v;
@@ -201,8 +201,9 @@ export class FieldReader {
 
     /** `chars` characters of UTF-16. */
     utf16(name: string, term: string | undefined, chars: number, note?: string): string {
+        if (chars <= 0) return '';
         const text = wideText(this.data.subarray(this.at, this.at + chars * 2));
-        if (!this.quiet && chars > 0) this.push(field(name, this.at + this.shift, chars * 2, glimpse(text) || '(empty)', note, term));
+        if (!this.quiet) this.push(field(name, this.at + this.shift, chars * 2, glimpse(text.replace(/\0+$/, '')) || '(empty)', note, term));
         this.at += chars * 2;
         return text;
     }
@@ -226,9 +227,10 @@ export class FieldReader {
         return text;
     }
 
-    /** Bytes as they are, said by size. */
+    /** Bytes as they are, said by size. A size under 0, from a part that's already past its end, reads nothing. */
     bytes(name: string, term: string | undefined, size: number, note?: string): void {
-        if (!this.quiet && size > 0) this.push(field(name, this.at + this.shift, size, bytesLabel(size), note, term));
+        if (size <= 0) return;
+        if (!this.quiet) this.push(field(name, this.at + this.shift, size, bytesLabel(size), note, term));
         this.at += size;
     }
 

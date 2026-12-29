@@ -1,11 +1,13 @@
 import { Bytes, bytesLabel, field, fileTime, guid, hex } from '../../core/bytes';
 import { Budget, glimpse } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
-import type { Entry, Field, FormatParser, Preview } from '../../core/types';
+import type { Entry, Field, FormatParser, ParseContext, Parsed, Preview } from '../../core/types';
+import { detect } from '../index';
 import { readWorkbook, type Workbook, workbookEntries, workbookPreviews, workbookSummary } from './excel';
 import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
 import { isOleStream, readOleStream } from './ole-fields';
 import { type Piece, place } from './place';
+import { type Presentation, readPresentation } from './ppt';
 import { decoder, readPropertySets } from './properties';
 import { sniffCfb } from './sniff';
 import { readVbaProject, type VbaProject } from './vba';
@@ -76,8 +78,24 @@ const CLASSES: Record<string, string> = {
     '{64818D10-4F9B-11CF-86EA-00AA00B929E8}': 'PowerPoint presentation',
 };
 
-const parser: FormatParser = {
-    parse(data, context) {
+/** A stream explained, and what it holds that can be shown or taken out by itself. */
+export interface StreamView {
+    data: Uint8Array;
+    layout: StreamLayout;
+    summary?: [string, string][];
+    items?: { title: string; preview: Preview }[];
+    /** Their offsets are the stream's. */
+    entries?: Entry[];
+    warnings?: string[];
+    alerts?: string[];
+}
+
+const parser = {
+    /**
+     * `project` is for the macro project a presentation keeps in it, a compound file too: only one is followed.
+     * `views` gets the streams explained, by their entries' labels, for opening one by itself (stream.ts).
+     */
+    parse(data: Uint8Array, context: ParseContext, { project: inside = false, views }: { project?: boolean; views?: Map<string, StreamView> } = {}): Parsed {
         if (!sniffCfb(data)) throw new Error('This isn’t a compound file: it doesn’t start with D0 CF 11 E0 A1 B1 1A E1 and a header for version 3 or 4, with 512- or 4,096-byte sectors.');
         const b = new Bytes(data);
         const warnings: string[] = [];
@@ -351,7 +369,12 @@ const parser: FormatParser = {
             );
 
         // What the file holds.
-        const byPath = new Map([...streams].map(([e, s]) => [e.path, s.data]));
+        // A damaged or doctored directory can have two streams by one name. The one read is what a program would open: the
+        // first in the tree, and one outside it only when the tree has none.
+        const byName = new Map<string, DirEntry>();
+        for (const e of [...streams.keys()].sort((a, b) => Number(b.reached) - Number(a.reached))) if (!byName.has(e.path)) byName.set(e.path, e);
+        const isRead = (e: DirEntry) => byName.get(e.path) === e;
+        const byPath = new Map([...streams].filter(([e]) => isRead(e)).map(([e, s]) => [e.path, s.data]));
         const list: Entry[] = [];
         for (const [e, s] of streams) {
             const label = e.reached ? e.path : `(not in the tree) ${shown(e.name)}`;
@@ -370,11 +393,13 @@ const parser: FormatParser = {
         const info: Record<string, string> = {};
         // Streams explained, by path. Their fields share one budget.
         const layouts = new Map<string, StreamLayout>();
+        /** What the streams show by themselves, by path. */
+        const shows = new Map<string, Omit<StreamView, 'data' | 'layout'>>();
         const budget = new Budget();
         // The code page 8-bit text is in, as the summary information says.
         let codePage = 1252;
         for (const name of ['[5]SummaryInformation', '[5]DocumentSummaryInformation']) {
-            const e = [...streams.keys()].find((x) => x.path === name);
+            const e = byName.get(name);
             const stream = e && streams.get(e)?.data;
             if (!e || !stream) continue;
             try {
@@ -399,7 +424,7 @@ const parser: FormatParser = {
         for (const key of ['Title', 'Subject', 'Author', 'Last saved by', 'Company', 'Created', 'Last saved', 'Program', 'Template', 'Security']) if (info[key]) summary.push([key, info[key]]);
 
         // What OLE keeps beside each embedded or linked object: what made it, where a link leads, its own data, its picture.
-        const byName = new Map(entries.map((e) => [e.path, e]));
+        const folders = new Map(entries.map((e) => [e.path, e]));
         const ansi = decoder(codePage);
         const objectKinds = new Map<string, string>();
         const links: string[] = [];
@@ -407,9 +432,9 @@ const parser: FormatParser = {
             const name = shown(e.name);
             if (!isOleStream(name)) continue;
             const folder = e.path.slice(0, Math.max(0, e.path.length - name.length - 1));
-            const o = readOleStream(name, s.data, folder ? byName.get(folder)?.clsid : root.clsid, (bytes) => ansi.decode(bytes));
+            const o = readOleStream(name, s.data, folder ? folders.get(folder)?.clsid : root.clsid, (bytes) => ansi.decode(bytes));
             if (!o) continue;
-            if (budget.open) layouts.set(e.path, o.layout);
+            if (budget.open && isRead(e)) layouts.set(e.path, o.layout);
             budget.take(...o.layout.fields);
             warnings.push(...o.problems.map((p) => `In “${e.path}”: ${p}`));
             if (o.kind) objectKinds.set(folder, o.kind);
@@ -452,12 +477,13 @@ const parser: FormatParser = {
         // Workbooks: the file's own, and any embedded in it.
         let workbook: Workbook | null = null;
         for (const [e, s] of streams) {
-            if (!e.reached || (e.name !== 'Workbook' && e.name !== 'Book')) continue;
+            if (!e.reached || !isRead(e) || (e.name !== 'Workbook' && e.name !== 'Book')) continue;
             const w = readWorkbook(s.data, budget);
             if (!w) continue;
             layouts.set(e.path, w.layout);
             const own = e.path === e.name;
             warnings.push(...w.problems.map((p) => (own ? p : `In “${e.path}”: ${p}`)));
+            shows.set(e.path, { summary: workbookSummary(w), items: workbookPreviews(w), entries: workbookEntries(w, (at) => at, ''), warnings: w.problems });
             readable.push(...workbookEntries(w, (at) => placeOf(e, at), own ? '' : `${e.path}: `));
             // A file saved for both Excel 95 and 97 has a stream for each: the newer one is shown.
             if (own && (!workbook || e.name === 'Workbook')) workbook = w;
@@ -467,7 +493,7 @@ const parser: FormatParser = {
         // Word documents: the file's own, and any embedded in it.
         const entryOf = new Map([...streams.keys()].map((e) => [e.path, e]));
         for (const [e, s] of streams) {
-            if (!e.reached || e.name !== 'WordDocument' || s.data.length < 32) continue;
+            if (!e.reached || !isRead(e) || e.name !== 'WordDocument' || s.data.length < 32) continue;
             const folder = e.path.slice(0, e.path.length - e.name.length);
             // Which table stream is the document's: the FIB's fWhichTblStm says.
             const tableName = `${folder}${(s.data[0x0b] & 2) === 2 ? '1Table' : '0Table'}`;
@@ -477,11 +503,59 @@ const parser: FormatParser = {
             if (!w) continue;
             for (const [name, layout] of w.layouts) layouts.set(name === 'WordDocument' ? e.path : name.startsWith(folder) ? name : `${folder}${name}`, layout);
             warnings.push(...w.problems.map((p) => (own ? p : `In “${e.path}”: ${p}`)));
+            const part = (stream: string): Entry[] => w.pictures.filter((p) => p.stream === stream).map((p) => ({ name: p.name, label: p.name, offset: p.at, size: p.data.length, data: p.data }));
+            shows.set(e.path, { items: own && word?.text ? [{ title: 'Text', preview: { kind: 'text', text: word.text } }] : [], entries: part('WordDocument'), warnings: w.problems });
+            for (const name of [tableName, 'Data']) shows.set(name === 'Data' ? `${folder}Data` : name, { entries: part(name) });
             for (const p of w.pictures) {
                 const from = entryOf.get(p.stream === 'Data' || p.stream === 'WordDocument' ? `${folder}${p.stream}` : p.stream);
                 readable.push({ name: `${own ? '' : folder}${p.name}`, label: `${own ? '' : folder}${p.name}`, offset: from ? placeOf(from, p.at) : 0, size: p.data.length, data: p.data });
             }
         }
+
+        // Presentations: the file's own, and any embedded in it.
+        let deck: Presentation | null = null;
+        const alerts: string[] = [];
+        const deckMacros: Preview[] = [];
+        for (const [e, s] of streams) {
+            if (!e.reached || !isRead(e) || e.name !== 'PowerPoint Document') continue;
+            const folder = e.path.slice(0, e.path.length - e.name.length);
+            const own = folder === '';
+            const stream = (name: string) => byPath.get(`${folder}${name}`) ?? null;
+            const p = readPresentation(s.data, stream('Current User'), stream('Pictures'), stream('Text_Content'), budget);
+            if (!p) {
+                warnings.push(`${own ? 'Its' : `“${folder.slice(0, -1)}”’s`} PowerPoint Document stream doesn’t hold a presentation’s records.`);
+                continue;
+            }
+            const say = (text: string) => (own ? text : `In “${e.path}”: ${text}`);
+            for (const [name, layout] of p.layouts) layouts.set(`${folder}${name}`, layout);
+            warnings.push(...p.problems.map(say));
+            alerts.push(...p.alerts.map(say));
+            const offsetOf = (x: { stream: string; at: number }) => placeOf(entryOf.get(`${folder}${x.stream}`)!, x.at);
+            const part = (name: string): Entry[] => p.entries.filter((x) => x.stream === name).map((x) => ({ name: x.name, label: x.name, offset: x.at, size: x.data.length, data: x.data }));
+            const slides: { title: string; preview: Preview }[] = p.text ? [{ title: 'Slides’ text', preview: { kind: 'text', text: p.text } }] : [];
+            shows.set(e.path, { summary: p.summary, items: slides, entries: part('PowerPoint Document'), warnings: p.problems, alerts: p.alerts });
+            shows.set(`${folder}Pictures`, { entries: part('Pictures') });
+            for (const x of p.entries) readable.push({ name: `${folder}${x.name}`, label: `${folder}${x.name}`, offset: offsetOf(x), size: x.data.length, data: x.data });
+            if (own) {
+                deck = p;
+                summary.unshift(['PowerPoint', p.version]);
+                summary.push(...p.summary);
+            }
+            // Its macros are a compound file of their own, compressed in the stream.
+            if (!p.macros || inside) continue;
+            try {
+                const project = parser.parse(p.macros.data, { ...context, name: 'Macros.ole' }, { project: true });
+                warnings.push(...project.warnings.map((w) => (own && /^It (has|holds) macros/.test(w) ? w : `In its macros${own ? '' : ` (“${e.path}”)`}: ${w}`)));
+                if (own) summary.push(...project.summary.filter(([key]) => key === 'Macros'));
+                for (const x of project.entries ?? [])
+                    if (/\.(bas|cls)$/.test(x.label)) readable.push({ ...x, name: `${folder}Macros/${x.name}`, label: `${folder}Macros/${x.label}`, offset: offsetOf(p.macros) });
+                if (project.preview?.kind === 'stack') deckMacros.push({ kind: 'stack', items: project.preview.items.filter((x) => x.title.startsWith('Macros')) });
+            } catch (x) {
+                warnings.push(`It has macros, but the project they’re in can’t be read: ${x instanceof Error ? x.message : x}`);
+            }
+        }
+
+        if (byPath.has('PP40')) summary.push(['Slides', 'not shown: PowerPoint 4.0’s stream, PP40, is laid out differently, and isn’t read here']);
 
         // VBA projects: a VBA storage with a dir stream in it.
         const projects: VbaProject[] = [];
@@ -495,6 +569,7 @@ const parser: FormatParser = {
             vbaLayouts(project, byPath, layouts, budget);
             for (const source of project.sources) {
                 if (!source.bytes) continue;
+                shows.set(source.path, { items: [{ title: 'Source', preview: { kind: 'text', text: source.text.replace(/\r\n?/g, '\n') } }] });
                 const label = `${source.path}.${source.module.kind === 'procedural' ? 'bas' : 'cls'}`;
                 const from = list.find((l) => l.label === source.path);
                 readable.push({ name: label, label, offset: from?.offset ?? 0, size: source.bytes.length, data: source.bytes, format: 'text' });
@@ -566,6 +641,22 @@ const parser: FormatParser = {
                 const at = list.find((l) => l.label === `${b.path ? `${b.path}/` : ''}__substg1.0_10090102`);
                 readable.push({ name: 'body.rtf', label, offset: at?.offset ?? 0, size: b.rtf.length, data: b.rtf, format: 'rtf' });
             }
+        }
+
+        // Streams explained here open that way from Contents too, unless what one holds is a file of its own (a message's
+        // picture): the reader of that says more.
+        const streamAt = new Map(list.map((l) => [l.data, l]));
+        for (const [e, s] of streams) {
+            const layout = isRead(e) ? layouts.get(e.path) : undefined;
+            const entry = streamAt.get(s.data);
+            if (!layout || !entry || entry.format || !s.data.length) continue;
+            const kind = detect(s.data, null).id;
+            if (kind !== 'raw' && kind !== 'text' && !shows.has(e.path)) continue;
+            entry.format = 'ole-stream';
+            if (!views) continue;
+            const text = kind === 'text' || /__substg1\.0_[0-9A-F]{4}001[EF]$/.test(e.path);
+            const words = text ? (e.path.endsWith('001F') ? new TextDecoder('utf-16le') : ansi).decode(s.data).replace(/\r\n?/g, '\n') : '';
+            views.set(entry.label, { data: s.data, layout, items: words ? [{ title: 'Text', preview: { kind: 'text', text: words } }] : [], ...shows.get(e.path) });
         }
 
         const listedFat = fatSectors.slice(0, 109);
@@ -661,12 +752,12 @@ const parser: FormatParser = {
         ];
         const detailed = entries.length <= MOST_DETAILED;
         const PAST_MINI = 'The rest of the mini stream’s last sector, past the size the root gives it: not in use.';
-        const entryByLabel = new Map([...streams.keys()].map((e) => [`“${e.path}”`, e]));
+        const entryByLabel = new Map([...byName].map(([path, e]) => [`“${path}”`, e]));
         const slack = (a: number, z: number) =>
             field('Slack', a, z - a, bytesLabel(z - a), 'The rest of the stream’s last sector, after its end: not part of anything, and often zeros, though old data can be left here.');
         /** A stream's piece as a field: what the stream is, and the parts of it in this piece. */
         const streamPiece = (e: DirEntry, from: number, to: number, where: string): Field => {
-            const layout = layouts.get(e.path);
+            const layout = isRead(e) ? layouts.get(e.path) : undefined;
             const mine = (pieces.get(e) ?? []).flatMap((p) => {
                 const a = Math.max(from, p.fileAt);
                 const z = Math.min(to, p.fileAt + p.length);
@@ -783,14 +874,16 @@ const parser: FormatParser = {
                 (byPath.has('Workbook') || byPath.has('Book')
                     ? 'Excel workbook'
                     : byPath.has('PowerPoint Document')
-                      ? 'PowerPoint presentation'
-                      : msg
-                        ? messageTitle(msg.message.properties.find((p) => p.id === 0x001a)?.text ?? '')
-                        : projects.some((p) => p.path === 'VBA')
-                          ? 'Macro project (VBA)'
-                          : objectKinds.get('')
-                            ? `${glimpse(objectKinds.get('')!)} (compound file)`
-                            : 'Compound file (OLE)'));
+                      ? `PowerPoint presentation${deck ? ` (${deck.version})` : ''}`
+                      : byPath.has('PP40')
+                        ? 'PowerPoint presentation (PowerPoint 4.0)'
+                        : msg
+                          ? messageTitle(msg.message.properties.find((p) => p.id === 0x001a)?.text ?? '')
+                          : projects.some((p) => p.path === 'VBA')
+                            ? 'Macro project (VBA)'
+                            : objectKinds.get('')
+                              ? `${glimpse(objectKinds.get('')!)} (compound file)`
+                              : 'Compound file (OLE)'));
 
         const table: Preview = {
             kind: 'table',
@@ -804,13 +897,15 @@ const parser: FormatParser = {
         const items: { title: string; preview: Preview }[] = [];
         if (word && word.text !== null) items.push({ title: 'Text', preview: { kind: 'text', text: word.text } });
         if (workbook) items.push(...workbookPreviews(workbook));
+        if (deck?.text) items.push({ title: 'Slides’ text', preview: { kind: 'text', text: deck.text } });
+        for (const p of deckMacros) if (p.kind === 'stack') items.push(...p.items);
         if (msg) items.push(...messagePreviews(msg.message));
         for (const s of withCode) items.push({ title: `Macros: ${s.module.name}`, preview: { kind: 'text', text: s.text.replace(/\r\n?/g, '\n') } });
         items.push({ title: 'Streams', preview: table });
         const preview: Preview = items.length > 1 ? { kind: 'stack', items } : table;
-        return { title, summary, fields, preview, entries: [...readable, ...list], end, warnings };
+        return { title, summary, fields, preview, entries: [...readable, ...list], end, warnings, alerts };
     },
-};
+} satisfies FormatParser;
 
 function sectorName(s: number): string {
     if (s === END) return 'None (end of chain)';

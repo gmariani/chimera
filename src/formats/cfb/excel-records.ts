@@ -3,6 +3,7 @@ import { type BitPart, bitsOf, glimpse, h, n, numberText, plural, quoted } from 
 import { type Book, booleanOrError, cellName, type Cell, colorText, ERRORS, fontName, formatName, type RecordReader, rkNumber, type Value, valueText } from './excel-book';
 import { CHART_READERS } from './excel-charts';
 import { characters, choice, inches, nothing, number, passwordCheck, PATTERNS, points, READING, type RecordFields, rotation, rounded, TURNED, yes } from './excel-readers';
+import { encryptionHeader } from './crypto-header';
 import { columnName } from './office-art';
 
 /**
@@ -715,13 +716,7 @@ export const READERS: Record<number, RecordFields> = {
             r.u16('Password check', 'verificationBytes', { note: 'A 16-bit check of the password.', hex: true });
             return 'XOR obfuscation, weak enough to undo without the password';
         }
-        const major = r.u16('Major version', 'EncryptionVersionInfo.vMajor', { note: '1 for the older RC4 with a 40-bit key; 2 to 4 for the Windows CryptoAPI.' });
-        r.u16('Minor version', 'EncryptionVersionInfo.vMinor', { note: 'Always 1 with the older RC4; 2 with the CryptoAPI.' });
-        if (major !== 1) return 'RC4, by the Windows CryptoAPI';
-        r.bytes('Salt', 'Salt', 16, 'Random bytes mixed with the password to make the key.');
-        r.bytes('Verifier, encrypted', 'EncryptedVerifier', 16, 'Random bytes, encrypted. The right password turns them into bytes that match the hash after.');
-        r.bytes('Verifier’s hash, encrypted', 'EncryptedVerifierHash', 16, 'An MD5 hash of the verifier, encrypted.');
-        return 'RC4, with a 40-bit key';
+        return encryptionHeader(r, r.end);
     },
     49: (r) => {
         const height = r.twips('Height', 'dyHeight', 'How big the font is.');

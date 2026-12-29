@@ -322,11 +322,11 @@ export const SCORECARDS: Record<string, Scorecard> = {
     cfb: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text and every structure of their streams; Excel 5.0 to 2003 workbooks record by record, their sheets and pictures; VBA macros’ source, and every stream of a VBA project field by field (dir, PROJECT and its protection, PROJECTwm, _VBA_PROJECT, modules); embedded and linked objects’ streams (CompObj, Ole and its monikers, Ole10Native, OlePres, ObjInfo), their packaged files and pictures; Outlook messages’ properties, attachments and RTF bodies',
+        reads: 'versions 3 and 4: every sector, chain and directory entry, mini streams; summary information; Word 6.0 to 2003 documents’ text and every structure of their streams; Excel 5.0 to 2003 workbooks record by record, their sheets and pictures; PowerPoint 97 to 2003’s slides’ text, every record of their streams, pictures, sounds and embedded objects; VBA macros’ source, and every stream of a VBA project field by field (dir, PROJECT and its protection, PROJECTwm, _VBA_PROJECT, modules); embedded and linked objects’ streams (CompObj, Ole and its monikers, Ole10Native, OlePres, ObjInfo), their packaged files and pictures; Outlook messages’ properties, attachments and RTF bodies',
         missing:
-            'Word’s formatting isn’t shown with its text, Excel’s formulas are kept as their codes, and PowerPoint’s contents, VBA’s compiled code and what TS’s and RA2’s saved games hold are left as streams',
+            'Word’s formatting isn’t shown with its text, Excel’s formulas are kept as their codes, PowerPoint 95’s records are only partly named, and PowerPoint 4.0’s stream, VBA’s compiled code and what TS’s and RA2’s saved games hold are left as streams',
         against:
-            '7-Zip (every stream), catdoc and LibreOffice (Word’s text), xlrd and LibreOffice (Excel’s cells), oledump and plugin_msg (macros, messages), compressed_rtf (RTF bodies), [MS-OLEDS]’s examples and Apache POI’s test documents (objects), and RA2’s documents and TS’s and RA2’s saved games',
+            '7-Zip (every stream), catdoc and LibreOffice (Word’s text), xlrd and LibreOffice (Excel’s cells), LibreOffice (PowerPoint’s text, on Apache POI’s test presentations), oledump and plugin_msg (macros, messages), compressed_rtf (RTF bodies), [MS-OLEDS]’s examples and Apache POI’s test documents (objects), and RA2’s documents and TS’s and RA2’s saved games',
     },
     tnef: {
         depth: 'thorough',
@@ -341,6 +341,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         reads: 'every field of both property sets in [MS-OLEPS]’s and [MS-OSHARED]’s names: every type of value, lists and variants (Office’s unpadded strings), the dictionary, headings and parts, hyperlinks, linked properties, thumbnails (taken out)',
         missing: 'arrays (VT_ARRAY) and DECIMAL values are marked, not broken down',
         against: 'the [MS-OSHARED] example stream, field by field; 46 real Office files from the Just Solve the File Format Problem collection; RA2’s documents and saved games',
+    },
+    'ole-stream': {
+        depth: 'solid',
+        checked: 'real files',
+        reads: 'a stream of a Word, Excel or PowerPoint document, an Outlook message or a macro project, opened from the file it’s in: its structure from its own first byte, with what it shows (text, sheets, slides’ text, macros’ source) and the pictures and objects in it',
+        missing: 'a stream saved on its own is only bytes: it’s read with the rest of its file',
+        against: 'the structure of the same streams in the whole file, byte for byte',
     },
     'vba-dir': {
         depth: 'thorough',

@@ -40,6 +40,8 @@ export type Request =
           near?: string;
           /** The files beside it in the archive it came from, looked in first for the files it uses. */
           beside?: { name: string; data: DataRef }[];
+          /** The file it was opened from and which entry it is, for a format whose files are parts of another. */
+          inside?: { name: string; data: DataRef; entry: string };
       }
     | { op: 'call'; handle: number; args: (number | boolean | undefined)[] }
     | { op: 'palettes'; name: string; data: DataRef }

@@ -2343,6 +2343,155 @@ export function macroDocument(): Uint8Array {
     return word97Document([{ name: 'Macros', items: vbaProject(VBA_MODULES) }]);
 }
 
+/** A record of a PowerPoint stream ([MS-PPT] 2.3.1): version 15 when it holds others. */
+export const pptRecord = (type: number, instance: number, body: ArrayLike<number>, version = 0): number[] => [
+    ...u16((instance << 4) | version),
+    ...u16(type),
+    ...u32(body.length),
+    ...Array.from(body),
+];
+const pptHolder = (type: number, instance: number, ...inside: number[][]) => pptRecord(type, instance, inside.flat(), 15);
+const pptString = (instance: number, s: string) =>
+    pptRecord(
+        0x0fba,
+        instance,
+        [...s].flatMap((c) => u16(c.charCodeAt(0)))
+    );
+const pptText = (kind: number, s: string, marks: number[] = []) => [...pptRecord(0x0f9f, 0, u32(kind)), ...pptRecord(0x0fa8, 0, text(s)), ...marks];
+
+/** A drawing of a presentation: the group that is the drawing, then a shape for each of `shapes`: its place, what it does, its text. */
+function pptDrawing(id: number, shapes: { data?: number[]; text?: number[]; picture?: number }[]): number[] {
+    const first = id * 1024;
+    const group = pptHolder(0xf004, 0, pptRecord(0xf009, 0, new Array(16).fill(0), 1), pptRecord(0xf00a, 0, [...u32(first), ...u32(5)], 2));
+    const made = shapes.map((s, i) =>
+        pptHolder(
+            0xf004,
+            0,
+            pptRecord(0xf00a, s.picture ? 75 : 1, [...u32(first + i + 1), ...u32(0xa00)], 2),
+            s.picture ? pptRecord(0xf00b, 1, [...u16(0x4104), ...u32(s.picture)], 3) : [],
+            pptRecord(0xf010, 0, [...u16(300 + i * 1200), ...u16(300), ...u16(5400), ...u16(1300 + i * 1200)]),
+            s.data ? pptHolder(0xf011, 0, s.data) : [],
+            s.text ? pptHolder(0xf00d, 0, s.text) : []
+        )
+    );
+    return pptHolder(0x040c, 0, pptHolder(0xf002, 0, pptRecord(0xf008, id, [...u32(shapes.length + 1), ...u32(first + shapes.length)]), pptHolder(0xf003, 0, group, ...made)));
+}
+
+/** What the sample presentation's slides say, as the preview shows it. */
+export const PRESENTATION_TEXT = ['Slide 1: Chimera', "The lion's part", 'Notes: Say hello first', 'Comment by Ace: Which goat?', '', 'Slide 2: The goat (hidden)', 'Page 2'].join('\n');
+
+/**
+ * A PowerPoint 97 presentation ([MS-PPT]), saved twice: a master, two slides (the second hidden, and rewritten by the
+ * second save, which leaves its first version in the file), notes for the first and a comment on it, a shape that
+ * leads to a web page when it's clicked (or runs a program: `runs`), a picture in the Pictures stream, an embedded workbook and a macro project, both
+ * compressed.
+ */
+export function presentation({ last = -1, first = 0, runs = '' }: { last?: number; first?: number; runs?: string } = {}): Uint8Array {
+    const image = png(8, 8, (x, y) => [x * 32, y * 32, 128]);
+    const uid = Array.from(md5(image));
+    const blip = pptRecord(0xf01e, 0x6e0, [...uid, 0xff, ...Array.from(image)]);
+    const slideAtom = (layout: number, master: number, notes: number) => pptRecord(0x03ef, 0, [...u32(layout), ...new Array(8).fill(0), ...u32(master), ...u32(notes), ...u16(7), ...u16(0)], 2);
+    const persistAtom = (persist: number, texts: number, id: number) => pptRecord(0x03f3, 0, [...u32(persist), ...u32(4), ...u32(texts), ...u32(id), ...u32(0)]);
+    const scheme = pptRecord(0x07f0, 1, [0xffffff, 0, 0x808080, 0, 0x99cc00, 0xcc3333, 0xffcccc, 0xb2b2b2].flatMap(u32));
+    const MASTER = 0x80000000;
+    const compressed = (data: Uint8Array) => pptRecord(0x1011, 1, [...u32(data.length), ...Array.from(deflate(data))]);
+
+    const document = pptHolder(
+        0x03e8,
+        0,
+        // 10 by 7.5 inches, in 576ths; notes the other way up; zoomed to 5/10; slides numbered from 1.
+        pptRecord(0x03e9, 0, [...u32(5760), ...u32(4320), ...u32(4320), ...u32(5760), ...u32(5), ...u32(10), ...u32(0), ...u32(0), ...u16(1), ...u16(0), 0, 0, 0, 1], 1),
+        pptHolder(
+            0x0409,
+            0,
+            pptRecord(0x040a, 0, u32(3)),
+            pptHolder(0x0fd7, 0, pptRecord(0x0fd3, 0, u32(1)), pptString(0, 'The lion'), pptString(1, runs || 'https://example.com/')),
+            pptHolder(
+                0x0fcc,
+                0,
+                pptRecord(0x0fcd, 0, new Array(8).fill(0)),
+                pptRecord(0x0fc3, 0, [...u32(1), ...u32(0), ...u32(2), ...u32(3), ...u32(6), ...u32(0)], 1),
+                pptString(1, 'Worksheet'),
+                pptString(2, 'Excel.Sheet.8'),
+                pptString(3, 'Microsoft Excel Worksheet')
+            )
+        ),
+        pptHolder(0x03f2, 0, pptHolder(0x07d5, 0, pptRecord(0x0fb7, 0, [...utf16z('Arial'), ...new Array(52).fill(0), 0, 0, 4, 0x22]))),
+        pptHolder(
+            0x040b,
+            0,
+            pptHolder(
+                0xf000,
+                0,
+                pptRecord(0xf006, 0, [...u32(5 * 1024), ...u32(2), ...u32(9), ...u32(4), ...u32(1), ...u32(5)]),
+                pptHolder(0xf001, 1, pptRecord(0xf007, 6, [6, 6, ...uid, ...u16(0xff), ...u32(blip.length), ...u32(1), ...u32(0), 0, 0, 0, 0], 2))
+            )
+        ),
+        pptHolder(0x0ff0, 1, persistAtom(2, 0, MASTER)),
+        pptHolder(0x07d0, 0, pptHolder(0x03ff, 1, pptRecord(0x0400, 0, [...u32(7), ...u32(1), ...u32(2)], 2))),
+        pptHolder(0x0ff0, 0, persistAtom(3, 1, 256), pptText(0, 'Chimera'), persistAtom(4, 0, 257)),
+        pptHolder(0x0ff0, 2, persistAtom(5, 0, 256)),
+        pptRecord(0x03ea, 0, [])
+    );
+    const master = pptHolder(0x03f8, 0, slideAtom(1, 0, 0), scheme, pptDrawing(1, []), scheme);
+    const program = pptHolder(0x0ff2, 0, pptRecord(0x0ff3, 0, [...u32(0), ...u32(1), runs ? 2 : 4, 0, 0, 0, runs ? 0xff : 8, 0, 0, 0]));
+    const comment = pptHolder(
+        0x2ee0,
+        0,
+        pptString(0, 'Ace'),
+        pptString(1, 'Which goat?'),
+        pptString(2, 'A'),
+        pptRecord(0x2ee1, 0, [...u32(1), ...[1999, 12, 2, 28, 10, 30, 0, 0].flatMap(u16), ...u32(10), ...u32(10)])
+    );
+    const slideOne = pptHolder(
+        0x03ee,
+        0,
+        slideAtom(0, MASTER, 256),
+        pptDrawing(2, [{ text: pptRecord(0x0f9e, 0, u32(0)) }, { text: pptText(4, "The lion's part"), data: program }, { picture: 1 }]),
+        scheme,
+        pptHolder(0x1388, 0, pptHolder(0x138a, 0, pptString(0, '___PPT10'), pptRecord(0x138b, 0, comment)))
+    );
+    const slideTwo = (title: string) =>
+        pptHolder(
+            0x03ee,
+            0,
+            slideAtom(0, MASTER, 0),
+            pptRecord(0x03f9, 0, [...u32(0), ...u32(0), 0, 0, ...u16(4), 1, 0, 0, 0]),
+            pptDrawing(3, [{ text: pptText(0, title) }, { text: pptText(4, 'Page *', pptRecord(0x0fd8, 0, u32(5))) }]),
+            scheme
+        );
+    const notes = pptHolder(0x03f0, 0, pptRecord(0x03f1, 0, [...u32(256), ...u16(7), ...u16(0)], 1), pptDrawing(4, [{ text: pptText(2, 'Say hello first') }]), scheme);
+    const macros = compoundFile(vbaProject([{ name: 'Module1', procedural: true, source: 'Sub Hello()\r\n    MsgBox "Hello"\r\nEnd Sub\r\n' }]));
+
+    const stream: number[] = [];
+    const put = (r: number[]) => {
+        const at = stream.length;
+        for (const v of r) stream.push(v);
+        return at;
+    };
+    const save = (before: number, id: number, places: number[]) => {
+        const directory = put(pptRecord(0x1772, 0, [...u32((places.length << 20) | id), ...places.flatMap(u32)]));
+        return put(pptRecord(0x0ff5, 0, [...u32(256), ...u16(0), 0, 3, ...u32(before), ...u32(directory), ...u32(1), ...u32(8), ...u16(1), ...u16(0)]));
+    };
+    const one = save(first, 1, [document, master, slideOne, slideTwo('The snake'), notes, compressed(excelWorkbook()), compressed(macros)].map(put));
+    const two = save(one, 4, [put(slideTwo('The goat'))]);
+    const user = 'Ace';
+    return compoundFile(
+        [
+            {
+                name: 'Current User',
+                data: Uint8Array.from([
+                    ...pptRecord(0x0ff6, 0, [...u32(20), ...u32(0xe391c05f), ...u32(last < 0 ? two : last), ...u16(user.length), ...u16(0x03f4), 3, 0, ...u16(0), ...text(user), ...u32(8)]),
+                    ...[...user].flatMap((c) => u16(c.charCodeAt(0))),
+                ]),
+            },
+            { name: 'PowerPoint Document', data: Uint8Array.from(stream) },
+            { name: 'Pictures', data: Uint8Array.from(blip) },
+        ],
+        classBytes('{64818D10-4F9B-11CF-86EA-00AA00B929E8}')
+    );
+}
+
 /** The 207 bytes the LZFu dictionary starts with ([MS-OXRTFCP] 2.1.3.1.1). */
 const RTF_PREBUFFER = text(
     '{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx'
@@ -5939,6 +6088,15 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Word 97 document with a VBA macro project: its dir stream and two modules’ source compressed, one only the attributes Office writes, one with code',
             data: macroDocument(),
+            warnings: [
+                'It has macros: “Module1” holds code, which the program that opens it may run, if it’s allowed to. The source is shown under Preview, and under Contents as .bas and .cls files.',
+            ],
+        },
+        {
+            name: 'presentation.ppt',
+            format: 'cfb',
+            about: 'PowerPoint 97 presentation saved twice: two slides, notes, a comment, a link, a picture, an embedded workbook and a macro project',
+            data: presentation(),
             warnings: [
                 'It has macros: “Module1” holds code, which the program that opens it may run, if it’s allowed to. The source is shown under Preview, and under Contents as .bas and .cls files.',
             ],

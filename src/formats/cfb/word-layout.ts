@@ -1,6 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
 import { type BitPart, type Budget, FieldReader, glimpse, h, n, notBrokenDown, plural, quoted, wideText } from '../../core/field-reader';
 import type { Field } from '../../core/types';
+import { encryptionHeader } from './crypto-header';
 import type { StreamLayout } from './msg';
 import { type ArtPicture, type DelayedPicture, readOfficeArt, unpackPicture } from './office-art';
 import { type FibPair, language, readFib } from './word-fib';
@@ -153,10 +154,20 @@ export function readWordStructure(word: Uint8Array, table: { name: string; data:
         wordFields.push(...rest(word, fib.end));
         // RC4's header, which says how, is at the start of the table stream, as many bytes as lKey says; XOR obfuscation has none.
         const header = fib.flags & 0x8000 ? 0 : Math.min(table?.data.length ?? 0, new FieldReader(word, 0).u32At(0x0e));
-        if (table && !fib.old && header)
-            tableFields.push(
-                field('Encryption header', 0, header, bytesLabel(header), 'How it’s encrypted, and what checks the password ([MS-OFFCRYPTO] 2.3.6). It isn’t encrypted itself.', 'EncryptionHeader')
+        if (table && !fib.old && header) {
+            const r = new FieldReader(table.data.subarray(0, header), 0);
+            r.group(
+                'Encryption header',
+                'EncryptionHeader',
+                () => {
+                    const how = header >= 4 ? encryptionHeader(r, header) : bytesLabel(header);
+                    if (r.at < header) r.bytes('The rest', undefined, header - r.at, 'More of the header than this app reads.');
+                    return how;
+                },
+                'How it’s encrypted, and what checks the password. It isn’t encrypted itself.'
             );
+            tableFields.push(...r.fields);
+        }
         if (table && !fib.old) tableFields.push(...rest(table.data, header));
         return finish();
     }
@@ -303,9 +314,17 @@ class Book {
     delayed: DelayedPicture[] = [];
 }
 
+/** The fields, and those in them, without what runs past `end`: a stream cut off partway through its FIB. */
+function cutAt(end: number, fields: Field[]): Field[] {
+    return fields.flatMap((f) => {
+        if (f.offset + f.length <= end) return [f];
+        return f.offset < end ? [{ ...f, length: end - f.offset, children: f.children && cutAt(end, f.children) }] : [];
+    });
+}
+
 /** Fields sorted and fitted together: overlaps cut, what's between named. */
 function tile(data: Uint8Array, fields: Field[]): Field[] {
-    const sorted = [...fields].sort((a, b) => a.offset - b.offset || b.length - a.length);
+    const sorted = cutAt(data.length, fields).sort((a, b) => a.offset - b.offset || b.length - a.length);
     const out: Field[] = [];
     let covered = 0;
     const gap = (to: number) => {

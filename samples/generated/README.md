@@ -44,6 +44,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `word97.doc` | Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16, the first bold in Arial | 7,168 bytes |
 | `workbook.xls` | Excel 97 workbook in a compound file: a font, a date format, cell formats, shared strings (two in UTF-16), a sheet with text, numbers, a date, TRUE, an error and a formula | 3,072 bytes |
 | `macros.doc` | Word 97 document with a VBA macro project: its dir stream and two modules’ source compressed, one only the attributes Office writes, one with code | 9,216 bytes |
+| `presentation.ppt` | PowerPoint 97 presentation saved twice: two slides, notes, a comment, a link, a picture, an embedded workbook and a macro project | 12,288 bytes |
 | `message.msg` | Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu | 6,144 bytes |
 | `winmail.dat` | TNEF stream: the sender, subject, date and a recipient as attributes, the properties with RTF compressed with LZFu and two named ones, a text file and a message attached | 1,289 bytes |
 | `document.rtf` | RTF document: fonts, colors, formatting, Unicode, a Symbol bullet, a table, a PNG picture, a link, a Paintbrush object | 3,962 bytes |
