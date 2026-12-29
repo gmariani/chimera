@@ -250,9 +250,23 @@ export const SCORECARDS: Record<string, Scorecard> = {
     bmp: {
         depth: 'solid',
         checked: 'reference',
-        reads: '1 to 32 bits a pixel, uncompressed and run-length compressed (RLE4, RLE8)',
-        missing: 'bit fields, and JPEG or PNG inside a BMP, are read, not drawn',
+        reads: '1 to 32 bits per pixel, uncompressed, with bit fields, and run-length compressed (RLE4, RLE8)',
+        missing: 'JPEG or PNG inside a BMP is read, not drawn',
         against: 'FFmpeg (its RLE pictures), Microsoft’s worked examples, and TS’s, RA2’s and Internet Explorer 3’s',
+    },
+    wmf: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every record of [MS-WMF], placeable headers, escapes and the EMF some carry; drawn: shapes, text, bitmaps, brushes, clipping',
+        missing: 'raster operations that mix with what’s under them are drawn as the nearest a page can',
+        against: 'LibreOffice’s drawings of real files, and the metafiles inside 265 Office documents',
+    },
+    emf: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every record of [MS-EMF] and [MS-EMFPLUS], and their objects; drawn: shapes, text, bitmaps, gradients, clipping, metafiles inside',
+        missing: 'OpenGL records are named, not drawn; gradients that follow a shape are drawn as round ones',
+        against: 'LibreOffice’s drawings of real files, and the metafiles inside 265 Office documents',
     },
     png: { depth: 'thorough', checked: 'reference', reads: 'every color type and depth, Adam7, every chunk', against: 'Pillow' },
     sol: {

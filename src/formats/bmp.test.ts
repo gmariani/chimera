@@ -163,7 +163,7 @@ describe('Windows bitmaps (BMP)', () => {
     });
 
     it('marks the color masks after a BITMAPINFOHEADER, and a 24-bit bitmap’s suggested colors', () => {
-        // 16 bits per pixel in bit fields (5-6-5), not drawn, but every part named.
+        // 16 bits per pixel in bit fields (5-6-5).
         const data = new Uint8Array(14 + 40 + 12 + 4 * 2);
         const v = new DataView(data.buffer);
         data.set([0x42, 0x4d]);
@@ -176,6 +176,12 @@ describe('Windows bitmaps (BMP)', () => {
         v.setUint16(28, 16, true);
         v.setUint32(30, 3, true);
         [0xf800, 0x07e0, 0x001f].forEach((m, i) => v.setUint32(54 + i * 4, m, true));
+        // The bottom row: red, then a green half as bright as it goes.
+        v.setUint16(66, 0xf800, true);
+        v.setUint16(68, 0x0400, true);
+        const shown = parse(data).preview;
+        if (shown?.kind !== 'picture') throw new Error('Not drawn');
+        expect(Array.from(shown.rgba.subarray(8))).toEqual([255, 0, 0, 255, 0, 130, 0, 255]);
         const masks = parse(data).fields.find((f) => f.name === 'Color masks')!;
         expect(masks).toMatchObject({ offset: 54, length: 12 });
         expect(masks.children!.map((f) => [f.term, f.value])).toEqual([

@@ -107,6 +107,9 @@ export class FieldReader {
         return this.u32At(p) | 0;
     }
 
+    f32At(p: number): number {
+        return p + 4 <= this.data.length ? new DataView(this.data.buffer, this.data.byteOffset + p, 4).getFloat32(0, true) : 0;
+    }
     f64At(p: number): number {
         return p + 8 <= this.data.length ? new DataView(this.data.buffer, this.data.byteOffset + p, 8).getFloat64(0, true) : 0;
     }
@@ -149,7 +152,7 @@ export class FieldReader {
     }
 
     f32(name: string, term: string | undefined, { note, show }: Shown = {}): number {
-        const v = this.at + 4 <= this.data.length ? new DataView(this.data.buffer, this.data.byteOffset + this.at, 4).getFloat32(0, true) : 0;
+        const v = this.f32At(this.at);
         // A 32-bit float is good to about 7 digits; more would show its rounding.
         if (!this.quiet) this.push(field(name, this.at + this.shift, 4, show ? show(v) : numberText(Number(v.toPrecision(6))), note, term, String(v)));
         this.at += 4;
@@ -220,8 +223,8 @@ export class FieldReader {
     }
 
     /** A string with `size` bytes of its own, 0s after it when it's shorter. */
-    fixed(name: string, term: string | undefined, size: number, note?: string): string {
-        const text = textOf(this.data.subarray(this.at, this.at + size)).replace(/\0.*$/s, '');
+    fixed(name: string, term: string | undefined, size: number, note?: string, decode: (bytes: Uint8Array) => string = textOf): string {
+        const text = decode(this.data.subarray(this.at, this.at + size)).replace(/\0.*$/s, '');
         if (!this.quiet) this.push(field(name, this.at + this.shift, size, text || '(empty)', note, term, text));
         this.at += size;
         return text;
@@ -258,6 +261,14 @@ export class FieldReader {
         this.fields.push(f);
         return f;
     }
+}
+
+/** The fields, and those in them, without what runs past `end`: a part cut short. */
+export function cutAt(end: number, fields: Field[]): Field[] {
+    return fields.flatMap((f) => {
+        if (f.offset + f.length <= end) return [f];
+        return f.offset < end ? [{ ...f, length: end - f.offset, children: f.children && cutAt(end, f.children) }] : [];
+    });
 }
 
 /** Adds what `read` makes, one of a list ending at `end`, when there's room for more, or says the rest isn't broken down. Returns whether there was. */

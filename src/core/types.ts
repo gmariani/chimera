@@ -247,8 +247,110 @@ export type Preview =
      * beside it (its altitude, how accurate it is), and `note` beneath, for anything that makes it doubtful.
      */
     | { kind: 'map'; latitude: number; longitude: number; facts: [string, string][]; note?: string }
+    | DrawingPreview
     /** Several previews of the same file, e.g. a mission's map and its text. */
     | { kind: 'stack'; items: { title: string; preview: Preview }[] };
+
+/**
+ * A picture made of shapes, text and smaller pictures (a Windows metafile), drawn in order on white paper. Everything is
+ * placed in the drawing's own units, y down; `view` is the part of them that's shown.
+ */
+export interface DrawingPreview {
+    kind: 'drawing';
+    /** Left, top, width and height, in the drawing's units. */
+    view: [number, number, number, number];
+    /** Its natural size, in pixels at 96 to the inch. */
+    width: number;
+    height: number;
+    items: DrawingItem[];
+    /** The pictures items and fills name by their place here. */
+    pictures: { width: number; height: number; /** 8-bit RGBA, row by row. */ rgba: Uint8Array }[];
+    /** The shapes items are cut to, each named by its place here. */
+    clips: DrawingClip[];
+    /** Said beneath it: what isn't drawn, or only nearly. */
+    note?: string;
+}
+
+export interface DrawingClip {
+    /** As in SVG: M, L, C and Z, absolute. */
+    path: string;
+    rule: 'nonzero' | 'evenodd';
+    /** Another it's inside: what shows is in both. */
+    within?: number;
+}
+
+/** A matrix as SVG and canvas write it: x' = a·x + c·y + e, y' = b·x + d·y + f. */
+export type Matrix = [a: number, b: number, c: number, d: number, e: number, f: number];
+
+/** What a shape is filled with. Colors are CSS's. */
+export type DrawingPaint =
+    | { kind: 'color'; color: string }
+    /** Lines 8 pixels apart: across, down, falling \\, rising /, a grid, a slanted grid. `back` is between them. */
+    | { kind: 'hatch'; style: 0 | 1 | 2 | 3 | 4 | 5; color: string; back?: string }
+    /** A picture repeated, its pixels placed by `matrix`. */
+    | { kind: 'tile'; picture: number; matrix: Matrix }
+    /** Colors changing along a line, or out from a point; its points are in the space `matrix` places. */
+    | {
+          kind: 'gradient';
+          shape: 'linear' | 'radial';
+          from: [number, number];
+          /** The line's other end, or how far out it goes, across and down. */ to: [number, number];
+          stops: [number, string][];
+          matrix?: Matrix;
+      };
+
+/** How it's put over what's there: 'multiply' and the like are how metafiles' raster operations are done. */
+export type DrawingBlend = 'multiply' | 'screen' | 'difference';
+
+export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
+    | {
+          kind: 'shape';
+          /** As in SVG: M, L, C and Z, absolute. */
+          path: string;
+          rule?: 'nonzero' | 'evenodd';
+          fill?: DrawingPaint;
+          /** A width of 0 is the thinnest line there is. */
+          stroke?: { paint: DrawingPaint; width: number; dash?: number[]; dashFrom?: number; cap: 'butt' | 'round' | 'square'; join: 'miter' | 'round' | 'bevel'; miter: number };
+      }
+    | {
+          kind: 'picture';
+          picture: number;
+          /** The part of it to draw: left, top, width, height, in its pixels. */
+          source: [number, number, number, number];
+          /** Where that part goes: a square of 1 by 1, its corner at 0, 0, placed by this. */
+          matrix: Matrix;
+          opacity?: number;
+      }
+    /** Another drawing, its whole view placed as a picture is. */
+    | { kind: 'drawing'; drawing: DrawingPreview; matrix: Matrix }
+    | {
+          kind: 'text';
+          text: string;
+          /** Places the text: its baseline (or `box`) starts at 0, 0, in units `size` is in. */
+          matrix: Matrix;
+          /** The font's size (its em), in those units. */
+          size: number;
+          face: string;
+          family?: DocumentStyle['family'];
+          weight: number;
+          italic?: boolean;
+          underline?: boolean;
+          strike?: boolean;
+          paint: DrawingPaint;
+          /** A color behind it. */
+          back?: string;
+          align?: 'left' | 'center' | 'right';
+          baseline?: 'top' | 'baseline' | 'bottom';
+          /** Where each character goes along the line, and last where the line ends; the font's own spacing without it. */
+          places?: number[];
+          /** It starts where the text before it ended, as measured when that was drawn. */
+          follows?: boolean;
+          /** Read from right to left. */
+          rtl?: boolean;
+          /** Lines are broken to fit this, and placed in it. */
+          box?: { width: number; height: number; line: 'top' | 'middle' | 'bottom'; wrap: boolean };
+      }
+);
 
 export interface DocumentPreview {
     kind: 'document';

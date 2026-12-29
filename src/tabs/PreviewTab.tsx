@@ -1,9 +1,10 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { Button, ButtonGroup, Form, Spinner } from 'react-bootstrap';
-import type { AudioClip, IndexedImage, VideoFrame } from '../core/types';
+import type { AudioClip, DrawingPreview as Drawing, IndexedImage, VideoFrame } from '../core/types';
 import { engine, type UiPreview } from '../engine';
 import { CodeBlock, Muted, SectionTitle, Tip } from '../components/ui';
 import { download, safeName } from '../lib/download';
+import { drawDrawing } from '../lib/draw';
 import { PaletteSelect, usePalettes } from '../lib/palettes';
 import { zip } from '../lib/zip';
 import { DialogPreview } from './DialogPreview';
@@ -82,6 +83,8 @@ export function PreviewTab({
             return <PalettePreview colors={preview.colors} fileName={fileName} />;
         case 'picture':
             return <PicturePreview width={preview.width} height={preview.height} rgba={preview.rgba} toggle={preview.toggle} fileName={fileName} />;
+        case 'drawing':
+            return <DrawingPreview drawing={preview} fileName={fileName} />;
         case 'audio':
             return <AudioPreview clip={preview} fileName={fileName} />;
         case 'music':
@@ -466,6 +469,44 @@ function PicturePreview({ width, height, rgba, toggle, fileName }: { width: numb
                 <Button size='sm' variant='outline-light' onClick={async () => canvas.current && download(await png(canvas.current), `${safeName(stem(fileName))}.png`)}>
                     <i className='bi bi-image me-1' /> Save PNG
                 </Button>
+            </div>
+        </div>
+    );
+}
+
+/** A drawing made of shapes, drawn again at each zoom so it stays sharp. */
+function DrawingPreview({ drawing, fileName }: { drawing: Drawing; fileName: string }) {
+    const canvas = useRef<HTMLCanvasElement>(null);
+    const pan = useDragPan<HTMLDivElement>();
+    const { width, height } = drawing;
+    const [zoom, setZoom] = useState<Zoom>(initialZoom(width));
+
+    useEffect(() => {
+        const el = canvas.current;
+        if (!el) return;
+        const density = window.devicePixelRatio || 1;
+        // Fitted, it's as big as the page has made it.
+        const shown = zoom === 'fit' ? el.getBoundingClientRect().width / width || 1 : zoom;
+        drawDrawing(el, drawing, shown * density, density);
+    }, [drawing, zoom, width]);
+
+    return (
+        <div className='cell-row cell-row--boxed'>
+            <div className='cell cell--stage'>
+                <div className={`image-stage ${zoom === 'fit' ? '' : 'image-stage--pannable'}`} {...pan} onPointerCancel={pan.onPointerUp}>
+                    <canvas ref={canvas} className='image-canvas image-canvas--smooth' style={{ ...zoomStyle(zoom, width, height), aspectRatio: `${width} / ${height}` }} />
+                </div>
+            </div>
+            <div className='cell cell--side'>
+                <ZoomButtons zoom={zoom} onChange={setZoom} />
+                <Button size='sm' variant='outline-light' onClick={async () => canvas.current && download(await png(canvas.current), `${safeName(stem(fileName))}.png`)}>
+                    <i className='bi bi-image me-1' /> Save PNG
+                </Button>
+                {drawing.note && (
+                    <p className='small mt-3 mb-0'>
+                        <Muted>{drawing.note}</Muted>
+                    </p>
+                )}
             </div>
         </div>
     );

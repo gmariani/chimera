@@ -370,7 +370,9 @@ export function decodeDib(data: Uint8Array, at: number, length: number, masked: 
     // As big as the app draws any picture (Dune 2000's MOONSPIN.BMP is a 4800 × 75 strip of frames): past that, not drawn.
     if (width * height > MAX_PIXELS) return { problem: `it says it’s ${width.toLocaleString('en-US')} × ${height.toLocaleString('en-US')}, more pixels than the app draws` };
     const rle = (compression === 1 || compression === 2) && !masked;
-    if (compression !== 0 && !rle) return { problem: `it’s compressed (method ${compression}), which isn’t drawn here`, unsupported: true };
+    // Bit fields: masks say which of a pixel's bits are red, green and blue; after the header, or in a longer one.
+    const masks = compression === 3 && (bits === 16 || bits === 32) ? [0, 1, 2].map((i) => b.u32(at + 40 + i * 4)) : null;
+    if (compression !== 0 && !rle && !masks) return { problem: `it’s compressed (method ${compression}), which isn’t drawn here`, unsupported: true };
     if (rle && bits !== (compression === 1 ? 8 : 4))
         return { problem: `it’s run-length compressed for ${compression === 1 ? 8 : 4} bits per pixel (RLE${compression === 1 ? 8 : 4}), but has ${bits}` };
     if (rle && rawHeight < 0) return { problem: 'it’s compressed and its height is negative (the top row first), which a compressed bitmap can’t be' };
@@ -378,7 +380,7 @@ export function decodeDib(data: Uint8Array, at: number, length: number, masked: 
     const used = core ? 0 : b.u32(at + 32);
     const colors = bits <= 8 ? (used && used <= 1 << bits ? used : 1 << bits) : 0;
     const entry = core ? 3 : 4;
-    const colorsAt = size;
+    const colorsAt = size + (masks && size === 40 ? 12 : 0);
     const stride = ((width * bits + 31) >> 5) * 4;
     const maskStride = ((width + 31) >> 5) * 4;
     if (pixelsFrom !== undefined && pixelsFrom < colorsAt + colors * entry)
@@ -431,6 +433,10 @@ export function decodeDib(data: Uint8Array, at: number, length: number, masked: 
             if (bits <= 8) {
                 const bit = x * bits;
                 rgb = color((data[row + (bit >> 3)] >> (8 - bits - (bit & 7))) & ((1 << bits) - 1));
+            } else if (masks) {
+                const v = bits === 16 ? b.u16(row + x * 2) : b.u32(row + x * 4);
+                rgb = masks.map((m) => (m ? Math.round((((v & m) >>> 0) / m) * 255) : 0));
+                if (alpha) a = data[row + x * 4 + 3];
             } else if (bits === 16) {
                 const v = data[row + x * 2] | (data[row + x * 2 + 1] << 8);
                 rgb = [((v >> 10) & 31) * 8.23, ((v >> 5) & 31) * 8.23, (v & 31) * 8.23].map(Math.round);
@@ -505,4 +511,23 @@ function unpackRle(data: Uint8Array, at: number, length: number, width: number, 
             `${outside.toLocaleString('en-US')} of its compressed pixel${outside === 1 ? ' falls' : 's fall'} outside the picture, past a row’s end or above its top row: ${outside === 1 ? 'it’s' : 'they’re'} left out here.`
         );
     return { pixels, used: Math.min(p, end) - at, problems };
+}
+
+/** A device-independent bitmap as a BMP file: the 14-byte file header before it, saying where its pixels start. */
+export function dibToBmp(dib: Uint8Array): Uint8Array {
+    if (dib.length < 16) return dib;
+    const v = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
+    const header = v.getUint32(0, true);
+    const core = header === 12;
+    if (!core && dib.length < 40) return dib;
+    const bits = v.getUint16(core ? 10 : 14, true);
+    const used = core ? 0 : v.getUint32(32, true);
+    const palette = bits <= 8 ? (used || 1 << bits) * (core ? 3 : 4) : header === 40 && v.getUint32(16, true) === 3 ? 12 : 0;
+    const out = new Uint8Array(14 + dib.length);
+    const o = new DataView(out.buffer);
+    out.set([0x42, 0x4d]);
+    o.setUint32(2, out.length, true);
+    o.setUint32(10, 14 + header + palette, true);
+    out.set(dib, 14);
+    return out;
 }

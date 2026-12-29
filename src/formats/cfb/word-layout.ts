@@ -1,5 +1,5 @@
 import { bytesLabel, field } from '../../core/bytes';
-import { type BitPart, type Budget, FieldReader, glimpse, h, n, notBrokenDown, plural, quoted, wideText } from '../../core/field-reader';
+import { type BitPart, type Budget, FieldReader, glimpse, h, n, notBrokenDown, plural, quoted, wideText, cutAt } from '../../core/field-reader';
 import type { Field } from '../../core/types';
 import { encryptionHeader } from './crypto-header';
 import type { StreamLayout } from './msg';
@@ -312,14 +312,6 @@ class Book {
     styles: string[] = [];
     art: ArtPicture[] = [];
     delayed: DelayedPicture[] = [];
-}
-
-/** The fields, and those in them, without what runs past `end`: a stream cut off partway through its FIB. */
-function cutAt(end: number, fields: Field[]): Field[] {
-    return fields.flatMap((f) => {
-        if (f.offset + f.length <= end) return [f];
-        return f.offset < end ? [{ ...f, length: end - f.offset, children: f.children && cutAt(end, f.children) }] : [];
-    });
 }
 
 /** Fields sorted and fitted together: overlaps cut, what's between named. */

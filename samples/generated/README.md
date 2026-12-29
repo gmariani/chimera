@@ -160,6 +160,9 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `grayrmap.tbl` | Dune II-style gray remap for palette.pal: each EGA color to the gray of its brightness | 256 bytes |
 | `bmp-8.bmp` | Windows bitmap: 256 colors, bottom row first, padded at the end as Paint pads them | 1,440 bytes |
 | `bmp-4.bmp` | Windows bitmap: 16 colors, two pixels a byte | 318 bytes |
+| `drawing.wmf` | Windows metafile, placeable: shapes, a hatched roof, a bitmap and text on its side | 688 bytes |
+| `drawing.emf` | Enhanced metafile: a gradient, bars, a curve drawn as a path, spaced text and a comment | 912 bytes |
+| `drawing-plus.emf` | Enhanced metafile drawn by EMF+ alone: see-through circles, a gradient, text in a box, and a WMF inside it | 1,392 bytes |
 | `bmp-24.bmp` | Windows bitmap: 24-bit, top row first (a negative height) | 1,054 bytes |
 | `png-rgb.png` | PNG picture: RGB, a color wheel of sorts | 12,420 bytes |
 | `png-palette.png` | PNG picture: the test card in 16 colors, 4-bit, interlaced, every row filter, with transparency, color chunks, a histogram, a date and text three ways | 1,866 bytes |

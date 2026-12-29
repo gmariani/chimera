@@ -2,18 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { Button, ButtonGroup, Form } from 'react-bootstrap';
 import type { DocumentBlock, DocumentLink, DocumentParagraph, DocumentPicture, DocumentPreview as DocumentData, DocumentRun, DocumentStyle } from '../core/types';
 import { Muted } from '../components/ui';
-
-/** Fonts old programs asked Windows for, and ones a browser is likely to have that look like them. */
-const SUBSTITUTES: Record<string, string> = {
-    helv: 'Arial, Helvetica',
-    helvetica: 'Helvetica, Arial',
-    'ms sans serif': "'Microsoft Sans Serif', Tahoma, Arial",
-    'tms rmn': "'Times New Roman', Times",
-    'ms serif': "'Times New Roman', Times",
-    times: "'Times New Roman', Times",
-    courier: "'Courier New', Courier",
-    system: 'Tahoma, Arial',
-};
+import { fontFamily } from '../lib/fonts';
 
 /** Tab stops where a paragraph sets none: every half inch, in points. */
 const DEFAULT_TAB = 36;
@@ -22,10 +11,8 @@ const MOST_TABS = 200;
 
 function css(style: DocumentStyle | undefined): CSSProperties {
     if (!style) return {};
-    const face = style.face?.trim();
-    const family = [face && `'${face.replace(/'/g, '')}'`, face && SUBSTITUTES[face.toLowerCase()], style.family ?? 'sans-serif'].filter(Boolean).join(', ');
     return {
-        fontFamily: family,
+        fontFamily: fontFamily(style.face, style.family),
         fontSize: style.size ? `${style.size}pt` : undefined,
         fontWeight: style.bold ? 700 : 400,
         fontStyle: style.italic ? 'italic' : 'normal',

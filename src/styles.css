@@ -2022,6 +2022,11 @@ html {
     image-rendering: pixelated;
 }
 
+/* Shapes and text, drawn at the size they're shown. */
+.image-canvas--smooth {
+    image-rendering: auto;
+}
+
 .image-canvas--sheet {
     cursor: zoom-in;
 }

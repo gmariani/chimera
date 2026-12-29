@@ -1,4 +1,5 @@
-import type { AudioClip, FormatDescriptor, Preview } from '../core/types';
+import type { AudioClip, DrawingPreview, FormatDescriptor, Preview } from '../core/types';
+import { drawDrawing } from '../lib/draw';
 
 /** A small picture of a file, for the contents list: RGBA, at most `size` pixels on its longer side. */
 export interface Thumbnail {
@@ -7,10 +8,21 @@ export interface Thumbnail {
     rgba: Uint8Array;
 }
 
-/** The first picture a preview shows, as RGBA: a picture, or the first frame of pictures that bring their own colors. */
-function pictureOf(preview: Preview | undefined): { width: number; height: number; rgba: Uint8Array } | null {
+/** A drawing as pixels, twice as big as the thumbnail made from them. */
+function drawn(drawing: DrawingPreview, size: number): Thumbnail | null {
+    // Tests run where there's nothing to draw on.
+    if (typeof OffscreenCanvas === 'undefined' || !drawing.items.length) return null;
+    const canvas = new OffscreenCanvas(1, 1);
+    drawDrawing(canvas, drawing, (size * 2) / Math.max(drawing.width, drawing.height));
+    const { width, height, data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+    return { width, height, rgba: new Uint8Array(data.buffer) };
+}
+
+/** The first picture a preview shows, as RGBA: a picture, the first frame of pictures that bring their own colors, or a drawing. */
+function pictureOf(preview: Preview | undefined, size: number): Thumbnail | null {
     if (!preview) return null;
     if (preview.kind === 'picture') return preview;
+    if (preview.kind === 'drawing') return drawn(preview, size);
     if (preview.kind === 'images' && preview.palette && preview.frames[0]) {
         const { width, height, pixels } = preview.frames[0];
         const rgba = new Uint8Array(width * height * 4);
@@ -23,7 +35,7 @@ function pictureOf(preview: Preview | undefined): { width: number; height: numbe
     }
     if (preview.kind === 'stack') {
         for (const item of preview.items) {
-            const found = pictureOf(item.preview);
+            const found = pictureOf(item.preview, size);
             if (found) return found;
         }
     }
@@ -42,7 +54,7 @@ export async function thumbnail(data: Uint8Array, format: FormatDescriptor, name
     } catch {
         return null;
     }
-    const picture = pictureOf(preview);
+    const picture = pictureOf(preview, size);
     if (!picture || !picture.width || !picture.height) return null;
     const scale = Math.min(1, size / Math.max(picture.width, picture.height));
     const width = Math.max(1, Math.round(picture.width * scale));

@@ -9,6 +9,7 @@
  * out every time. This runs in Node (the script, without a bundler, and the
  * tests), so it imports only the plain test encoders.
  */
+import { emfPicture, emfPlusPicture, wmfPicture } from './metafiles.ts';
 import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
 import { refPack } from '../core/refpack.test-util.ts';
@@ -6398,6 +6399,9 @@ export function samples(): Sample[] {
         { name: 'grayrmap.tbl', format: 'gray-remap', about: 'Dune II-style gray remap for palette.pal: each EGA color to the gray of its brightness', data: grayRemap() },
         { name: 'bmp-8.bmp', format: 'bmp', about: 'Windows bitmap: 256 colors, bottom row first, padded at the end as Paint pads them', data: bitmap(8, { pad: true }) },
         { name: 'bmp-4.bmp', format: 'bmp', about: 'Windows bitmap: 16 colors, two pixels a byte', data: bitmap(4) },
+        { name: 'drawing.wmf', format: 'wmf', about: 'Windows metafile, placeable: shapes, a hatched roof, a bitmap and text on its side', data: wmfPicture() },
+        { name: 'drawing.emf', format: 'emf', about: 'Enhanced metafile: a gradient, bars, a curve drawn as a path, spaced text and a comment', data: emfPicture() },
+        { name: 'drawing-plus.emf', format: 'emf', about: 'Enhanced metafile drawn by EMF+ alone: see-through circles, a gradient, text in a box, and a WMF inside it', data: emfPlusPicture() },
         { name: 'bmp-24.bmp', format: 'bmp', about: 'Windows bitmap: 24-bit, top row first (a negative height)', data: bitmap(24) },
         { name: 'png-rgb.png', format: 'png', about: 'PNG picture: RGB, a color wheel of sorts', data: png(64, 64, (x, y) => [x * 4, y * 4, 255 - (x + y) * 2]) },
         {

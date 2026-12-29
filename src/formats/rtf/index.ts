@@ -2,6 +2,8 @@ import { bytesLabel, field } from '../../core/bytes';
 import type { DocumentLink, DocumentPicture, Entry, Field, FormatParser, Parsed, Preview, TableRow } from '../../core/types';
 import bmp from '../bmp';
 import { decoder } from '../cfb/properties';
+import { CHARSETS } from '../charsets';
+import { dibToBmp } from '../dib';
 import jpeg from '../jpeg';
 import png from '../png';
 import { DocumentBuilder, plainChar, plainPara, type CharFormat, type Font, type ParaFormat } from './document';
@@ -142,25 +144,6 @@ const SKIPPED = new Set([
     'atnref',
 ]);
 
-/** Font charsets (\fcharset) and the code page each one's text is in. */
-const CHARSETS: Record<number, number> = {
-    77: 10000,
-    128: 932,
-    129: 949,
-    130: 1361,
-    134: 936,
-    136: 950,
-    161: 1253,
-    162: 1254,
-    163: 1258,
-    177: 1255,
-    178: 1256,
-    186: 1257,
-    204: 1251,
-    222: 874,
-    238: 1250,
-    255: 437,
-};
 const FAMILIES: Record<string, Font['family']> = { froman: 'serif', fswiss: 'sans-serif', fmodern: 'monospace', fscript: 'cursive', fdecor: 'fantasy' };
 /** Control words that are a character, and the character. */
 const SYMBOLS: Record<string, string> = {
@@ -1001,23 +984,6 @@ const parser: FormatParser = {
         } satisfies Parsed;
     },
 };
-
-/** A device-independent bitmap as a BMP file: the 14-byte file header before it, saying where its pixels start. */
-function dibToBmp(dib: Uint8Array): Uint8Array {
-    if (dib.length < 40) return dib;
-    const v = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
-    const header = v.getUint32(0, true);
-    const bits = v.getUint16(14, true);
-    const used = header >= 40 ? v.getUint32(32, true) : 0;
-    const palette = bits <= 8 ? (used || 1 << bits) * 4 : v.getUint32(16, true) === 3 ? 12 : 0;
-    const out = new Uint8Array(14 + dib.length);
-    const o = new DataView(out.buffer);
-    out.set([0x42, 0x4d]);
-    o.setUint32(2, out.length, true);
-    o.setUint32(10, 14 + header + palette, true);
-    out.set(dib, 14);
-    return out;
-}
 
 /** A picture drawn by the reader for its kind (PNG, JPEG, a bitmap), or null when there's none here or it can't be read. */
 function drawPicture(kind: string, bytes: Uint8Array): DocumentPicture | null {

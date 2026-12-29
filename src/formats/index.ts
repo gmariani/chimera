@@ -3,6 +3,7 @@ import { sniffChunkFile } from './chunks/sniff';
 import { sniffGif } from './gif/sniff';
 import { sniffJpeg } from './jpeg/sniff';
 import { sniffLoc, sniffMeg, sniffSpriteMeta } from './meg/sniff';
+import { sniffEmf, sniffWmf } from './metafile/sniff';
 import { sniffMix, sniffXccDatabase } from './mix/sniff';
 import { sniffOgg } from './ogg/sniff';
 import { sniffBmp } from './bmp-sniff';
@@ -380,6 +381,9 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'tiff', name: 'Picture (TIFF)', extensions: ['tif', 'tiff', 'dng', 'nef', 'cr2', 'arw', 'orf', 'pef', 'rw2'], sniff: sniffTiff, thumbnail: true, load: parserOf(() => import('./tiff')) },
     { id: 'gif', name: 'Picture (GIF)', extensions: ['gif'], sniff: sniffGif, thumbnail: true, load: parserOf(() => import('./gif')) },
     { id: 'bmp', name: 'Picture (BMP)', extensions: ['bmp', 'dib'], sniff: sniffBmp, thumbnail: true, load: parserOf(() => import('./bmp')) },
+    // An .emz or .wmz is one of these compressed with gzip, and opens as that.
+    { id: 'wmf', name: 'Windows metafile (WMF)', extensions: ['wmf', 'apm'], sniff: sniffWmf, thumbnail: true, load: parserOf(() => import('./metafile/wmf')) },
+    { id: 'emf', name: 'Enhanced metafile (EMF)', extensions: ['emf'], sniff: sniffEmf, thumbnail: true, load: parserOf(() => import('./metafile/emf')) },
     // No signature at its start: told by a header that holds together and pixels that fit the file exactly (or TGA 2.0's footer).
     { id: 'tga', name: 'Picture (TGA)', extensions: ['tga', 'vda', 'icb', 'vst'], sniff: sniffTga, thumbnail: true, load: parserOf(() => import('./tga')) },
     { id: 'png', name: 'Picture (PNG)', extensions: ['png', 'apng'], sniff: sniffPng, thumbnail: true, load: parserOf(() => import('./png')) },
