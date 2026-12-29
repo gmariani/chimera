@@ -4,7 +4,8 @@
  * runs in a worker with memory and time limits, so a crash or a hang takes
  * down only that worker, and says which input did it.
  *
- *   npm run fuzz                       the files in samples/
+ *   npm run fuzz                       the committed samples, and up to three of each format from what else is in samples/
+ *   npm run fuzz -- --all              every file in samples/: minutes, with whole game folders in it
  *   npm run fuzz -- /path/to/game ...  also small files of each format from the archives there
  *   npm run fuzz -- --format pif,ico   only seeds of these formats (by the IDs in src/formats/index.ts):
  *                                      seconds, for working on a format; its broken versions still go
@@ -45,6 +46,8 @@ const BUFFER_LIMIT = 1024;
 const MUTATE_LIMIT = 1 << 20;
 /** Seeds bigger than this are left out. */
 const SEED_LIMIT = 16 << 20;
+/** How many files of each format are taken from the uncommitted samples, and from archives. */
+const PER_FORMAT = 3;
 const WORKERS = Math.max(1, Number(process.env.FUZZ_WORKERS) || 3);
 /** All the memory a worker may use, typed arrays included (where systemd can enforce it). */
 const WORKER_MEMORY = process.env.FUZZ_MEMORY ?? '1536M';
@@ -109,23 +112,48 @@ function files(path: string): string[] {
 }
 
 /**
- * The samples, and up to three small files of each format found in the archives (MIX, MEG, PAK, BIG, ISO) under the given
- * folders, and the archives themselves when they're small; only those of
- * the wanted formats, when some are named.
+ * Up to three of the files of one format, as different in size as they come: the smallest, the middle one and the
+ * biggest of those small enough to be broken, since the others are only run as they are.
  */
-async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise<Seed[]> {
+function pick<T extends { size: number }>(list: T[]): T[] {
+    const sorted = [...list].sort((a, b) => a.size - b.size);
+    const small = sorted.filter((f) => f.size <= MUTATE_LIMIT);
+    if (small.length <= PER_FORMAT) return sorted.slice(0, PER_FORMAT);
+    return [small[0], small[small.length >> 1], small[small.length - 1]];
+}
+
+/**
+ * The committed samples, up to three files of each format from what else is in samples/ (or every one, with `all`), and
+ * up to three small files of each format found in the archives (MIX, MEG, PAK, BIG, ISO) under the given folders, and
+ * the archives themselves when they're small; only those of the wanted formats, when some are named.
+ */
+async function gatherSeeds(roots: string[], wanted: Set<string> | null, all: boolean): Promise<Seed[]> {
     const seeds: Seed[] = [];
     const perFormat = new Map<string, number>();
-    for (const path of files('samples')) {
-        if (statSync(path).size > SEED_LIMIT) continue;
+    const add = (path: string, id: string, data: Uint8Array) => {
+        seeds.push({ name: basename(path), from: path, data });
+        perFormat.set(id, (perFormat.get(id) ?? 0) + 1);
+    };
+    const committed = join('samples', 'generated');
+    const local = new Map<string, { path: string; size: number }[]>();
+    for (const path of files('samples').sort()) {
+        const { size } = statSync(path);
+        if (size > SEED_LIMIT) continue;
         const data = new Uint8Array(readFileSync(path));
         const id = detect(data, basename(path)).id;
         if (wanted && !wanted.has(id)) continue;
-        seeds.push({ name: basename(path), from: path, data });
-        perFormat.set(id, (perFormat.get(id) ?? 0) + 1);
+        if (all || path.startsWith(committed)) add(path, id, data);
+        else local.set(id, [...(local.get(id) ?? []), { path, size }]);
     }
+    let left = 0;
+    for (const [id, list] of local) {
+        const picked = pick(list);
+        left += list.length - picked.length;
+        for (const { path } of picked) add(path, id, new Uint8Array(readFileSync(path)));
+    }
+    if (left) console.log(`Left out ${left} files of samples/, of formats it has more than ${PER_FORMAT} of: --all takes them too.`);
     // With formats named, looking through the archives stops once each has its three.
-    const enough = () => wanted !== null && [...wanted].every((id) => (perFormat.get(id) ?? 0) >= 3);
+    const enough = () => wanted !== null && [...wanted].every((id) => (perFormat.get(id) ?? 0) >= PER_FORMAT);
     const visit = async (name: string, from: string, data: Uint8Array, depth: number) => {
         let entries;
         try {
@@ -139,7 +167,7 @@ async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise
                 if (depth < 2) await visit(e.name ?? e.label, `${from} › ${e.label}`, e.data, depth + 1);
                 continue;
             }
-            if (e.data.length > 256 << 10 || (perFormat.get(id) ?? 0) >= 3 || (wanted && !wanted.has(id))) continue;
+            if (e.data.length > 256 << 10 || (perFormat.get(id) ?? 0) >= PER_FORMAT || (wanted && !wanted.has(id))) continue;
             perFormat.set(id, (perFormat.get(id) ?? 0) + 1);
             seeds.push({ name: e.name ?? e.label, from: `${from} › ${e.label}`, data: e.data.slice() });
         }
@@ -151,7 +179,7 @@ async function gatherSeeds(roots: string[], wanted: Set<string> | null): Promise
             const data = new Uint8Array(readFileSync(path));
             // A small archive is a seed itself, as well as where its files come from.
             const id = detect(data, basename(path)).id;
-            if (data.length <= 256 << 10 && (!wanted || wanted.has(id)) && (perFormat.get(id) ?? 0) < 3) {
+            if (data.length <= 256 << 10 && (!wanted || wanted.has(id)) && (perFormat.get(id) ?? 0) < PER_FORMAT) {
                 perFormat.set(id, (perFormat.get(id) ?? 0) + 1);
                 seeds.push({ name: basename(path), from: path, data });
             }
@@ -198,6 +226,7 @@ if (process.env.FUZZ_WORKER) {
     const args = process.argv.slice(2);
     const roots: string[] = [];
     let wanted: Set<string> | null = null;
+    let all = false;
     for (let i = 0; i < args.length; i++) {
         const [flag, inline] = args[i].split('=', 2);
         if (flag === '--format') {
@@ -212,10 +241,11 @@ if (process.env.FUZZ_WORKER) {
                 process.exit(2);
             }
             wanted = new Set([...(wanted ?? []), ...list]);
-        } else roots.push(args[i]);
+        } else if (flag === '--all') all = true;
+        else roots.push(args[i]);
     }
     console.log(`Gathering seeds${wanted ? ` of ${[...wanted].join(', ')}` : ''}…`);
-    const seeds = await gatherSeeds(roots, wanted);
+    const seeds = await gatherSeeds(roots, wanted, all);
     if (!seeds.length) {
         console.error(`No seeds${wanted ? ` of ${[...wanted].join(', ')}` : ''}: add a sample (npm run samples makes them), or name a game folder to find some in.`);
         process.exit(2);

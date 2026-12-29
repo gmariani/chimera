@@ -288,10 +288,13 @@ describe.skipIf(!openssl)('what OpenSSL makes', () => {
                 Valid: `${date('notBefore')} to ${date('notAfter')}`,
                 Key: 'RSA, 2048 bits',
             });
-            // A version 1 certificate (x509 -req with no extensions), and a bag of both (crl2pkcs7), with its
-            // ContentInfo and without it.
-            run('req', '-new', '-key', 'key.pem', '-out', 'v1.csr', '-subj', '/C=US/O=Chimera Test/CN=Chimera Version 1');
-            run('x509', '-req', '-in', 'v1.csr', '-signkey', 'key.pem', '-out', 'v1.der', '-outform', 'DER', '-days', '30');
+            // A version 1 certificate, and a bag of both (crl2pkcs7), with its ContentInfo and without it. Newer
+            // OpenSSLs (3.5 does) write version 3 unless told otherwise, with -x509v1; ones without that option write
+            // version 1 when there are no extensions, which this config leaves out.
+            writeFileSync(join(dir, 'plain.cnf'), '[req]\ndistinguished_name = name\n[name]\n');
+            const hasV1 = spawnSync('openssl', ['req', '-help'], { encoding: 'utf-8' }).stderr.includes('-x509v1');
+            const subject = '/C=US/O=Chimera Test/CN=Chimera Version 1';
+            run('req', '-x509', ...(hasV1 ? ['-x509v1'] : []), '-config', 'plain.cnf', '-key', 'key.pem', '-subj', subject, '-days', '30', '-outform', 'DER', '-out', 'v1.der');
             expect(run('x509', '-inform', 'DER', '-in', 'v1.der', '-noout', '-text')).toContain('Version: 1 (0x0)');
             const v1 = new Uint8Array(readFileSync(join(dir, 'v1.der')));
             expect(detect(v1, null).id).toBe('x509');

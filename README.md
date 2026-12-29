@@ -224,10 +224,12 @@ npm run test:formats        # the counts now against the baseline: any differenc
 # without the original tools (src/testing/samples.ts). After changing the generator:
 npm run samples  # writes samples/generated/; the tests check the committed files still match
 
-# Broken and crafted versions of every sample (cut short, extreme header values, flipped bytes)
+# Broken and crafted versions of the samples (cut short, extreme header values, flipped bytes): all the
+# committed ones, and up to three of each format from what else is in samples/,
 # through every parser, each in a worker capped in memory (1.5 GB, no swap, via systemd on Linux)
 # and time (10 s), to find inputs that crash, hang or allocate wildly. Those are saved to fuzz/findings/.
 npm run fuzz
+npm run fuzz -- --all                          # every file in samples/: minutes, with whole game folders in it
 npm run fuzz -- /path/to/CnCRemastered/Data   # also small files of each format from the archives there
 npm run fuzz -- --format pif,ico               # only these formats' seeds: seconds, while working on one
 npm run fuzz:repro -- fuzz/findings/<file>     # one finding, run through everything the app does with it
