@@ -51,7 +51,7 @@ describe('Windows version information', () => {
             ['File version', '1.0.0.0'],
             ['Product version', '1.0.0.0'],
             ['Flags that count', '0x3F'],
-            ['Flags', 'none'],
+            ['Flags', 'None'],
             ['Made for', '32-bit Windows on Windows NT'],
             ['Kind', 'a program'],
             ['Subkind', 'none'],

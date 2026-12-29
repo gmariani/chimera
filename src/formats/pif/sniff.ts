@@ -12,6 +12,8 @@ export interface PifSection {
     /** Where its header is. */
     at: number;
     name: string;
+    /** Switched off: Windows 3.1's PIF Editor zeroes the first letter of a section's name when another replaces it. */
+    off: boolean;
     next: number;
     dataAt: number;
     length: number;
@@ -27,15 +29,16 @@ export function pifSections(data: Uint8Array): PifSection[] | null {
         if (seen.has(at) || at + 22 > data.length || out.length > 32) return null;
         seen.add(at);
         const raw = data.subarray(at, at + 16);
-        const nul = raw.indexOf(0);
+        const off = raw[0] === 0 && raw[1] === 0x49; // "\0INDOWS 286 3.0"
+        const nul = raw.indexOf(0, off ? 1 : 0);
         if (nul <= 0) return null;
-        const name = String.fromCharCode(...raw.subarray(0, nul));
+        const name = (off ? 'W' : '') + String.fromCharCode(...raw.subarray(off ? 1 : 0, nul));
         if (!/^[\x20-\x7e]+$/.test(name)) return null;
         const next = u16(at + 16);
         const dataAt = u16(at + 18);
         const length = u16(at + 20);
         if (dataAt + length > data.length) return null;
-        out.push({ at, name, next, dataAt, length });
+        out.push({ at, name, off, next, dataAt, length });
         at = next;
     }
     return out[0]?.name === 'MICROSOFT PIFEX' ? out : null;

@@ -394,6 +394,15 @@ interface Context {
     where: string;
 }
 
+/**
+ * A TypedPropertyValue kept outside a property set stream, as a property store has them: its fields go to `r`, which is
+ * bounded by `end`. Returns what it says.
+ */
+export function readTypedValue(r: FieldReader, end: number, budget: Budget, name: string, where: string, problems: string[]): string {
+    // No property ID here means what one does in Office's sets. Strings that aren't UTF-16 are in the store's own code page, which is.
+    return typedValue(r, end, 1200, budget, { set: '', pid: -1, problems, pictures: [], name, where }).value;
+}
+
 /** A TypedPropertyValue: its type, 2 bytes of padding, then the value. */
 function typedValue(r: FieldReader, end: number, codePage: number, budget: Budget, c: Context, inList: InList = false): Read {
     if (r.at + 4 > end) {

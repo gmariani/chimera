@@ -1104,7 +1104,7 @@ export const RECORDS: Record<number, RecordKind> = {
             r.i16('Mapping mode', 'mm', { note: 'How its units turn into a size: a Windows mapping mode. 8 is any size.' });
             r.i16('Width', 'xExt', { note: 'In the mapping mode’s units.' });
             r.i16('Height', 'yExt', { note: 'In the mapping mode’s units.' });
-            r.bytes('Metafile', 'data', c.end - r.at, 'The picture, a Windows Metafile without the header a .wmf file has.');
+            r.bytes('Metafile', 'data', c.end - r.at, 'The picture, a Windows Metafile without the header a .wmf file has. It’s under Contents, with one added.');
         },
     ],
     0x0fc3: [

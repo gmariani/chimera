@@ -1,8 +1,11 @@
 import { Bytes, bytesLabel, field, fillGaps } from '../core/bytes';
+import { FieldReader, quoted } from '../core/field-reader';
 import type { Field, FormatParser } from '../core/types';
+import { type Flag, flagsField } from './pe-fields';
 import { sniffRes } from './res-sniff';
 import { viewResources, type WinResource } from './win-resource-view';
 import { languageName, resourceCounts, RESOURCE_TYPES } from './win-resources';
+import { aligned, numberOrText } from './win-text';
 
 /**
  * Resource files (.res): what a resource compiler (Microsoft's rc.exe, Wine's wrc, windres) makes of a program's .rc
@@ -14,11 +17,11 @@ import { languageName, resourceCounts, RESOURCE_TYPES } from './win-resources';
  * the empty entry is what rc.exe and wrc write, as Warcraft II Remastered's .res files and wrc's own show.
  */
 
-const MEMORY_FLAGS: [number, string][] = [
-    [0x10, 'moveable'],
-    [0x20, 'pure'],
-    [0x40, 'preload'],
-    [0x1000, 'discardable'],
+const MEMORY_FLAGS: Flag[] = [
+    [0x10, 'Movable', 'MOVEABLE', 'Windows could move it in memory to make room.'],
+    [0x20, 'Pure', 'PURE', 'It isn’t changed while the program runs, so one copy did for every copy of the program.'],
+    [0x40, 'Loaded at the start', 'PRELOAD', 'It was loaded with the program, not when first used.'],
+    [0x1000, 'Discardable', 'DISCARDABLE', 'Windows could drop it from memory, and read it again when it was needed.'],
 ];
 
 const parser: FormatParser = {
@@ -35,13 +38,6 @@ const parser: FormatParser = {
         const resources: WinResource[] = [];
         const headers = new Map<WinResource, Field[]>();
         const fields: Field[] = [];
-        // A name or a number: 0xFFFF and the number, or UTF-16 text to its NUL, within the header.
-        const nameOrNumber = (p: number, to: number): { id: number; text: string; next: number } => {
-            if (b.u16(p) === 0xffff) return { id: b.u16(p + 2), text: '', next: p + 4 };
-            let s = '';
-            for (; p + 2 <= to && b.u16(p); p += 2) s += String.fromCharCode(b.u16(p));
-            return { id: -1, text: s, next: Math.min(to, p + 2) };
-        };
         let p = 0;
         let end = 0;
         // Each entry is 32 bytes at least, so there can't be more than fit.
@@ -55,68 +51,93 @@ const parser: FormatParser = {
                 break;
             }
             const h = p + headerSize;
-            const type = nameOrNumber(p + 8, h - 16);
-            const name = nameOrNumber(type.next, h - 16);
-            const lang = b.u16(h - 10);
-            const flags = b.u16(h - 12);
-            const typeName = type.id >= 0 ? (RESOURCE_TYPES[type.id]?.name ?? `Type ${type.id}`) : type.text;
-            const shownName = name.id >= 0 ? `#${name.id}` : name.text;
+            const r = new FieldReader(data, p);
+            r.u32('Data’s size', 'DataSize', { show: bytesLabel, note: 'How long the resource itself is, after this header.' });
+            r.u32('Header’s size', 'HeaderSize', { show: bytesLabel, note: 'How long this header is: longer when the type or the name is text.' });
+            const typed = (v: number | string) => (typeof v === 'number' ? `${RESOURCE_TYPES[v]?.name ?? (v ? 'Type' : 'None')} (${v})` : quoted(v));
+            const type = numberOrText(r, h - 16, true, 'Type', 'TYPE', 'What kind of resource it is.', typed).value;
+            const name = numberOrText(r, h - 16, true, 'Name', 'NAME', 'What the program asks for it by: a number, or text.').value;
+            aligned(r, p, 4, h - 16);
+            r.bytes('Skipped', undefined, h - 16 - r.at, 'More of the header than its type and name need.');
+            r.at = h - 16;
+            r.u32('Data’s version', 'DataVersion', { note: 'The version of the way the data is laid out. Always 0.' });
+            r.push(flagsField('Memory flags', r.at, 2, r.u16At(r.at), MEMORY_FLAGS, 'How 16-bit Windows kept it in memory. Windows ignores them now.', 'MemoryFlags'));
+            r.at += 2;
+            const lang = r.u16('Language', 'LanguageId', { show: languageName, note: 'The language it’s in, for Windows to pick the user’s.' });
+            r.u32('Version', 'Version', { note: 'A number the makers can give it. Nothing uses it.' });
+            r.u32('Characteristics', 'Characteristics', { note: 'Another number for the makers’ own use.' });
+            const head = r.fields;
+            const typeId = typeof type === 'number' ? type : -1;
+            const nameId = typeof name === 'number' ? name : -1;
+            const typeName = typeof type === 'number' ? (RESOURCE_TYPES[type]?.name ?? `Type ${type}`) : type;
+            const shownName = typeof name === 'number' ? `#${name}` : name;
             const length = Math.min(size, data.length - h);
             if (length < size) warnings.push(`${typeName} ${shownName} says it’s ${bytesLabel(size)}, past the end of the file: it’s cut short.`);
-            const head = [
-                field('Data size', p, 4, bytesLabel(size)),
-                field('Header size', p + 4, 4, bytesLabel(headerSize)),
-                field('Type', p + 8, type.next - p - 8, type.id >= 0 ? `${typeName} (${type.id})` : type.text),
-                field('Name', type.next, name.next - type.next, shownName),
-                field('Data version', h - 16, 4, b.u32(h - 16)),
-                field(
-                    'Memory flags',
-                    h - 12,
-                    2,
-                    MEMORY_FLAGS.filter(([bit]) => flags & bit)
-                        .map(([, w]) => w)
-                        .join(', ') || 'none',
-                    'Left from 16-bit Windows: Windows ignores them now.'
-                ),
-                field('Language', h - 10, 2, languageName(lang)),
-                field('Version', h - 8, 4, b.u32(h - 8)),
-                field('Characteristics', h - 4, 4, b.u32(h - 4)),
-            ];
             const next = Math.min(data.length, h + length + ((4 - ((h + length) % 4)) % 4));
             if (p === 0) {
-                fields.push({ ...field('Empty entry', 0, 32, 'marks a 32-bit resource file', 'No data, type 0, name 0: 16-bit tools stop here.'), children: head });
+                fields.push({
+                    ...field(
+                        'Empty entry',
+                        0,
+                        32,
+                        'Marks a 32-bit resource file',
+                        'A resource with no data, whose type and name are 0. Older tools, for 16-bit Windows, stop at it.',
+                        'RESOURCEHEADER'
+                    ),
+                    children: head,
+                });
             } else {
-                const r: WinResource = { type: type.id >= 0 ? type.id : -1, typeName, id: name.id, name: shownName, lang, at: h, length };
-                resources.push(r);
-                headers.set(r, fillGaps(data, head, p, h, 'Not read'));
+                const resource: WinResource = { type: typeId, typeName, id: nameId, name: shownName, lang, at: h, length };
+                resources.push(resource);
+                headers.set(resource, fillGaps(data, head, p, h, 'Not read'));
             }
             end = h + length;
-            // Up to 3 zeros to the next 4-byte boundary.
-            if (next > end) {
-                const pad = data.subarray(end, next);
-                if (pad.every((v) => v === 0)) end = next;
-            }
+            // Up to 3 bytes to the next 4-byte boundary, the last one’s when they’re zeros.
+            if (next < data.length || data.subarray(end, next).every((v) => v === 0)) end = next;
             p = next;
         }
         const view = viewResources(data, resources, { stem: (context.name ?? context.label ?? 'resources').replace(/\.[^.]*$/, ''), owner: 'file', repeat, warn: (t) => warnings.push(t) });
         for (const r of resources) {
             const known = view.inside.get(r);
             const head = headers.get(r)!;
-            const children: Field[] = [{ ...field('Header', head[0].offset, r.at - head[0].offset, `${view.nameOf(r)}, ${languageName(r.lang)}`), children: head }];
+            const children: Field[] = [
+                {
+                    ...field(
+                        'Header',
+                        head[0].offset,
+                        r.at - head[0].offset,
+                        `${view.nameOf(r)}, ${languageName(r.lang)}`,
+                        'What the resource is, for the linker to put it in its place in the program.',
+                        'RESOURCEHEADER'
+                    ),
+                    children: head,
+                },
+            ];
             if (r.length)
                 children.push({
-                    ...field('Data', r.at, r.length, known?.value ?? bytesLabel(r.length)),
+                    ...field('Data', r.at, r.length, known?.value ?? bytesLabel(r.length), 'The resource itself, as it is in the program.'),
                     ...(known?.fields ? { children: fillGaps(data, known.fields, r.at, r.at + r.length, 'Not read') } : {}),
                 });
-            const to = Math.min(data.length, r.at + r.length + ((4 - ((r.at + r.length) % 4)) % 4));
-            if (to > r.at + r.length && data.subarray(r.at + r.length, to).every((v) => v === 0))
-                children.push(field('Padding', r.at + r.length, to - r.at - r.length, bytesLabel(to - r.at - r.length)));
+            const to = Math.min(end, r.at + r.length + ((4 - ((r.at + r.length) % 4)) % 4));
+            if (to > r.at + r.length) {
+                const zeros = data.subarray(r.at + r.length, to).every((v) => v === 0);
+                children.push(
+                    field(
+                        'Padding',
+                        r.at + r.length,
+                        to - r.at - r.length,
+                        bytesLabel(to - r.at - r.length),
+                        `Skipped, so that the next resource starts on a multiple of 4 bytes.${zeros ? '' : ' It isn’t zeros, as it usually is.'}`
+                    )
+                );
+            }
             fields.push({
                 ...field(
                     view.nameOf(r),
                     head[0].offset,
                     children.reduce((n, c) => n + c.length, 0),
-                    known?.value ?? bytesLabel(r.length)
+                    known?.value ?? bytesLabel(r.length),
+                    'One resource: its header, then its data.'
                 ),
                 children,
             });

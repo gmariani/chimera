@@ -1,6 +1,7 @@
 import { bytesLabel, field } from '../../core/bytes';
 import { Budget, FieldReader, glimpse, h, n, notBrokenDown, plural, quoted, textOf } from '../../core/field-reader';
 import { inflate } from '../../core/inflate';
+import { placeable } from '../metafile/inside';
 import type { StreamLayout } from './msg';
 import { type ArtPicture, isOfficeArt, readOfficeArt, unpackPicture } from './office-art';
 import { Deck, type Page, type Rec, recordAt, recordsIn, type Text, u16, u32 } from './ppt-deck';
@@ -458,6 +459,17 @@ function collect(out: Presentation, deck: Deck, pictures: Uint8Array | null, fou
     // Embedded objects: those in use by what refers to them, then those later saves replaced.
     const users = new Map<number, string>();
     for (const [id, o] of deck.objects) users.set(deck.persist.get(o.persist) ?? -1, `Object ${n(id)}${o.program ? ` (${glimpse(o.program)})` : ''}`);
+    for (const [id, { icon, program }] of [...deck.objects].slice(0, MOST_ENTRIES)) {
+        if (!icon) continue;
+        // Three 16-bit numbers first: a mapping mode, then its size in hundredths of a millimeter.
+        const [width, height] = [2, 4].map((o) => data[icon.from + o] | (data[icon.from + o + 1] << 8));
+        entries.push({
+            name: `Object ${n(id)}${program ? ` (${glimpse(program)})` : ''}’s picture.wmf`,
+            stream: DOCUMENT,
+            at: icon.from + 6,
+            data: placeable(data.subarray(icon.from + 6, icon.to), width, height),
+        });
+    }
     let older = 0;
     let spoiled = 0;
     for (const at of [...deck.objectAt.keys()].sort((a, b) => a - b)) {

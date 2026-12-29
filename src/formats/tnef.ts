@@ -774,8 +774,11 @@ function readData(r: Reading, p: Place, gather: (g: Gathered) => void): { value:
             gather({ file: { at, data: data.subarray(at, end) } });
             return { value: bytesLabel(size), children: undefined, term: 'Data', note: 'The file, as it is. It’s listed under Contents, to open or save.' };
         }
-        case 'metafile':
-            return { value: bytesLabel(size), children: undefined, term: 'Data', note: 'A Windows metafile: the drawing commands for the picture.' };
+        case 'metafile': {
+            const name = `${p.label.replace(/ › /g, ' - ')}, its picture.wmf`;
+            if (size) r.entries.push({ name, label: name, offset: at, size, data: data.subarray(at, end) });
+            return { value: bytesLabel(size), children: undefined, term: 'Data', note: 'A Windows metafile: the drawing commands for the picture. It’s listed under Contents, to open or save.' };
+        }
         case 'bytes':
             return { value: bytesWords(data.subarray(at, end)), children: undefined, term: 'Data', note: undefined };
         case 'renddata': {

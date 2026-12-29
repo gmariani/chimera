@@ -1,5 +1,7 @@
 import { Bytes, bytesLabel, field, hex } from '../core/bytes';
+import { Budget, h, notBrokenDown } from '../core/field-reader';
 import type { Field } from '../core/types';
+import { type Flag, flagsField } from './pe-fields';
 
 /**
  * What Windows programs of both kinds (16-bit NE, ne.ts; 32- and 64-bit PE, pe.ts) keep as resources, and how those
@@ -310,13 +312,13 @@ export interface VersionInfo {
 
 /** What VS_FIXEDFILEINFO starts with. */
 const VERSION_SIGNATURE = 0xfeef04bd;
-const VERSION_FLAGS: [number, string][] = [
-    [0x01, 'a debug build'],
-    [0x02, 'a prerelease'],
-    [0x04, 'patched'],
-    [0x08, 'a private build'],
-    [0x10, 'made by a tool, not written'],
-    [0x20, 'a special build'],
+const VERSION_FLAGS: Flag[] = [
+    [0x01, 'A debug build', 'VS_FF_DEBUG', 'It has debugging information, or was built with it on.'],
+    [0x02, 'A prerelease', 'VS_FF_PRERELEASE', 'It’s from before the product came out.'],
+    [0x04, 'Patched', 'VS_FF_PATCHED', 'It was changed after it was released, and isn’t the same as the original with this version.'],
+    [0x08, 'A private build', 'VS_FF_PRIVATEBUILD', 'It wasn’t built the usual way; a string says for whom.'],
+    [0x10, 'Made while installing', 'VS_FF_INFOINFERRED', 'The version information was made by a program, and parts of it may be missing or wrong.'],
+    [0x20, 'A special build', 'VS_FF_SPECIALBUILD', 'It’s a variation on the usual release; a string says how it differs.'],
 ];
 const VERSION_OS: Record<number, string> = {
     0: 'not said',
@@ -381,25 +383,32 @@ export function readVersionInfo(data: Uint8Array, at: number, length: number): V
         // A FILETIME: 100-nanosecond steps from 1601.
         const date = stamp ? new Date(stamp / 10000 - 11644473600000) : null;
         return [
-            field('Signature', f, 4, `0x${hex(u(0))}`, 'Always 0xFEEF04BD.'),
-            field('Layout version', f + 4, 4, `${u(4) >>> 16}.${u(4) & 0xffff}`),
-            field('File version', f + 8, 8, four(u(8), u(12)), 'The numbers Windows compares, to tell a newer file from an older one.'),
-            field('Product version', f + 16, 8, four(u(16), u(20))),
-            field('Flags that count', f + 24, 4, `0x${hex(u(24), 2)}`, 'Which of the flags after it mean anything.'),
+            field('Signature', f, 4, h(u(0), 8), 'Always 0xFEEF04BD: how Windows knows the numbers after it.', 'dwSignature'),
+            field('Layout version', f + 4, 4, `${u(4) >>> 16}.${u(4) & 0xffff}`, 'The version of this layout, not of the program. 1.0 in nearly every file.', 'dwStrucVersion', u(4)),
             field(
-                'Flags',
-                f + 28,
-                4,
-                flags
-                    ? VERSION_FLAGS.filter(([bit]) => flags & bit)
-                          .map(([, w]) => w)
-                          .join(', ')
-                    : 'none'
+                'File version',
+                f + 8,
+                8,
+                four(u(8), u(12)),
+                'The numbers Windows compares, to tell a newer file from an older one.',
+                'dwFileVersionMS, dwFileVersionLS',
+                `${h(u(8), 8)} ${h(u(12), 8)}`
             ),
-            field('Made for', f + 32, 4, os),
-            field('Kind', f + 36, 4, VERSION_TYPES[type] ?? `type ${type}`),
-            field('Subkind', f + 40, 4, subtype),
-            field('Date', f + 44, 8, date && !Number.isNaN(date.getTime()) ? date.toISOString().slice(0, 10) : 'none', 'Almost always left at 0.'),
+            field('Product version', f + 16, 8, four(u(16), u(20)), 'The version of the product the file is part of.', 'dwProductVersionMS, dwProductVersionLS', `${h(u(16), 8)} ${h(u(20), 8)}`),
+            field('Flags that count', f + 24, 4, h(u(24), 2), 'A bit for each of the flags after it that means anything.', 'dwFileFlagsMask', u(24)),
+            flagsField('Flags', f + 28, 4, flags, VERSION_FLAGS, 'What kind of build it is.', 'dwFileFlags'),
+            field('Made for', f + 32, 4, os, 'The system the file was made to run on.', 'dwFileOS', h(u(32), 8)),
+            field('Kind', f + 36, 4, VERSION_TYPES[type] ?? `type ${type}`, 'What kind of file it is.', 'dwFileType', type),
+            field('Subkind', f + 40, 4, subtype, 'For a driver or a font, which kind.', 'dwFileSubtype', sub),
+            field(
+                'Date',
+                f + 44,
+                8,
+                date && !Number.isNaN(date.getTime()) ? date.toISOString().slice(0, 10) : 'none',
+                'When it was made. Almost always left at 0.',
+                'dwFileDateMS, dwFileDateLS',
+                `${h(u(44), 8)} ${h(u(48), 8)}`
+            ),
         ];
     };
 
@@ -416,45 +425,83 @@ export function readVersionInfo(data: Uint8Array, at: number, length: number): V
         const isText = wide ? type === 1 : path.length >= 2 && path[0] === 'StringFileInfo';
         const valueBytes = Math.min(wide && type === 1 ? valueSaid * 2 : valueSaid, own - valueAt);
         const inside: Field[] = [
-            field('Length', p, 2, bytesLabel(said)),
-            field('Value length', p + 2, 2, wide && type === 1 ? `${valueSaid.toLocaleString('en-US')} characters` : bytesLabel(valueSaid)),
-            ...(wide ? [field('Type', p + 4, 2, type === 1 ? 'text' : type === 0 ? 'binary' : String(type))] : []),
-            field('Name', p + head, key.next - p - head, key.text),
+            field('Length', p, 2, bytesLabel(said), 'How long this part is, with everything in it.', 'wLength', said),
+            field(
+                'Value length',
+                p + 2,
+                2,
+                wide && type === 1 ? `${valueSaid.toLocaleString('en-US')} characters` : bytesLabel(valueSaid),
+                'How long its value is. 0 when it only holds other parts.',
+                'wValueLength',
+                valueSaid
+            ),
+            ...(wide ? [field('Type', p + 4, 2, type === 1 ? 'Text' : type === 0 ? 'Binary' : String(type), 'Whether the value is text or numbers.', 'wType', type)] : []),
+            field('Name', p + head, key.next - p - head, key.text, 'What this part is: Windows finds parts by their names.', 'szKey'),
         ];
         let value = '';
         let label = key.text;
         let note: string | undefined;
+        let term: string | undefined;
+        if (depth === 0) {
+            note = 'What the program says about itself: numbers for Windows, and text for people.';
+            term = 'VS_VERSIONINFO';
+        }
         if (depth === 0 && valueBytes >= 52 && b.u32(valueAt) === VERSION_SIGNATURE) {
             info.fileVersion = four(b.u32(valueAt + 8), b.u32(valueAt + 12));
             info.productVersion = four(b.u32(valueAt + 16), b.u32(valueAt + 20));
-            inside.push({ ...field('Fixed numbers', valueAt, 52, info.fileVersion, 'VS_FIXEDFILEINFO: what Windows itself reads.'), children: fixed(valueAt) });
-            if (valueBytes > 52) inside.push(field('More', valueAt + 52, valueBytes - 52, bytesLabel(valueBytes - 52)));
+            inside.push({ ...field('Fixed numbers', valueAt, 52, info.fileVersion, 'What Windows itself reads, rather than showing to people.', 'VS_FIXEDFILEINFO'), children: fixed(valueAt) });
+            if (valueBytes > 52) inside.push(field('More', valueAt + 52, valueBytes - 52, bytesLabel(valueBytes - 52), 'More than the numbers Windows knows, so nothing reads it.'));
             label = 'Version information';
             value = info.fileVersion;
         } else if (depth === 0 && valueBytes) {
             problems.push('Its version numbers don’t start with the signature Windows looks for (0xFEEF04BD), so Windows ignores them.');
-            inside.push(field('Fixed numbers', valueAt, valueBytes, bytesLabel(valueBytes)));
+            inside.push(field('Fixed numbers', valueAt, valueBytes, bytesLabel(valueBytes), 'They don’t start with the signature, so Windows ignores them.', 'VS_FIXEDFILEINFO'));
         } else if (path[0] === 'VarFileInfo' && key.text === 'Translation') {
             const pairs = Array.from({ length: Math.floor(valueBytes / 4) }, (_, i) => languageAndCodePage(b.u16(valueAt + i * 4), b.u16(valueAt + i * 4 + 2)));
             info.translations.push(...pairs);
-            pairs.forEach((t, i) => inside.push(field('Language and code page', valueAt + i * 4, 4, t)));
-            if (valueBytes % 4) inside.push(field('Left over', valueAt + valueBytes - (valueBytes % 4), valueBytes % 4, bytesLabel(valueBytes % 4)));
+            pairs.forEach((t, i) =>
+                inside.push(
+                    field(
+                        'Language and code page',
+                        valueAt + i * 4,
+                        4,
+                        t,
+                        'A language ID, then the code page its text is in. A table of strings is named for the same two.',
+                        'Value',
+                        `${h(b.u16(valueAt + i * 4), 4)} ${b.u16(valueAt + i * 4 + 2)}`
+                    )
+                )
+            );
+            if (valueBytes % 4) inside.push(field('Left over', valueAt + valueBytes - (valueBytes % 4), valueBytes % 4, bytesLabel(valueBytes % 4), 'Too short to be another language.'));
             label = 'Languages';
             value = pairs.join('; ');
             note = 'The languages and code pages the strings are in.';
+            term = 'Var';
         } else if (valueBytes) {
             value = isText ? text(valueAt, valueAt + valueBytes).text.trim() : bytesLabel(valueBytes);
-            inside.push(field('Value', valueAt, valueBytes, value));
+            inside.push(field('Value', valueAt, valueBytes, value || '(empty)', isText ? 'The text itself, ending in a zero.' : 'Numbers of a kind Windows doesn’t define.', 'Value'));
         }
-        if (key.text === 'StringFileInfo' && depth === 1) label = 'Strings';
-        if (key.text === 'VarFileInfo' && depth === 1) label = 'Languages';
+        if (key.text === 'StringFileInfo' && depth === 1) {
+            label = 'Strings';
+            note = 'What the file’s Details page shows, a table for each language.';
+            term = 'StringFileInfo';
+        }
+        if (key.text === 'VarFileInfo' && depth === 1) {
+            label = 'Languages';
+            note = 'Which languages there are strings in.';
+            term = 'VarFileInfo';
+        }
         if (path[0] === 'StringFileInfo' && depth === 2) {
             const ok = /^[0-9a-f]{8}$/i.test(key.text);
             if (!ok) badTable ||= key.text;
             label = ok ? `Strings in ${languageAndCodePage(parseInt(key.text.slice(0, 4), 16), parseInt(key.text.slice(4), 16))}` : `Strings under "${key.text}"`;
-            note = 'Named for its language and code page, as 8 hex digits.';
+            note = 'Text in one language. Named for its language and code page, as 8 hex digits.';
+            term = 'StringTable';
         }
-        if (path[0] === 'StringFileInfo' && depth === 3) note = VERSION_STRINGS[key.text];
+        if (path[0] === 'StringFileInfo' && depth === 3) {
+            note = VERSION_STRINGS[key.text] ?? 'A string of the makers’ own: Windows doesn’t define this name.';
+            term = 'String';
+        }
         // The children, as deep as Windows reads (a string is 4 below the root) and a little more.
         const kids: Field[] = [];
         let c = align(valueAt + valueBytes);
@@ -483,7 +530,15 @@ export function readVersionInfo(data: Uint8Array, at: number, length: number): V
             if (to <= covered) return;
             const zeros = data.subarray(covered, to).every((v) => v === 0);
             if (!zeros) stray++;
-            children.push(field(zeros ? 'Padding' : 'Not read', covered, to - covered, bytesLabel(to - covered), zeros ? undefined : 'Nothing in the version information accounts for it.'));
+            children.push(
+                field(
+                    zeros ? 'Padding' : 'Not read',
+                    covered,
+                    to - covered,
+                    bytesLabel(to - covered),
+                    zeros ? 'Skipped, so that what follows starts on a multiple of 4 bytes.' : 'Nothing in the version information accounts for it.'
+                )
+            );
         };
         for (const f of [...inside, ...kids].sort((x, y) => x.offset - y.offset)) {
             if (f.length <= 0) continue;
@@ -492,7 +547,7 @@ export function readVersionInfo(data: Uint8Array, at: number, length: number): V
             covered = Math.max(covered, f.offset + f.length);
         }
         gap(own);
-        return { ...field(label, p, own - p, value, note), children };
+        return { ...field(label, p, own - p, value, note, term), children };
     };
 
     const root = node(at, end, [], 0);
@@ -518,6 +573,13 @@ export function versionText(v: VersionInfo): string {
         .trim();
 }
 
+/** A field with its parts, when there's room for more. */
+function withParts(budget: Budget, f: Field, children: Field[]): Field {
+    if (!budget.open) return f;
+    budget.take(...children);
+    return { ...f, children };
+}
+
 /** A string or message, and where it is. */
 export interface ResourceString {
     id: number;
@@ -532,7 +594,7 @@ export interface ResourceString {
  * byte) and then its text, with no end marker. Empty strings are only their length. `block` is the resource's number,
  * or -1 when it has a name instead (the IDs are then counted from 0). Fields cover every byte.
  */
-export function readStringTable(data: Uint8Array, at: number, length: number, block: number, wide: boolean): { strings: ResourceString[]; fields: Field[]; problems: string[] } {
+export function readStringTable(data: Uint8Array, at: number, length: number, block: number, wide: boolean, budget = new Budget()): { strings: ResourceString[]; fields: Field[]; problems: string[] } {
     const b = new Bytes(data);
     const end = Math.min(data.length, at + length);
     const first = block > 0 ? (block - 1) * 16 : 0;
@@ -563,13 +625,18 @@ export function readStringTable(data: Uint8Array, at: number, length: number, bl
         let s = '';
         for (let k = 0; k < count; k++) s += String.fromCharCode(wide ? b.u16(p + size + k * 2) : data[p + 1 + k]);
         strings.push({ id: first + i, text: s, at: p, length: size + count * size });
-        fields.push(field(`String ${first + i}`, p, size + count * size, s));
+        fields.push(
+            withParts(budget, field(`String ${first + i}`, p, size + count * size, s, 'Text the program finds by this number, so it can be translated without changing the program.'), [
+                field('Length', p, size, `${n.toLocaleString('en-US')} character${n === 1 ? '' : 's'}`, 'How long the text is. No zero ends it.', undefined, n),
+                field('Text', p + size, count * size, s, wide ? 'The text, in UTF-16.' : 'The text, in the module’s own code page.'),
+            ])
+        );
         p += size + count * size;
     }
     flushEmpty();
     if (p < end) {
         const zeros = data.subarray(p, end).every((v) => v === 0);
-        fields.push(field(zeros ? 'Padding' : 'Not read', p, end - p, bytesLabel(end - p), zeros ? undefined : 'Past its 16 strings.'));
+        fields.push(field(zeros ? 'Padding' : 'Not read', p, end - p, bytesLabel(end - p), zeros ? 'Nothing: it fills the resource up.' : 'Past its 16 strings.'));
         if (!zeros) problems.push(`A string table has ${bytesLabel(end - p)} after its 16 strings that aren’t any of them.`);
     }
     return { strings, fields, problems };
@@ -581,7 +648,7 @@ export function readStringTable(data: Uint8Array, at: number, length: number, bl
  * of 4), its flags (1: UTF-16, otherwise the code page) and its text, usually ending in a line break and padded with
  * NULs. See MESSAGE_RESOURCE_DATA (https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-message_resource_data).
  */
-export function readMessageTable(data: Uint8Array, at: number, length: number): { strings: ResourceString[]; fields: Field[]; problems: string[] } {
+export function readMessageTable(data: Uint8Array, at: number, length: number, budget = new Budget()): { strings: ResourceString[]; fields: Field[]; problems: string[] } {
     const b = new Bytes(data);
     const end = Math.min(data.length, at + length);
     const strings: ResourceString[] = [];
@@ -591,8 +658,28 @@ export function readMessageTable(data: Uint8Array, at: number, length: number): 
     const said = b.u32(at);
     const blocks = Math.min(said, Math.floor((end - at - 4) / 12));
     if (blocks < said) problems.push(`A message table says it has ${said.toLocaleString('en-US')} blocks, but has room for ${blocks.toLocaleString('en-US')}.`);
-    fields.push(field('Blocks', at, 4, blocks));
-    if (blocks) fields.push(field('Block list', at + 4, blocks * 12, `${blocks} × 12 bytes`, 'For each block: its first and last message ID, and where its messages start.'));
+    fields.push(field('Blocks', at, 4, said, 'How many runs of messages with numbers one after another there are.', 'NumberOfBlocks', said));
+    // What one table's list and messages may take, so that a long one can't starve the rest.
+    const list = budget.list();
+    const allowed = list.left;
+    if (blocks)
+        fields.push(
+            withParts(
+                list,
+                field('Block list', at + 4, blocks * 12, `${blocks.toLocaleString('en-US')} × 12 bytes`, 'For each block: its first and last message number, and where its messages start.', 'Blocks'),
+                Array.from({ length: Math.min(blocks, Math.floor(allowed / 8)) }, (_, k): Field => {
+                    const e = at + 4 + k * 12;
+                    return {
+                        ...field(`Block ${k + 1}`, e, 12, `Messages ${b.u32(e)}–${b.u32(e + 4)}`, 'A run of messages with numbers one after another.', 'MESSAGE_RESOURCE_BLOCK'),
+                        children: [
+                            field('First message', e, 4, b.u32(e), 'The number of its first message.', 'LowId', h(b.u32(e), 8)),
+                            field('Last message', e + 4, 4, b.u32(e + 4), 'The number of its last message.', 'HighId', h(b.u32(e + 4), 8)),
+                            field('Place', e + 8, 4, `Byte ${b.u32(e + 8).toLocaleString('en-US')}`, 'Where its messages start, counted from the start of the table.', 'OffsetToEntries', b.u32(e + 8)),
+                        ],
+                    };
+                }).concat(blocks > Math.floor(allowed / 8) ? [notBrokenDown(at + 4 + Math.floor(allowed / 8) * 12, (blocks - Math.floor(allowed / 8)) * 12, 'The rest of the list')] : [])
+            )
+        );
     // Every message read takes from what the table could hold, so blocks that overlap can't make it read forever.
     let left = Math.floor((end - at) / 4);
     let short = 0;
@@ -606,6 +693,7 @@ export function readMessageTable(data: Uint8Array, at: number, length: number): 
             continue;
         }
         const from = p;
+        const own = strings.length;
         for (let id = low; id <= high && left > 0; id++, left--) {
             const n = b.u16(p);
             if (n < 4 || p + n > end) {
@@ -621,12 +709,47 @@ export function readMessageTable(data: Uint8Array, at: number, length: number): 
         }
         if (p > from)
             fields.push({
-                ...field(low === high ? `Message ${low}` : `Messages ${low}–${high}`, from, p - from, `${(high - low + 1).toLocaleString('en-US')} message${low === high ? '' : 's'}`),
-                children: strings.filter((s) => s.at >= from && s.at < p).map((s) => field(`Message ${s.id}`, s.at, s.length, s.text)),
+                ...field(
+                    low === high ? `Message ${low}` : `Messages ${low}–${high}`,
+                    from,
+                    p - from,
+                    `${(high - low + 1).toLocaleString('en-US')} message${low === high ? '' : 's'}`,
+                    'One block’s messages, one after another.'
+                ),
+                children: strings
+                    .slice(own)
+                    .map((s) =>
+                        withParts(list, field(`Message ${s.id}`, s.at, s.length, s.text, 'Text the program, or Windows’ event log, finds by this number.', 'MESSAGE_RESOURCE_ENTRY'), [
+                            field('Length', s.at, 2, bytesLabel(s.length), 'How long this entry is, with its zeros at the end.', 'Length', s.length),
+                            field(
+                                'Characters',
+                                s.at + 2,
+                                2,
+                                b.u16(s.at + 2) & 1 ? 'UTF-16' : 'Windows’ code page',
+                                'How its text is written: 1 for UTF-16, 0 for the older one-byte characters.',
+                                'Flags',
+                                b.u16(s.at + 2)
+                            ),
+                            ...(s.length > 4 ? [field('Text', s.at + 4, s.length - 4, s.text || '(empty)', '%1, %2 and so on stand for what the program fills in.', 'Text')] : []),
+                        ])
+                    ),
             });
     }
+    // Blocks in the order they're in the file; two that share bytes are shown once.
+    fields.sort((x, y) => x.offset - y.offset);
+    const apart: Field[] = [];
+    let covered = at;
+    for (const f of fields) {
+        if (f.offset < covered) {
+            problems.push(`A block of a message table (“${f.name}”) is where other messages already are, so it’s shown only once.`);
+            continue;
+        }
+        apart.push(f);
+        covered = f.offset + f.length;
+    }
+    budget.left -= allowed - list.left;
     if (short) problems.push(`${short === 1 ? 'A block' : `${short} blocks`} of a message table ${short === 1 ? 'runs' : 'run'} out before ${short === 1 ? 'its' : 'their'} last message.`);
-    return { strings, fields, problems };
+    return { strings, fields: apart, problems };
 }
 
 /**

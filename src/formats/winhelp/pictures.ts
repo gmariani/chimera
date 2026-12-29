@@ -1,7 +1,8 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
 import { type Budget, h, n, notBrokenDown, plural, textOf } from '../../core/field-reader';
-import type { Field } from '../../core/types';
+import type { DrawingPreview, Field, Preview } from '../../core/types';
 import { decodeDib, dibColors } from '../dib';
+import { type MetafileDrawer, placeable } from '../metafile/inside';
 import { unpackHelp, unpackRuns } from './lz77';
 import { HelpReader, type References } from './values';
 
@@ -36,6 +37,10 @@ export interface HelpPicture {
     about: string;
     /** Drawn, for a bitmap that could be. */
     rgba?: Uint8Array;
+    /** Drawn, for a metafile that could be; `width` and `height` are in its own units, not pixels. */
+    drawing?: DrawingPreview;
+    /** How many of a metafile's units make an inch. */
+    inch?: number;
     /** The picture as a file of its own: a .bmp, or a .wmf with a placeable header. */
     file?: Uint8Array;
     hotspots: Hotspot[];
@@ -45,6 +50,8 @@ const KINDS: Record<number, string> = { 5: 'device-dependent bitmap', 6: 'bitmap
 const PACKING = ['as it is', 'in runs', 'LZ77', 'LZ77 and runs'];
 const MAPPING = ['', 'MM_TEXT', 'MM_LOMETRIC', 'MM_HIMETRIC', 'MM_LOENGLISH', 'MM_HIENGLISH', 'MM_TWIPS', 'MM_ISOTROPIC', 'MM_ANISOTROPIC'];
 const MAPPING_NOTES = ['', 'pixels', '0.1 mm', '0.01 mm', '0.01 inch', '0.001 inch', 'twips', 'any unit, the same across and down', 'any unit, stretched to fit'];
+/** For the modes whose units have a size; the last two are given hundredths of a millimeter. */
+const UNITS_PER_INCH = [2540, 96, 254, 2540, 100, 1000, 1440, 2540, 2540];
 const HOTSPOTS: Record<number, string> = {
     0xc8: 'macro',
     0xcc: 'macro, invisible',
@@ -61,6 +68,11 @@ const HOTSPOTS: Record<number, string> = {
 /** The most a picture is unpacked to: no help picture comes near it. */
 const MOST = 1 << 26;
 
+/** How many screen pixels one of a picture's units takes: a bitmap's are pixels. */
+export const pixelsPerUnit = (p: HelpPicture): number => (p.inch ? 96 / p.inch : 1);
+/** A picture on its own, as a preview; null for one that can't be drawn. */
+export const pictureShown = (p: HelpPicture): Preview | null => p.drawing ?? (p.rgba ? { kind: 'picture', width: p.width, height: p.height, rgba: p.rgba } : null);
+
 /** What a file of help pictures holds. */
 export interface PictureFile {
     pictures: HelpPicture[];
@@ -69,7 +81,7 @@ export interface PictureFile {
 }
 
 /** Reads the SHG/MRB container at `at` (its "lP"), at most to `end`; offsets in it count from `at`. */
-export function readPictures(data: Uint8Array, at: number, end: number, what: string, budget: Budget, refs: References): PictureFile {
+export function readPictures(data: Uint8Array, at: number, end: number, what: string, budget: Budget, refs: References, drawer: MetafileDrawer): PictureFile {
     const b = new Bytes(data);
     const problems: string[] = [];
     const pictures: HelpPicture[] = [];
@@ -136,20 +148,12 @@ export function readPictures(data: Uint8Array, at: number, end: number, what: st
             packedSize = r.packed('unsigned long', 'Size packed', 'CompressedSize', { show: bytesLabel, note: packedNote });
             hotspotSize = r.packed('unsigned long', 'Hotspots’ size', 'HotspotSize', { show: bytesLabel, note: spots });
             [dataAt, hotspotAt] = places();
-            picture = { kind: 'metafile', width, height, about: `metafile, mapping mode ${mode}`, hotspots: [] };
+            picture = { kind: 'metafile', width, height, about: `metafile, mapping mode ${mode}`, inch: UNITS_PER_INCH[mode] ?? 2540, hotspots: [] };
             const raw = unpack(data.subarray(dataAt, Math.min(end, dataAt + packedSize)), packing, Math.min(size || MOST, MOST));
             if (dataAt + packedSize > end) problems.push(`${name}’s data runs past the end of what holds it.`);
-            // A placeable header (Aldus's): its key, the box (0, 0, width, height), 2,540 units an inch, its checksum.
-            const head = new Uint8Array(22);
-            const v = new DataView(head.buffer);
-            v.setUint32(0, 0x9ac6cdd7, true);
-            v.setUint16(10, width, true);
-            v.setUint16(12, height, true);
-            v.setUint16(14, 2540, true);
-            let sum = 0;
-            for (let k = 0; k < 20; k += 2) sum ^= v.getUint16(k, true);
-            v.setUint16(20, sum, true);
-            picture.file = Uint8Array.from([...head, ...raw]);
+            picture.file = placeable(raw, width, height, picture.inch);
+            picture.drawing = drawer.draw(picture.file) ?? undefined;
+            if (!picture.drawing && raw.length) problems.push(`${name} is a metafile that can’t be drawn, or draws nothing.`);
         } else {
             const dots = { show: (v: number) => `${n(v)} dots per inch` };
             r.packed('unsigned long', 'Resolution across', 'Xdpi', { ...dots, note: 'The screen it was made for, so that it can be scaled to another.' });

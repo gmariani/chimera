@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { Button, ButtonGroup, Form } from 'react-bootstrap';
 import type { DocumentBlock, DocumentLink, DocumentParagraph, DocumentPicture, DocumentPreview as DocumentData, DocumentRun, DocumentStyle } from '../core/types';
 import { Muted } from '../components/ui';
+import { drawDrawing } from '../lib/draw';
 import { fontFamily } from '../lib/fonts';
 
 /** Tab stops where a paragraph sets none: every half inch, in points. */
@@ -288,10 +289,15 @@ function Picture({ picture, go }: { picture: DocumentPicture; go: Go }) {
     const canvas = useRef<HTMLCanvasElement>(null);
     useEffect(() => {
         const c = canvas.current;
+        if (c && picture.drawing) {
+            // Sharp on screens with more than one pixel to a CSS pixel.
+            const density = window.devicePixelRatio || 1;
+            drawDrawing(c, picture.drawing, (picture.width / picture.drawing.width) * density, density);
+        }
         if (!c || !picture.rgba) return;
         c.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(picture.rgba), picture.width, picture.height), 0, 0);
     }, [picture]);
-    if (!picture.rgba)
+    if (!picture.rgba && !picture.drawing)
         return (
             <span className='doc-object' style={{ display: 'inline-block', width: picture.width, height: picture.height }}>
                 [{picture.about}]
@@ -299,7 +305,11 @@ function Picture({ picture, go }: { picture: DocumentPicture; go: Go }) {
         );
     return (
         <span className='doc-picture-frame'>
-            <canvas ref={canvas} width={picture.width} height={picture.height} />
+            {picture.drawing ? (
+                <canvas ref={canvas} style={{ width: picture.width, height: picture.height }} />
+            ) : (
+                <canvas ref={canvas} width={picture.width} height={picture.height} style={picture.shown} />
+            )}
             {picture.hotspots.map((h, i) => (
                 <button
                     type='button'

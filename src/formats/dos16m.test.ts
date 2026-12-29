@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Parsed } from '../core/types';
+import { expectTiled, fieldAt, says } from '../testing/fields.test-util';
 import { gameDir } from '../testing/game-data';
 import { dos4gwProgram } from '../testing/samples';
 import module from './dos16m-module';
@@ -10,9 +11,9 @@ import { inspect } from './inspect';
 import mz from './mz';
 
 const parse = (data: Uint8Array, name = 'program.exe') => mz.parse(data, { name, names: [] }) as Parsed;
-/** Where the sample's parts are: the loader is 33 bytes, the module's header 176 and its code 16. */
+/** Where the sample's parts are: the loader is 33 bytes, the module's header 176, its two descriptors 16, its code 16 and its relocations 6. */
 const MODULE = 33;
-const PROGRAM = MODULE + 0xb0 + 16;
+const PROGRAM = MODULE + 0xb0 + 16 + 16 + 6;
 
 describe('DOS/16M and DOS/4GW', () => {
     it('reads the modules bound after the loader, and the program they run, marking every byte', async () => {
@@ -46,6 +47,19 @@ describe('DOS/16M and DOS/4GW', () => {
             ['program-program-object-1-code.bin', data.length - 4096 - 16, 4096],
             ['program-program-object-2-data.bin', data.length - 16, 16],
         ]);
+    });
+
+    it('reads a module’s segments and the places in them to correct', () => {
+        const inside = fieldAt(parse(dos4gwProgram()).fields, 'DOS/16M module VMM.EXP');
+        expectTiled(inside.children!, MODULE, PROGRAM);
+        expect(says(inside)).toEqual({ Header: 'VMM.EXP', 'Descriptor table': '2 segments', 'Segment 0x0080': '16 bytes', 'Segment 0x0088': '1 place to correct' });
+        expect(says(fieldAt(inside.children!, 'Header'))).toMatchObject({ 'Least memory': '4 KB', 'Made with': 'GLU (2072)', 'Next module': `At byte ${PROGRAM}` });
+        expect(fieldAt(inside.children!, 'Descriptor table', 'Segment 0x0080').value).toBe('Code, 16 bytes');
+        expect(fieldAt(inside.children!, 'Segment 0x0088', 'In segment 0x0080', 'Place').value).toBe('0x0004');
+        // A table that says more than the module has: its bytes are kept whole.
+        const wrong = dos4gwProgram();
+        wrong.set([0xff, 0xff], MODULE + 0xb0);
+        expect(says(fieldAt(parse(wrong).fields, 'DOS/16M module VMM.EXP'))).toEqual({ Header: 'VMM.EXP', Module: '38 bytes' });
     });
 
     it('opens a module saved on its own', async () => {
@@ -94,6 +108,13 @@ describe.skipIf(!CNC)('the readme viewer and installers Westwood bound to DOS/4G
                 r.parsed.entries!.slice(0, modules.length).map((e) => e.label),
                 path
             ).toEqual(modules);
+            // Every module's segments end exactly where what follows it starts.
+            for (const name of modules) {
+                const inside = fieldAt(r.parsed.fields, `DOS/16M module ${name}`);
+                expect(inside.children![1].name, path).toBe('Descriptor table');
+                expect(inside.children!.at(-1)!.name, path).toMatch(/^Segment 0x/);
+                expectTiled(inside.children!, inside.offset, inside.offset + inside.length);
+            }
             const bound = r.parsed.fields.at(-1)!;
             expect([bound.name, bound.offset, bound.children!.find((f) => f.name === 'LE header')!.offset], path).toEqual(['Bound program', at, code]);
             expect(

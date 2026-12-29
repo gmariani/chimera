@@ -2,7 +2,7 @@ import { bytesLabel } from '../../core/bytes';
 import type { Field } from '../../core/types';
 import { decoder } from '../cfb/properties';
 import type { Font } from './document';
-import { SYMBOL_FONT } from './symbol-font';
+import { symbolText } from '../metafile/symbols';
 import { describeWord, htmlTagParameter, WORDS } from './words';
 
 /**
@@ -223,9 +223,10 @@ export function outline(
                 else {
                     const page = fonts.get(g.font)?.codePage ?? codePage;
                     // In the Symbol font, a byte is the character the font draws for it, as the document shows it.
-                    const symbol = fonts.get(g.font)?.symbol === true;
-                    const ch = symbol ? String.fromCharCode(SYMBOL_FONT[v] ?? v) : decoder(page).decode(Uint8Array.of(v));
-                    value = `${ch === '�' ? 'part of a two-byte character' : `“${ch}”`} (byte 0x${h.toUpperCase()} ${symbol ? 'in the Symbol font' : `in code page ${page}`})`;
+                    const face = fonts.get(g.font);
+                    const symbol = face?.symbol === true;
+                    const ch = symbol ? symbolText(String.fromCharCode(v), face.name) : decoder(page).decode(Uint8Array.of(v));
+                    value = `${ch === '�' ? 'part of a two-byte character' : `“${ch}”`} (byte 0x${h.toUpperCase()} ${symbol ? `in the ${face.name} font` : `in code page ${page}`})`;
                     if (ch !== '�') {
                         text(ch);
                         raw = ch;

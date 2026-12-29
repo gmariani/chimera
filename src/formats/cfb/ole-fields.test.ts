@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Field, Parsed } from '../../core/types';
 import { compObj, compoundFile, linkObject, olePicture, oleStream, objectsDocument, packagedFile } from '../../testing/samples';
+import { wmfPicture } from '../../testing/metafiles';
 import { inspect } from '../inspect';
 import cfb from './index';
 import { readOleStream } from './ole-fields';
@@ -111,6 +112,21 @@ describe('the streams OLE keeps beside an object', () => {
         // The bitmap gets the 14-byte header of a .bmp file.
         expect(o.files.map((f) => [f.name, f.data.length])).toEqual([['picture.bmp', 14 + dib.length]]);
         expect([...o.files[0].data.subarray(0, 2), o.files[0].data[10]]).toEqual([0x42, 0x4d, 54]);
+    });
+
+    it('takes a metafile out with the header a .wmf file has, and shows it on the stream’s own page', async () => {
+        const metafile = wmfPicture().subarray(22);
+        const data = bytes(u32(0xffffffff), u32(3), u32(4), u32(1), u32(0xffffffff), u32(2), u32(0), u32(7620), u32(5080), u32(metafile.length), metafile);
+        const o = read('[2]OlePres000', data);
+        expect(o.problems).toEqual([]);
+        const [file] = o.files;
+        expect([file.name, file.data.length]).toEqual(['picture.wmf', 22 + metafile.length]);
+        const { parsed, format } = await inspect(file.data, { name: 'picture.wmf', names: [] });
+        expect([format.id, parsed.warnings, parsed.preview?.kind === 'stack' && parsed.preview.items[0].preview.kind]).toEqual(['wmf', [], 'drawing']);
+        const whole = compoundFile([{ name: '\u0002OlePres000', data }]);
+        const e = (cfb.parse(whole, { name: 'a.doc', names: [] }) as Parsed).entries!.find((x) => x.format === 'ole-stream')!;
+        const shown = (await inspect(e.data, { name: e.name, names: [], inside: { name: 'a.doc', data: whole, entry: e.label } }, { hint: e.format, shownName: e.label })).parsed;
+        expect(shown.preview?.kind).toBe('drawing');
     });
 
     it('reads what made an object, and its Unicode names when they’re there', () => {

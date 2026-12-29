@@ -1,3 +1,5 @@
+import type { MetafileDrawer } from '../metafile/inside';
+import { symbolText } from '../metafile/symbols';
 import { bytesLabel, field, fillGaps } from '../../core/bytes';
 import { type Budget, glimpse, h, n, notBrokenDown, plural, textOf } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
@@ -111,11 +113,12 @@ export interface TopicSource {
     unit: number;
     budget: Budget;
     refs: References;
+    drawer: MetafileDrawer;
 }
 
 /** Reads |TOPIC at `at` to `end`. */
 export function readTopics(data: Uint8Array, at: number, end: number, src: TopicSource): Topics {
-    const { minor, flags, phrases, budget, refs } = src;
+    const { minor, flags, phrases, budget, refs, drawer } = src;
     const problems: string[] = [];
     const topics: Topic[] = [];
     const embedded: HeldPicture[] = [];
@@ -311,7 +314,7 @@ export function readTopics(data: Uint8Array, at: number, end: number, src: Topic
         } else if (type === TEXT || type === TABLE || (old && type === TEXT30)) {
             const t = readText(new HelpReader(first, 0, place + LINK, quiet), text, type, src, font, (at, picture) => {
                 const what = `Picture ${embedded.length + 1} held in the topic “${topic?.title ?? ''}”`;
-                const file = readPictures(picture, 0, picture.length, what, budget, refs);
+                const file = readPictures(picture, 0, picture.length, what, budget, refs, drawer);
                 embedded.push({ topic: topic?.title ?? '', data: picture, read: file });
                 problems.push(...file.problems);
                 return { number: embedded.length - 1, fields: moved(fillGaps(picture, file.fields, 0, picture.length, 'Not pointed to'), place + LINK + at) };
@@ -549,7 +552,7 @@ function readText(
             });
         }
     }
-    const out: number[] = [];
+    let out = '';
     const cells: HelpParagraph[][] = columns.map(() => []);
     const paragraphs: HelpParagraph[] = [];
     const texts = new HelpReader(strings, 0, 0, r.quiet);
@@ -558,7 +561,7 @@ function readText(
     // The font in use carries on from record to record, as helpdeco keeps it.
     let font = startFont;
     const put = (text: string) => {
-        for (const c of text) out.push(c.charCodeAt(0));
+        out += text;
     };
 
     /** A paragraph's layout: what follows, then each that does. */
@@ -656,11 +659,11 @@ function readText(
         const hotspot = (popup: boolean, plain: boolean) => `${popup ? 'Popup' : 'Jump'}${plain ? ' (not underlined)' : ''}`;
         while (r.at < first.length) {
             const was = r.at;
-            const from = texts.at;
-            if (from < strings.length) {
-                const text = texts.string(`String ${texts.fields.length + 1}`, 'STRINGZ', strings.length);
+            if (texts.at < strings.length) {
+                // In a symbol font, its codes are shown as the characters they draw.
+                const text = symbolText(texts.string(`String ${texts.fields.length + 1}`, 'STRINGZ', strings.length), styles[font]?.face ?? '');
                 if (text) {
-                    for (let i = from; i < strings.length && strings[i]; i++) out.push(strings[i]);
+                    put(text);
                     run({ kind: 'text', text, font, ...(link && { link }) });
                 }
             }
@@ -898,7 +901,7 @@ function readText(
         }
     r.bytes('Unused', undefined, first.length - r.at);
     const block: HelpBlock = type === TABLE ? { kind: 'table', columns, relative, rows: [Array.from(cells, (c) => c ?? [])] } : (paragraphs[0] ?? { kind: 'paragraph', runs: [] });
-    return { text: textOf(Uint8Array.from(out)), length, unknown, pictures, paragraphs, block, font, fields: r.fields, strings: texts.fields };
+    return { text: out, length, unknown, pictures, paragraphs, block, font, fields: r.fields, strings: texts.fields };
 }
 
 const LEADS = (popup: boolean) => `A hotspot starts here: a click on the text after it ${popup ? 'shows a topic in a small window over this one' : 'opens another topic'}.`;

@@ -1,5 +1,9 @@
 import { Bytes, bytesLabel, field, fillGaps } from '../core/bytes';
+import { Budget, cutAt, FieldReader, glimpse, n, quoted } from '../core/field-reader';
+import { CHARSET_NAMES } from './charsets';
 import { decodeDib } from './dib';
+import { controlStyle, dialogStyle, extendedStyle } from './win-styles';
+import { aligned, numberOrText, plainLabel, terminated } from './win-text';
 import type { DialogControl, DialogControlKind, Field, Preview } from '../core/types';
 
 /**
@@ -26,36 +30,8 @@ const WS_DISABLED = 0x08000000;
 const WS_CAPTION = 0x00c00000;
 const DS_SETFONT = 0x40;
 
-/** The window styles worth saying, in words. */
-const WINDOW_STYLES: [number, string][] = [
-    [0x80000000, 'pop-up'],
-    [0x40000000, 'child'],
-    [WS_VISIBLE, 'visible'],
-    [WS_DISABLED, 'disabled'],
-    [0x00800000, 'border'],
-    [0x00400000, 'dialog frame'],
-    [0x00200000, 'vertical scroll bar'],
-    [0x00100000, 'horizontal scroll bar'],
-    [0x00080000, 'window menu'],
-    [0x00040000, 'resizable'],
-    [0x00020000, 'starts a group'],
-    [0x00010000, 'tab stop'],
-];
-const DIALOG_STYLES: [number, string][] = [
-    [0x01, 'absolute position'],
-    [0x02, 'system modal'],
-    [0x40, 'own font'],
-    [0x80, 'modal frame'],
-    [0x400, 'no idle messages'],
-    [0x800, 'centered'],
-    [0x2000, 'control'],
-];
-
-const words = (value: number, names: [number, string][]) =>
-    names
-        .filter(([bit]) => (value & bit) === bit)
-        .map(([, w]) => w)
-        .join(', ') || 'none';
+/** Font weights by name (LOGFONT's lfWeight). */
+const WEIGHTS: Record<number, string> = { 0: 'any', 100: 'thin', 200: 'extra light', 300: 'light', 400: 'normal', 500: 'medium', 600: 'semibold', 700: 'bold', 800: 'extra bold', 900: 'heavy' };
 
 /** What a control is, by its class and style. */
 function kindOf(className: string, style: number): { kind: DialogControlKind; align?: 'left' | 'center' | 'right'; what: string } {
@@ -108,218 +84,154 @@ export interface Dialog {
  * Reads a dialog template at `at`, at most `length` bytes; `wide` for a 32-bit program's (UTF-16, aligned), otherwise a
  * 16-bit module's. `find` gives the pictures its image controls name. Null when it's too short for even its header.
  */
-export function readDialog(data: Uint8Array, at: number, length: number, wide: boolean, find?: FindPicture): Dialog | null {
+export function readDialog(data: Uint8Array, at: number, length: number, wide: boolean, find?: FindPicture, budget = new Budget()): Dialog | null {
     const b = new Bytes(data);
+    const r = new FieldReader(data, at);
     const end = Math.min(data.length, at + length);
     const problems: string[] = [];
     const extended = b.u16(at) === 1 && b.u16(at + 2) === 0xffff;
-    const align = (p: number, to: number) => at + Math.ceil((p - at) / to) * to;
     const header = wide ? (extended ? 26 : 18) : extended ? 25 : 13;
     if (at + header > end) return null;
     let cut = false;
 
-    /** Text to its terminator, within the template. */
-    const text = (p: number): { text: string; next: number } => {
-        let s = '';
-        if (wide) {
-            for (; p + 2 <= end && b.u16(p); p += 2) s += String.fromCharCode(b.u16(p));
-            if (p + 2 > end) cut = true;
-            return { text: s, next: Math.min(end, p + 2) };
-        }
-        for (; p < end && data[p]; p++) s += String.fromCharCode(data[p]);
-        if (p >= end) cut = true;
-        return { text: s, next: Math.min(end, p + 1) };
+    const shown = (v: number | string) => (typeof v === 'number' ? `#${v}` : v ? quoted(v) : 'None');
+    const text = (name: string, term: string, note: string) => {
+        const t = terminated(r, end, wide, name, term, note);
+        if (t.cut) cut = true;
+        return t.text;
     };
-    /** A name or a number: 0xFFFF (32-bit) or 0xFF (16-bit), then the number; otherwise text. `bare` takes 16-bit's one-byte classes. */
-    const nameOrNumber = (p: number, bare = false): { value: number | string; next: number } => {
-        if (wide) {
-            if (b.u16(p) === 0xffff) return { value: b.u16(p + 2), next: p + 4 };
-            const t = text(p);
-            return { value: t.text, next: t.next };
-        }
-        if (bare && data[p] >= 0x80) return { value: data[p], next: p + 1 };
-        if (data[p] === 0xff) return { value: b.u16(p + 1), next: p + 3 };
-        const t = text(p);
-        return { value: t.text, next: t.next };
+    const either = (name: string, term: string, note: string, show = shown) => {
+        const t = numberOrText(r, end, wide, name, term, note, show);
+        if (t.cut) cut = true;
+        return t.value;
     };
-    const shown = (v: number | string) => (typeof v === 'number' ? `#${v}` : v ? `"${v}"` : 'none');
+    const align = (to: number) => {
+        if (wide) aligned(r, at, to, end);
+    };
+    const styled = (make: (at: number, v: number) => Field): number => {
+        const v = r.u32At(r.at);
+        r.push(make(r.at, v));
+        r.at += 4;
+        return v;
+    };
+    const units = (v: number) => `${n(v)} units`;
+    const place = (from: string) => [
+        r.i16('Left', 'x', { show: units, note: `Its left edge, in dialog units from the left of ${from}: each is a quarter of the width of the font’s average letter.` }),
+        r.i16('Top', 'y', { show: units, note: `Its top edge, in dialog units from the top of ${from}: each is an eighth of the height of a letter.` }),
+        r.i16('Width', 'cx', { show: units, note: 'In dialog units, so it grows with the font.' }),
+        r.i16('Height', 'cy', { show: units, note: 'In dialog units, so it grows with the font.' }),
+    ];
+    const help = () => r.u32('Help ID', 'helpID', { note: 'The number the program is given when help is asked for here.' });
 
     // The header.
-    const head: Field[] = [];
-    let style: number, count: number, p: number;
-    if (extended) {
-        style = b.u32(at + 12);
-        head.push(
-            field('Layout version', at, 2, 1),
-            field('Extended', at + 2, 2, '0xFFFF', 'Marks the extended layout.'),
-            field('Help ID', at + 4, 4, b.u32(at + 4)),
-            field(
-                'Extended style',
-                at + 8,
-                4,
-                `0x${b
-                    .u32(at + 8)
-                    .toString(16)
-                    .toUpperCase()}`
-            )
-        );
-        head.push(field('Style', at + 12, 4, `${words(style, WINDOW_STYLES)}; ${words(style, DIALOG_STYLES)}`));
-        count = wide ? b.u16(at + 16) : data[at + 16];
-        p = at + (wide ? 18 : 17);
-        head.push(field('Controls', at + 16, wide ? 2 : 1, count));
-    } else if (wide) {
-        style = b.u32(at);
-        head.push(
-            field('Style', at, 4, `${words(style, WINDOW_STYLES)}; ${words(style, DIALOG_STYLES)}`),
-            field(
-                'Extended style',
-                at + 4,
-                4,
-                `0x${b
-                    .u32(at + 4)
-                    .toString(16)
-                    .toUpperCase()}`
-            )
-        );
-        count = b.u16(at + 8);
-        head.push(field('Controls', at + 8, 2, count));
-        p = at + 10;
-    } else {
-        style = b.u32(at);
-        head.push(field('Style', at, 4, `${words(style, WINDOW_STYLES)}; ${words(style, DIALOG_STYLES)}`));
-        count = data[at + 4];
-        head.push(field('Controls', at + 4, 1, count));
-        p = at + 5;
-    }
-    const i16 = (q: number) => (b.u16(q) << 16) >> 16;
-    const [x, y, cx, cy] = [i16(p), i16(p + 2), i16(p + 4), i16(p + 6)];
-    head.push(field('Place', p, 4, `${x}, ${y}`, 'In dialog units, from its owner’s top left (or the screen’s).'), field('Size', p + 4, 4, `${cx} × ${cy}`, 'In dialog units.'));
-    p += 8;
-    const menu = nameOrNumber(p);
-    head.push(field('Menu', p, menu.next - p, shown(menu.value)));
-    p = menu.next;
-    if (wide) p = align(p, 2);
-    const cls = nameOrNumber(p);
-    head.push(field('Window class', p, cls.next - p, cls.value === '' ? 'the usual one for dialogs' : shown(cls.value)));
-    p = cls.next;
-    if (wide) p = align(p, 2);
-    const title = text(p);
-    head.push(field('Title', p, title.next - p, title.text || '(none)'));
-    p = title.next;
+    let style = 0;
+    let count = 0;
+    let [cx, cy] = [0, 0];
+    let title = '';
     let font = { name: '', size: 0 };
-    // DS_SHELLFONT includes DS_SETFONT's bit.
-    if (style & DS_SETFONT) {
-        if (wide) p = align(p, 2);
-        const size = b.u16(p);
-        const fontAt = p;
-        p += extended ? 6 : 2;
-        const name = text(p);
-        font = { name: name.text, size };
-        head.push(
-            field('Font', fontAt, name.next - fontAt, `${name.text}, ${size} point`, extended ? 'Its size, weight, whether it’s italic, its character set, and its name.' : 'Its size and name.')
-        );
-        p = name.next;
-    }
-    const fields: Field[] = [{ ...field('Header', at, p - at, title.text || 'no title'), children: fillGaps(data, head, at, p, 'Not read') }];
+    const head = r.group(
+        'Dialog',
+        extended ? 'DLGTEMPLATEEX' : wide ? 'DLGTEMPLATE' : undefined,
+        () => {
+            const controls = () =>
+                wide
+                    ? r.u16('Controls', extended ? 'cDlgItems' : 'cdit', { note: 'How many controls the dialog has.' })
+                    : r.u8('Controls', extended ? 'cDlgItems' : undefined, { note: 'How many controls the dialog has.' });
+            if (extended) {
+                r.u16('Layout', 'dlgVer', { note: 'The version of the extended layout, always 1.' });
+                r.u16('Extended', 'signature', { hex: true, note: 'Always 0xFFFF: marks the extended layout, which no style of the older one could start with.' });
+                help();
+                styled((p, v) => extendedStyle(p, v, 'exStyle'));
+                style = styled(dialogStyle);
+            } else {
+                style = styled(dialogStyle);
+                if (wide) styled((p, v) => extendedStyle(p, v, 'dwExtendedStyle'));
+            }
+            count = controls();
+            [, , cx, cy] = place(style & 1 ? 'the screen' : 'the window that opens it');
+            either('Menu', 'menu', 'The dialog’s menu bar: a menu’s number or name. Dialogs seldom have one.');
+            align(2);
+            either('Window class', 'windowClass', 'What kind of window it is. Empty for Windows’ own dialog.', (v) => (v === '' ? 'Windows’ own for dialogs' : shown(v)));
+            align(2);
+            title = text('Title', 'title', 'What its title bar says.');
+            // DS_SHELLFONT includes DS_SETFONT's bit.
+            if (style & DS_SETFONT) {
+                align(2);
+                const size = r.u16('Font’s size', 'pointsize', { show: (v) => `${n(v)} point`, note: 'The size of its letters, in points: 72 to an inch.' });
+                if (extended) {
+                    r.u16('Font’s weight', 'weight', { show: (v) => `${n(v)}${WEIGHTS[v] ? ` (${WEIGHTS[v]})` : ''}`, note: 'How heavy the letters are, from 100 to 900.' });
+                    r.yes('Italic', 'italic', 1, 'Whether the letters slant.');
+                    r.pick('Character set', 'charset', 1, CHARSET_NAMES, 'Which characters the font is asked to have.');
+                }
+                font = { name: text('Font', 'typeface', 'The font of all its text.'), size };
+            }
+            return title || '(no title)';
+        },
+        'How the dialog looks as a whole. Its controls follow.'
+    ) as Field;
+    budget.take(head);
 
     // Each control. The smallest is 24 bytes (32-bit), 14 (16-bit), so the count can't ask for more than fit.
     const smallest = wide ? (extended ? 28 : 24) : extended ? 30 : 14;
-    const fitting = Math.max(0, Math.floor((end - p) / smallest) + 1);
+    const fitting = Math.max(0, Math.floor((end - r.at) / smallest) + 1);
     if (count > fitting) problems.push(`The dialog says it has ${count.toLocaleString('en-US')} controls, more than its ${bytesLabel(length)} can hold.`);
     const controls: DialogControl[] = [];
     const pictures: { kind: 'icon' | 'bitmap'; ref: number | string }[] = [];
     for (let i = 0; i < Math.min(count, fitting); i++) {
-        if (wide) p = align(p, 4);
-        if (p + (wide ? 18 : 13) > end) {
+        align(4);
+        if (r.at + (wide ? 18 : 13) > end) {
             cut = true;
             break;
         }
-        const from = p;
-        const parts: Field[] = [];
-        let cStyle: number, id: number;
-        let place: number;
-        if (wide && extended) {
-            parts.push(
-                field('Help ID', p, 4, b.u32(p)),
-                field(
-                    'Extended style',
-                    p + 4,
-                    4,
-                    `0x${b
-                        .u32(p + 4)
-                        .toString(16)
-                        .toUpperCase()}`
-                )
-            );
-            cStyle = b.u32(p + 8);
-            parts.push(field('Style', p + 8, 4, words(cStyle, WINDOW_STYLES)));
-            place = p + 12;
-            id = b.u32(p + 20);
-            parts.push(field('ID', p + 20, 4, id));
-            p += 24;
+        const from = r.at;
+        const outer = r.fields;
+        r.fields = [];
+        // The style is said once the control's class is known: its low bits depend on it.
+        let styleAt = 0;
+        const skipStyle = () => {
+            styleAt = r.at;
+            r.at += 4;
+            return r.u32At(styleAt);
+        };
+        const inDialog = 'the dialog';
+        const ID = { note: 'The number the program knows this control by. Text it never touches often has −1, shown here as the largest number.' };
+        let cStyle: number, id: number, box: number[];
+        if (extended) {
+            help();
+            styled((p, v) => extendedStyle(p, v, 'exStyle'));
+            cStyle = skipStyle();
+            box = place(inDialog);
+            id = r.u32('ID', 'id', ID);
         } else if (wide) {
-            cStyle = b.u32(p);
-            parts.push(
-                field('Style', p, 4, words(cStyle, WINDOW_STYLES)),
-                field(
-                    'Extended style',
-                    p + 4,
-                    4,
-                    `0x${b
-                        .u32(p + 4)
-                        .toString(16)
-                        .toUpperCase()}`
-                )
-            );
-            place = p + 8;
-            id = b.u16(p + 16);
-            parts.push(field('ID', p + 16, 2, id));
-            p += 18;
-        } else if (extended) {
-            parts.push(
-                field('Help ID', p, 4, b.u32(p)),
-                field(
-                    'Extended style',
-                    p + 4,
-                    4,
-                    `0x${b
-                        .u32(p + 4)
-                        .toString(16)
-                        .toUpperCase()}`
-                )
-            );
-            cStyle = b.u32(p + 8);
-            parts.push(field('Style', p + 8, 4, words(cStyle, WINDOW_STYLES)));
-            place = p + 12;
-            id = b.u32(p + 20);
-            parts.push(field('ID', p + 20, 4, id));
-            p += 24;
+            cStyle = skipStyle();
+            styled((p, v) => extendedStyle(p, v, 'dwExtendedStyle'));
+            box = place(inDialog);
+            id = r.u16('ID', 'id', ID);
         } else {
-            place = p;
-            id = b.u16(p + 8);
-            cStyle = b.u32(p + 10);
-            parts.push(field('ID', p + 8, 2, id), field('Style', p + 10, 4, words(cStyle, WINDOW_STYLES)));
-            p += 14;
+            box = place(inDialog);
+            id = r.u16('ID', 'id', ID);
+            cStyle = skipStyle();
         }
-        const [ix, iy, iw, ih] = [i16(place), i16(place + 2), i16(place + 4), i16(place + 6)];
-        parts.push(field('Place', place, 4, `${ix}, ${iy}`), field('Size', place + 4, 4, `${iw} × ${ih}`));
-        if (wide) p = align(p, 2);
-        const c = nameOrNumber(p, true);
-        const className = typeof c.value === 'number' ? (CLASSES[c.value] ?? `class #${c.value}`) : c.value;
-        parts.push(field('Window class', p, c.next - p, className));
-        p = c.next;
-        if (wide) p = align(p, 2);
-        const t = nameOrNumber(p);
-        parts.push(field('Text', p, t.next - p, typeof t.value === 'number' ? `#${t.value}` : t.value));
-        p = t.next;
+        const [ix, iy, iw, ih] = box;
+        align(2);
+        const classOf = (v: number | string) => (typeof v === 'number' ? (CLASSES[v] ?? `class #${v}`) : v);
+        const CLASS_NOTE = 'What kind of control it is. The six Windows 3 has are given by number.';
+        let className: string;
+        if (!wide && data[r.at] >= 0x80 && data[r.at] !== 0xff) className = classOf(r.u8('Kind of control', 'windowClass', { show: classOf, note: CLASS_NOTE }));
+        else className = classOf(either('Kind of control', 'windowClass', CLASS_NOTE, classOf));
+        r.push(controlStyle(styleAt, cStyle, className));
+        r.fields.sort((x, y) => x.offset - y.offset);
+        align(2);
+        const t = { value: either('Text', 'title', 'What it says, or the number or name of the picture it shows.') };
         // Creation data: a count (a byte for 16-bit classic, a word otherwise), then that many bytes, on a word boundary for 32-bit.
-        const extraAt = p;
-        const extra = wide || extended ? b.u16(p) : data[p];
-        p += wide || extended ? 2 : 1;
-        if (extra && wide) p = align(p, 2);
-        if (p + extra > end) cut = true;
-        p = Math.min(end, p + extra);
-        parts.push(field('Creation data', extraAt, p - extraAt, extra ? bytesLabel(extra) : 'none', 'For the control’s own use.'));
+        const extraSize = { show: bytesLabel, note: 'How many bytes for the control’s own use follow.' };
+        const extra = wide || extended ? r.u16('Own data’s size', extended ? 'extraCount' : undefined, extraSize) : r.u8('Own data’s size', undefined, extraSize);
+        if (extra) align(2);
+        if (r.at + extra > end) cut = true;
+        r.bytes('Own data', undefined, Math.min(extra, end - r.at), 'Given to the control when it’s made. Only the control knows what it means.');
+        r.at = Math.min(r.at, end);
+        const parts = cutAt(end, r.fields);
+        r.fields = outer;
 
         const { kind, align: textAlign, what } = kindOf(className, cStyle);
         // A drop-down list's height is how far its list drops; closed, it's a line of text tall.
@@ -345,23 +257,34 @@ export function readDialog(data: Uint8Array, at: number, length: number, wide: b
             else control.text = `${what[0].toUpperCase()}${what.slice(1)} ${ref === '' ? 'the program sets itself' : shown(ref)}`;
         }
         controls.push(control);
-        const label = control.text && kind !== 'image' ? ` "${control.text.replace(/&(.)/g, '$1')}"` : '';
-        fields.push({
-            ...field(`Control ${i + 1}`, from, p - from, `${what[0].toUpperCase()}${what.slice(1)}${label}, ID ${id}`, control.hidden ? 'Hidden until the program shows it.' : undefined),
-            children: fillGaps(data, parts, from, p, 'Not read'),
-        });
+        const label = control.text && kind !== 'image' ? ` ${quoted(glimpse(plainLabel(control.text)))}` : '';
+        const f: Field = {
+            ...field(
+                `Control ${i + 1}`,
+                from,
+                r.at - from,
+                `${what[0].toUpperCase()}${what.slice(1)}${label}, ID ${id}`,
+                `One of the things in the dialog.${control.hidden ? ' It’s hidden until the program shows it.' : ''}`,
+                extended ? 'DLGITEMTEMPLATEEX' : wide ? 'DLGITEMTEMPLATE' : undefined
+            ),
+            children: parts,
+        };
+        if (budget.open) budget.take(f);
+        else delete f.children;
+        r.push(f);
     }
     // (A count past what fits has already been said: running out is then expected.)
     if (cut && count <= fitting) problems.push('The dialog runs past the end of its resource: what’s past it wasn’t read.');
 
+    const p = Math.min(r.at, end);
     // Dialog units to pixels: a quarter of the font's average character width, an eighth of its height. Windows measures
     // the font; this takes the sizes MS Sans Serif and Tahoma have at 96 dots an inch (6 × 13 pixels at 8 points), and
     // the system font's 8 × 16 for a dialog with no font of its own.
     const tall = font.size ? Math.round(((font.size * 96) / 72) * 1.22) : 16;
     const across = font.size ? Math.round((tall * 6) / 13) : 8;
     return {
-        preview: { kind: 'dialog', title: title.text, caption: (style & WS_CAPTION) === WS_CAPTION, width: cx, height: cy, units: [across / 4, tall / 8], font, controls },
-        fields: fillGaps(data, fields, at, p, 'Not read'),
+        preview: { kind: 'dialog', title, caption: (style & WS_CAPTION) === WS_CAPTION, width: cx, height: cy, units: [across / 4, tall / 8], font, controls },
+        fields: fillGaps(data, cutAt(end, r.fields), at, p, 'Not read'),
         layout: `${wide ? '32-bit' : '16-bit'}${extended ? ', extended' : ''}`,
         end: p,
         pictures,

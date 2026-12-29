@@ -48,7 +48,7 @@ describe('a compound file’s streams, opened from Contents', () => {
         const main = await stream('presentation.ppt', 'PowerPoint Document');
         expect(main.preview).toEqual({ kind: 'text', text: PRESENTATION_TEXT });
         expect(main.fields[0].name).toBe('Document');
-        expect(main.entries!.map((e) => e.name)).toEqual(['Object 2 (Excel.Sheet.8).xls', 'Macros.ole']);
+        expect(main.entries!.map((e) => e.name)).toEqual(['Object 2 (Excel.Sheet.8)’s picture.wmf', 'Object 2 (Excel.Sheet.8).xls', 'Macros.ole']);
         // The number comes from the document's stream, not from this one.
         const pictures = await stream('presentation.ppt', 'Pictures');
         expect(pictures.fields.map((f) => f.name)).toEqual(['Picture 1']);

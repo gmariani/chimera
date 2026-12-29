@@ -153,9 +153,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     lnk: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'the header, the ID list’s shell items, the link info, the strings, and the extra data blocks (the tracker’s machine and network card, environment paths, known folders)',
-        missing: 'the console and property store blocks’ insides, and the rarer kinds of shell item',
-        against: 'LnkParse3, on real shortcuts from GOG’s installer and Wine',
+        reads: 'every field of the header, the ID list’s shell items, the link info, the strings and every extra data block, the console’s settings and the property store included',
+        missing: 'some rare kinds of shell item and private properties, whose meaning isn’t known, are shown as bytes',
+        against: 'LnkParse3, on 1,019 real shortcuts',
     },
     iso: {
         depth: 'solid',
@@ -280,7 +280,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         depth: 'thorough',
         checked: 'reference',
         reads: 'every group and destination; text, formatting, tables, pictures, objects (OLE 1.0, packages), fields; what exploit documents do',
-        missing: 'page layout, headers and footers, shapes and lists aren’t drawn; WMF and EMF pictures aren’t drawn',
+        missing: 'page layout, headers and footers, shapes and lists aren’t drawn',
         against: 'rtfdump (objects, by their bytes) and LibreOffice (text) on 23 real documents',
     },
     flv: {
@@ -305,7 +305,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
             'the rest of GSUB’s and GPOS’s lookups (pair adjustment, context, marks) are marked, not broken down; the variation tables (gvar, HVAR, avar, STAT), bitmap and color glyphs (EBDT, CBDT, sbix, SVG, COLR) and CFF2 are bytes; hinting instructions are marked, not listed',
         against: 'fontTools on 511 fonts (glyph order, cmap, head, hhea, OS/2, post, hmtx, names, layout features and lookup types, kerning pairs, glyph outlines), and fc-scan',
     },
-    pbj: { depth: 'solid', checked: 'samples', reads: 'every record and instruction', against: '.chimera’s samples only' },
+    pbj: { depth: 'solid', checked: 'real files', reads: 'every record, and every instruction’s parts', against: 'the kernel in a real Flash movie, and .chimera’s sample' },
     mp3: { depth: 'solid', checked: 'samples', reads: 'ID3 tags and every frame’s header', missing: 'frames aren’t decoded here (the browser plays them)', against: '.chimera’s samples only' },
     'westwood-drv': { depth: 'solid', checked: 'real files', reads: 'Dune II’s ALFX.DRV and PCSOUND.DRV: entry points, every function, their tables', against: 'Dune II’s' },
     ail: { depth: 'solid', checked: 'real files', reads: 'AIL 2 drivers: every function and the devices they drive', missing: 'later AIL versions', against: 'Dune II’s and Kyrandia’s' },
@@ -313,9 +313,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     pif: {
         depth: 'solid',
         checked: 'real files',
-        reads: 'the basic section and every section header',
-        missing: 'the other sections’ settings are shown whole, not field by field',
-        against: 'TD’s and RA’s',
+        reads: 'every setting of every section: basic, standard and enhanced mode, Windows 95, NT 3.1 and NT 4.0',
+        missing: 'Microsoft never documented it: a few settings of Windows 95 and NT 4.0 are shown as not known',
+        against: 'TD’s and RA’s, and two others',
     },
     ico: { depth: 'thorough', checked: 'real files', reads: '1 to 32 bits per pixel, and PNG; icons and cursors', against: 'the games’ and their installers’' },
     ani: { depth: 'thorough', checked: 'real files', reads: 'every chunk, step and frame', against: 'RA’s cursor themes and Generals’' },
@@ -346,7 +346,6 @@ export const SCORECARDS: Record<string, Scorecard> = {
         depth: 'thorough',
         checked: 'reference',
         reads: 'every attribute [MS-OXTNEF] has and the older ones real files carry, field by field; every property list, named properties by number and by string; attachments, OLE objects and messages attached, read in their place; the old message classes',
-        missing: 'attachments’ Windows metafile pictures (attAttachMetaFile) aren’t drawn',
         against: 'tnefparse (attachments and HTML bodies, by SHA-256) on 31 real files, and the spec’s example meeting response',
     },
     'ole-properties': {
@@ -384,7 +383,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'macros aren’t run; no real .gid or annotation file to check against',
         against: 'helpdeco: every topic record of 22 real help files',
     },
-    shg: { depth: 'solid', checked: 'reference', reads: 'bitmaps and DIBs in every packing, hotspots', missing: 'metafiles aren’t drawn', against: 'helpdeco' },
+    shg: { depth: 'solid', checked: 'reference', reads: 'bitmaps, DIBs and metafiles in every packing, hotspots', against: 'helpdeco' },
     zip: {
         depth: 'solid',
         checked: 'reference',
@@ -438,7 +437,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'name constraints, policy mappings and the rarer extensions are DER, unnamed',
         against: 'OpenSSL’s asn1parse and x509 on the 113 root certificates Ubuntu ships',
     },
-    res: { depth: 'solid', checked: 'reference', reads: '32-bit resource files and what’s inside them', missing: '16-bit .res files', against: 'Wine’s wrc' },
+    res: { depth: 'solid', checked: 'reference', reads: '32-bit resource files, every header, and what’s inside them', missing: '16-bit .res files', against: 'Wine’s wrc' },
     version: { depth: 'thorough', checked: 'real files', reads: '16- and 32-bit version information, every node', against: 'the games’ programs' },
     'win-menu': { depth: 'thorough', checked: 'real files', reads: 'classic and extended menus', against: 'TS’s' },
     'win-menu-16': { depth: 'solid', checked: 'reference', reads: '16-bit menus', against: 'Raymond Chen’s worked example' },
@@ -463,7 +462,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         against: 'TD’s and RA’s installers, Dune II’s icons',
     },
     le: { depth: 'solid', checked: 'real files', reads: 'LE and LX: every header field, object, page and fixup', against: 'TD’s and Counterstrike’s DOS/4GW programs' },
-    dos16m: { depth: 'solid', checked: 'real files', reads: 'every header field of DOS/16M’s modules', against: 'TD’s and Counterstrike’s' },
+    dos16m: { depth: 'solid', checked: 'real files', reads: 'DOS/16M’s modules: every header field, the segments, and the places in them to correct', against: 'TD’s and Counterstrike’s' },
     mz: {
         depth: 'solid',
         checked: 'real files',

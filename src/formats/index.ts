@@ -39,7 +39,7 @@ import { sniffBig } from './big-layout';
 import { sniffCdRaw } from './cd-raw/sniff';
 import { sniffCue } from './cue/sheet';
 import { sniffIso } from './iso/layout';
-import { sniffLnk } from './lnk-sniff';
+import { sniffLnk } from './lnk/sniff';
 import { sniffTnef } from './tnef-sniff';
 import { sniffRefPack } from './refpack-sniff';
 import { sniffDecorations, sniffEobFont, sniffInf, sniffItems, sniffItemTypes, sniffLevelStates, sniffMaze, sniffSave, sniffVcn, sniffVmp } from './eob/sniff';
@@ -54,7 +54,7 @@ import { sniffMz } from './mz-sniff';
 import { sniffDos16mModule } from './dos16m-sniff';
 import { sniffLe } from './le-sniff';
 import { sniffCertificate, sniffPkcs7 } from './pkcs7-sniff';
-import { sniffPif } from './pif-sniff';
+import { sniffPif } from './pif/sniff';
 import { sniffVersion } from './version-sniff';
 import { sniffRes } from './res-sniff';
 import { sniffAil } from './ail-sniff';
@@ -406,7 +406,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'westwood-drv', name: 'Sound driver (Westwood DRV)', extensions: ['drv'], sniff: sniffDrv, byNameAlone: false, load: parserOf(() => import('./westwood/drv')) },
     { id: 'ail', name: 'Sound driver (Miles AIL 2)', extensions: ['adv'], sniff: sniffAil, load: parserOf(() => import('./ail')) },
     { id: 'sos', name: 'Sound drivers (HMI SOS)', extensions: ['386'], sniff: sniffSos, byNameAlone: false, load: parserOf(() => import('./sos')) },
-    { id: 'pif', name: 'Program information file (PIF)', extensions: ['pif'], sniff: sniffPif, load: parserOf(() => import('./pif')) },
+    { id: 'pif', name: 'Program information file (PIF)', extensions: ['pif'], sniff: sniffPif, load: parserOf(() => import('./pif/index')) },
     { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },

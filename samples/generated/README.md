@@ -44,10 +44,10 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `word97.doc` | Word 97 document in a compound file: its text in two pieces, one in code page 1252 and one in UTF-16, the first bold in Arial | 7,168 bytes |
 | `workbook.xls` | Excel 97 workbook in a compound file: a font, a date format, cell formats, shared strings (two in UTF-16), a sheet with text, numbers, a date, TRUE, an error and a formula | 3,072 bytes |
 | `macros.doc` | Word 97 document with a VBA macro project: its dir stream and two modules’ source compressed, one only the attributes Office writes, one with code | 9,216 bytes |
-| `presentation.ppt` | PowerPoint 97 presentation saved twice: two slides, notes, a comment, a link, a picture, an embedded workbook and a macro project | 12,288 bytes |
+| `presentation.ppt` | PowerPoint 97 presentation saved twice: two slides, notes, a comment, a link, a picture, an embedded workbook and a macro project | 13,312 bytes |
 | `message.msg` | Outlook message: its properties in UTF-16, a recipient, a text file attached, the body as text and as RTF compressed with LZFu | 6,144 bytes |
-| `winmail.dat` | TNEF stream: the sender, subject, date and a recipient as attributes, the properties with RTF compressed with LZFu and two named ones, a text file and a message attached | 1,289 bytes |
-| `document.rtf` | RTF document: fonts, colors, formatting, Unicode, a Symbol bullet, a table, a PNG picture, a link, a Paintbrush object | 3,962 bytes |
+| `winmail.dat` | TNEF stream: the sender, subject, date and a recipient as attributes, the properties with RTF compressed with LZFu and two named ones, a text file and a message attached | 1,988 bytes |
+| `document.rtf` | RTF document: fonts, colors, formatting, Unicode, a Symbol bullet, a table, a PNG picture, a link, a Paintbrush object | 5,420 bytes |
 | `video.flv` | Flash Video: onMetaData with an index of its key frames, three Screen Video frames (key, one block changed, key), 16-bit PCM sound | 25,234 bytes |
 | `movie.swf` | Flash movie in ActionScript 3: shapes (a gradient, a curve, a bitmap fill), a font with kerning and alignment zones, a text and a text field, a sound, a morph shape, a sprite, a button with a filter, a class in ABC, objects placed with filters | 1,251 bytes |
 | `movie-as2.swf` | Flash movie in ActionScript 2: a DefineFont font and its info, a text, a button with an action and a sound, a sprite and its init actions, streaming sound, clip actions, actions with a constant pool | 779 bytes |
@@ -91,7 +91,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `menus-dune2000.uib` | Dune 2000 MENUS.UIB: two menus and their layouts | 64 bytes |
 | `campaign-dune2000.uib` | Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2 | 7,800 bytes |
 | `file.txt.gz` | gzip: a short text, its name and time kept, one back-reference | 41 bytes |
-| `shortcut.lnk` | Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings and a tracker block | 516 bytes |
+| `shortcut.lnk` | Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings, a tracker block, a known folder and an app’s ID | 824 bytes |
+| `shortcut-95.lnk` | Windows shortcut as Windows 95 makes one: 8-bit strings, and nothing after them | 352 bytes |
 | `disc.iso` | ISO 9660 disc image: Joliet names, a folder, two files, and an El Torito boot image | 65,536 bytes |
 | `disc-rockridge.iso` | ISO 9660 disc image with Rock Ridge: Unix names, modes and dates, a symbolic link, and a file with extended attributes | 51,200 bytes |
 | `disc-xa.iso` | Disc image (ISO 9660) with CD-ROM XA’s attributes, as a PlayStation disc has: a folder and a text file | 51,200 bytes |
@@ -125,6 +126,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `archive.zip` | ZIP archive: stored, Deflate and DCL-imploded files, a folder, a name in UTF-8, sizes in a descriptor, a comment | 879 bytes |
 | `archive-zip64.zip` | ZIP archive with ZIP64’s end record, locator, and header offsets in ZIP64 extra fields | 1,005 bytes |
 | `archive-extras.zip` | ZIP archive with extra fields: Unix times and owners, Windows times, a name in UTF-8, Android’s alignment; and a symbolic link | 736 bytes |
+| `drawing.shg` | Windows Help picture: a metafile, with a hotspot that opens a popup | 728 bytes |
 | `help.hlp` | Windows Help file (Windows 3.1): two topics, one with a table in its non-scrolling band, two fonts, phrase-compressed and LZ77, indexes, a window, a picture with a hotspot | 5,147 bytes |
 | `patch.rtp` | RTPatch patch, laid out as Counterstrike’s: a file added, one deleted, and one changed by a program using every operation | 355 bytes |
 | `help-30.hlp` | Windows Help file (Windows 3.0): two topics, a popup and a jump by a topic’s number, a phrase table, a picture, nothing packed | 3,866 bytes |
@@ -141,13 +143,14 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `signature.p7s` | Authenticode signature (PKCS #7): a program’s hash, a code-signing certificate, the signer’s attributes | 824 bytes |
 | `certificate.cer` | Certificate (X.509 version 3) for code signing, with a 1,024-bit RSA key | 387 bytes |
 | `program-le.exe` | A Linear Executable (LE) as Watcom lays one out: two objects, an exported entry point, two fixups, an import | 4,496 bytes |
-| `program-dos4gw.exe` | A 32-bit DOS program as DOS/4GW binds one: its loader, a DOS/16M module (VMM.EXP), then the program (LE) it runs | 4,721 bytes |
+| `kernel.pbj` | Pixel Bender kernel: reads a picture and multiplies its colors by a brightness | 136 bytes |
+| `program-dos4gw.exe` | A 32-bit DOS program as DOS/4GW binds one: its loader, a DOS/16M module (VMM.EXP), then the program (LE) it runs | 4,743 bytes |
 | `program.exe` | DOS program linked as Borland’s TLINK does with overlays: relocations, the segment table, one overlay with a fixup | 262 bytes |
 | `program-pe.exe` | Windows program (PE, 32-bit) that does nothing: an import, an export, debug info naming a PDB, an icon and version information | 3,072 bytes |
 | `program-pe64.exe` | The same program, 64-bit (PE32+), with a Rich header as Microsoft’s linker leaves | 3,584 bytes |
 | `resources.res` | Resource file (.res) as a resource compiler writes one: an icon, a string, and a dialog that shows the icon | 684 bytes |
 | `version-info.bin` | Version information saved from a Windows program: version 1.0.0.0, five strings in English (US) | 524 bytes |
-| `program.pif` | Windows program information file: runs CHIMERA.EXE /SAMPLE, with the Windows 3 sections | 545 bytes |
+| `program.pif` | Windows program information file: runs CHIMERA.EXE /SAMPLE, with a hot key, and settings for Windows 3 and 95 | 995 bytes |
 | `strings-dune2.eng` | Dune II string table, compressed as the game does | 291 bytes |
 | `strings-dos.ger` | C&C-style string table, plain, with accented letters in DOS characters | 42 bytes |
 | `record.bin` | TD recorded game: a power plant built and placed, an infantryman sent across | 222 bytes |

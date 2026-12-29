@@ -1,5 +1,5 @@
 import type { DocumentBlock, DocumentLink, DocumentPage, DocumentParagraph, DocumentPicture, DocumentPreview, DocumentRun, DocumentStyle } from '../../core/types';
-import type { HelpPicture } from './pictures';
+import { type HelpPicture, pixelsPerUnit } from './pictures';
 import type { HelpWindow } from './system';
 import type { HeldPicture, HelpBlock, HelpParagraph, HelpTarget, Topic } from './topics';
 
@@ -74,12 +74,16 @@ export function buildDocument(src: DocumentSource): { preview: DocumentPreview; 
     // Pictures: the |bm files', by their number, and those held in topics, by theirs.
     const pictures: DocumentPicture[] = [];
     const addPicture = (p: HelpPicture) => {
+        // A metafile's units aren't pixels; its hotspots are taken to be in the same ones (no file with both was found).
+        const by = pixelsPerUnit(p);
+        const px = (v: number) => Math.round(v * by);
         pictures.push({
-            width: p.width,
-            height: p.height,
+            width: Math.max(1, px(p.width)),
+            height: Math.max(1, px(p.height)),
             rgba: p.rgba,
+            drawing: p.drawing,
             about: p.about,
-            hotspots: p.hotspots.map((h) => ({ x: h.x, y: h.y, width: h.width, height: h.height, link: linkOf(hotspotTarget(h.code, h.hash, h.target)) })),
+            hotspots: p.hotspots.map((h) => ({ x: px(h.x), y: px(h.y), width: px(h.width), height: px(h.height), link: linkOf(hotspotTarget(h.code, h.hash, h.target)) })),
         });
         return pictures.length - 1;
     };
@@ -128,7 +132,7 @@ export function buildDocument(src: DocumentSource): { preview: DocumentPreview; 
             start: Math.max(0, src.start),
             styles,
             pictures,
-            note: `${broken ? `${broken.toLocaleString('en-US')} of its hotspots lead to topics it doesn’t have. ` : ''}Laid out as WinHelp drew it, as near as a browser can: fonts Windows had are swapped for ones like them, metafiles aren’t drawn, and buttons and windows from DLLs are said in words.`,
+            note: `${broken ? `${broken.toLocaleString('en-US')} of its hotspots lead to topics it doesn’t have. ` : ''}Laid out as WinHelp drew it, as near as a browser can: fonts Windows had are swapped for ones like them, and buttons and windows from DLLs are said in words.`,
         },
         problems,
     };

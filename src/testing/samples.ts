@@ -1189,9 +1189,32 @@ export function linearProgram({ lx = false }: { lx?: boolean } = {}): Uint8Array
 }
 
 /**
+ * A Pixel Bender kernel, as Adobe's compiler laid one out: its version, name and maker, a picture to read, the pixel it
+ * gives back, and a brightness with its least value; then four instructions that read a pixel and multiply its color.
+ */
+export function pixelBenderKernel(): Uint8Array {
+    const z = (s: string) => [...text(s), 0];
+    const float = (v: number) => [...new Uint8Array(new Float32Array([v]).buffer)].reverse();
+    return bytes(
+        [0xa5, ...u32(1)],
+        [0xa4, ...u16(8), ...text('Brighten')],
+        [0xa0, 0x0c, ...z('vendor'), ...z('Chimera')],
+        [0xa1, 1, 0x02, ...u16(0), 0x0c, ...z('_OutCoord')],
+        [0xa3, 0, 4, ...z('source')],
+        [0xa1, 2, 0x04, ...u16(1), 0x0f, ...z('result')],
+        [0xa1, 1, 0x01, ...u16(0), 0x02, ...z('brightness')],
+        [0xa2, 0x01, ...z('minValue'), ...float(0.5)],
+        [0x30, ...u16(1), 0xf1, ...u16(0), 0x10, 0], // f1 = sampleNearest(texture 0, f0.xy)
+        [0x32, ...u16(2), 0x80, ...float(1.5)], // f2.x = 1.5
+        [0x03, ...u16(2), 0x80, ...u16(0), 0x80, 0], // f2.x = f2.x * f0.z
+        [0x03, ...u16(1), 0xe2, ...u16(2), 0x00, 0] // f1.xyz = f1.xyz * f2.xxx
+    );
+}
+
+/**
  * A 32-bit DOS program as DOS/4GW binds one: a DOS program (the extender's loader; here its code is a bare RETF), then
- * a DOS/16M module ("BW", its 176-byte header naming VMM.EXP and where the next part is, then 16 bytes standing in for
- * its code), then the program the extender runs, linearProgram's.
+ * a DOS/16M module ("BW", its 176-byte header naming VMM.EXP and where the next part is, a descriptor for each of its two
+ * segments, then the segments: 16 bytes standing in for its code, and one place in it to correct), then the program the extender runs, linearProgram's.
  */
 export function dos4gwProgram(): Uint8Array {
     const loader = [
@@ -1213,12 +1236,16 @@ export function dos4gwProgram(): Uint8Array {
         0xcb,
     ];
     const moduleAt = loader.length;
-    const programAt = moduleAt + 0xb0 + 16;
+    const segments = [...u16(15), ...u16(0), 0, 0x9a, ...u16(1), ...u16(5), ...u16(0), 0, 0x92, ...u16(1), ...new Array(16).fill(0x90), ...u16(0x82), ...u16(1), ...u16(4)];
+    const size = 0xb0 + segments.length;
+    const programAt = moduleAt + size;
     const header = new Array(0xb0).fill(0);
-    header.splice(0, 6, ...text('BW'), ...u16((0xb0 + 16) % 512), ...u16(1));
-    header.splice(0x1a, 10, ...u16(0x818), ...u32(programAt), ...u32(0xb0 + 16));
+    header.splice(0, 6, ...text('BW'), ...u16(size % 512), ...u16(1));
+    header.splice(0x0a, 14, ...[4, 384, 0x80, 0, 0x88, 0, 0x80].flatMap(u16)); // memory in KB, the stack, relocations, where it starts
+    header.splice(0x18, 14, ...u16(0x3fff), ...u16(0x818), ...u32(programAt), ...u32(size), ...u16(0x88));
+    header.splice(0x30, 12, ...[0x1000, 0, 0x0003, 0, 128 + 16 - 1, 0x80].flatMap(u16));
     header.splice(0x70, 8, ...text('VMM.EXP'), 0);
-    return Uint8Array.from([...loader, ...header, ...new Array(16).fill(0x90), ...linearProgram()]);
+    return Uint8Array.from([...loader, ...header, ...segments, ...linearProgram()]);
 }
 
 /**
@@ -2414,7 +2441,9 @@ export function presentation({ last = -1, first = 0, runs = '' }: { last?: numbe
                 pptRecord(0x0fc3, 0, [...u32(1), ...u32(0), ...u32(2), ...u32(3), ...u32(6), ...u32(0)], 1),
                 pptString(1, 'Worksheet'),
                 pptString(2, 'Excel.Sheet.8'),
-                pptString(3, 'Microsoft Excel Worksheet')
+                pptString(3, 'Microsoft Excel Worksheet'),
+                // The metafile that stands for it: its mapping mode and size, then the metafile without a .wmf file's header.
+                pptRecord(0x0fc1, 0, [...u16(8), ...u16(7620), ...u16(5080), ...wmfPicture().subarray(22)])
             )
         ),
         pptHolder(0x03f2, 0, pptHolder(0x07d5, 0, pptRecord(0x0fb7, 0, [...utf16z('Arial'), ...new Array(52).fill(0), 0, 0, 4, 0x22]))),
@@ -2796,6 +2825,8 @@ export function tnefAttributes(): TnefAttribute[] {
         { level: 2, id: 0x00018010, data: tnefString('NOTES.TXT') },
         { level: 2, id: 0x00038013, data: sent },
         { level: 2, id: 0x0006800f, data: notes },
+        // The picture that stands for it in the body.
+        { level: 2, id: 0x00068011, data: wmfPicture() },
         {
             level: 2,
             id: 0x00069005,
@@ -3035,6 +3066,18 @@ function helpPicture(signature: number, hotspots: number[]): number[] {
     return [...u16(signature), ...u16(1), ...u32(pictureAt), ...head, ...u32(dataAt), ...u32(hotspots.length ? dataAt + pixels.length : 0), ...[0, 0, 0, 0, 255, 255, 255, 0], ...pixels, ...hotspots];
 }
 
+/**
+ * A help picture on its own (SHG): a metafile, not packed, stretched to fit 76.2 × 50.8 mm, whose sun is a hotspot that
+ * opens a topic in a popup. Made by hand after helpdeco's helpfile.txt.
+ */
+export function helpDrawing(): Uint8Array {
+    const metafile = Array.from(wmfPicture().subarray(22));
+    const hotspots = [1, ...u16(1), ...u32(0), 0xe2, 0, 0, ...u16(5715), ...u16(423), ...u16(1270), ...u16(1270), ...u32(0x370e6d04), ...helpString('sun'), ...helpString('second')];
+    const head = [8, 0, ...helpWord(8), ...u16(7620), ...u16(5080), ...helpLong(metafile.length), ...helpLong(metafile.length), ...helpLong(hotspots.length)];
+    const dataAt = head.length + 8;
+    return Uint8Array.from([...u16(0x506c), ...u16(1), ...u32(8), ...head, ...u32(dataAt), ...u32(dataAt + metafile.length), ...metafile, ...hotspots]);
+}
+
 /** A help file of these internal files. */
 export function helpFile(files: [string, number[]][]): Uint8Array {
     // Laid out from byte 16: each file's 9-byte header and its bytes, then the directory.
@@ -3062,7 +3105,7 @@ export function helpFile(files: [string, number[]][]): Uint8Array {
  * keyword and map indexes, and |bm0, a 1-bit picture packed in runs, with a hotspot that jumps to the second topic.
  * The topics are LZ77-packed (every byte as it is), in one 4 KB block. Made by hand after helpdeco's helpfile.txt.
  */
-export function winHelp({ hall = false }: { hall?: boolean } = {}): Uint8Array {
+export function winHelp({ hall = false, picture: shown }: { hall?: boolean; picture?: number[] } = {}): Uint8Array {
     const [ansi, zstr] = [helpText, helpString];
     const phrases = ['Chimera', 'sample', 'the '];
 
@@ -3216,7 +3259,7 @@ export function winHelp({ hall = false }: { hall?: boolean } = {}): Uint8Array {
         ...record(6, window),
     ];
     // |bm0, with a hotspot (a jump to "second") over all of it.
-    const bm0 = helpPicture(0x506c, [1, ...u16(1), ...u32(0), 0xe3, 0, 0, ...u16(0), ...u16(0), ...u16(8), ...u16(2), ...u32(SECOND), ...zstr('arrow'), ...zstr('second')]);
+    const bm0 = shown ?? helpPicture(0x506c, [1, ...u16(1), ...u32(0), 0xe3, 0, 0, ...u16(0), ...u16(0), ...u16(8), ...u16(2), ...u32(SECOND), ...zstr('arrow'), ...zstr('second')]);
     const files: [string, number[]][] = [
         ['|SYSTEM', system],
         ...phraseFiles,
@@ -3538,17 +3581,43 @@ export function dosProgram({ fixup = 1 }: { fixup?: number } = {}): Uint8Array {
     return data;
 }
 
+/** Enhanced-mode settings: a window, kept running behind others, Alt+Tab left to the program, Ctrl+Alt+F5 to reach it. */
+const pifEnhanced = () =>
+    bytes(
+        [640, 256, 100, 50, 1024, 0, 2048, 512].flatMap(u16),
+        u16(0x0002 | 0x0020 | 0x1000),
+        u16(0x0002),
+        u16(0x001f),
+        [0, 0x3f, 0x000c, 0x000f].flatMap(u16),
+        new Uint8Array(10),
+        text('/SAMPLE /386'.padEnd(64, '\0'))
+    );
+
+/** Windows 95's settings: an icon, 50 lines, a font, the window's place, and 16 MB for a protected-mode program. */
+const pifWindows95 = () => {
+    const out = new Uint8Array(0x1ac);
+    out.set(text('PIFMGR.DLL'), 0x58);
+    out.set([12, 2, 0, 0, 0, 0, 0, 50, 1, 0, 0, 0, 0, 50, 1, 0, 5, 25, 3, 200, 1000, 2, 10].flatMap(u16), 0xa8);
+    out.set([0x040c, 0, 8, 12, 8, 12].flatMap(u16), 0xde);
+    out.set(text('Terminal'), 0xea);
+    out.set(text('Courier New'), 0x10a);
+    out.set([3, 0, 80, 50, 640, 600, 648, 627, 22, 0, 1, 0xffff, 0xffff, 0xffff, 0xffff, 40, 30, 688, 657].flatMap(u16), 0x12c);
+    out.set([16384, 1].flatMap(u16), 0x1a8);
+    return out;
+};
+
 /**
- * A program information file, as Windows 3's PIF Editor wrote one: the 0x171-byte basic section (title, memory, program,
- * folder, parameters, screen), then the section headers, each a 16-character name, the next header's offset, and its
- * data's offset and length: "MICROSOFT PIFEX" (pointing back at the basic section), then the enhanced-mode and
- * standard-mode settings (left empty here).
+ * A program information file: the 0x171-byte basic section (title, memory, program, folder, parameters, screen), then the
+ * section headers, each a 16-character name, the next header's offset, and its data's offset and length: "MICROSOFT PIFEX"
+ * (pointing back at the basic section), then the enhanced-mode, standard-mode and Windows 95 settings. A section given as
+ * a number is that many zeros.
  */
 export function pif({
     sections = [
-        ['WINDOWS 386 3.0', 0x68],
-        ['WINDOWS 286 3.0', 6],
-    ] as [string, number][],
+        ['WINDOWS 386 3.0', pifEnhanced()],
+        ['WINDOWS 286 3.0', bytes([512, 0].flatMap(u16), [0x01, 0x40])],
+        ['WINDOWS VMM 4.0', pifWindows95()],
+    ] as [string, number | Uint8Array][],
 } = {}): Uint8Array {
     const basic = new Uint8Array(0x171);
     const put = (at: number, value: string, length: number, pad = 0x20) => {
@@ -3559,21 +3628,20 @@ export function pif({
     basic.set([...u16(640), ...u16(256)], 0x20);
     put(0x24, 'CHIMERA.EXE', 63);
     basic[0x24 + 'CHIMERA.EXE'.length] = 0;
-    basic.set(u16(0x10), 0x63); // close the window when it ends
+    basic[0x63] = 0x10; // close the window when it ends
     put(0x65, 'C:\\CHIMERA', 64, 0);
     put(0xa5, '/SAMPLE', 64, 0);
-    basic.set([0, 1, 0, 0xff, 25, 80], 0xe5);
-    const all: [string, number][] = [['MICROSOFT PIFEX', 0x171], ...sections];
-    const headers: number[] = [];
+    basic.set([0, 1, 0, 0xff, 25, 80, 0, 0, 7, 0], 0xe5);
+    basic[1] = basic.reduce((sum, v) => sum + v, 0) & 0xff;
+    const all: [string, Uint8Array][] = [['MICROSOFT PIFEX', new Uint8Array()], ...sections.map(([name, d]): [string, Uint8Array] => [name, typeof d === 'number' ? new Uint8Array(d) : d])];
+    const headers: Uint8Array[] = [];
     let at = 0x171;
-    all.forEach(([name, length], i) => {
-        const headerAt = at;
-        const ownData = i === 0 ? 0 : headerAt + 22;
-        const next = i === all.length - 1 ? 0xffff : headerAt + 22 + (i === 0 ? 0 : length);
-        headers.push(...text(name.padEnd(15, '\0')), 0, ...u16(next), ...u16(ownData), ...u16(length), ...(i === 0 ? [] : new Array(length).fill(0)));
+    all.forEach(([name, d], i) => {
+        const next = at + 22 + d.length;
+        headers.push(bytes(text(name.padEnd(16, '\0')), u16(i === all.length - 1 ? 0xffff : next), u16(i ? at + 22 : 0), u16(i ? d.length : 0x171), d));
         at = next;
     });
-    return bytes(basic, headers);
+    return bytes(basic, ...headers);
 }
 
 /**
@@ -5123,6 +5191,24 @@ export const cueSheet = (): Uint8Array =>
 
 // Windows shortcuts
 
+/** When the shortcut’s folders and file changed: 2009-12-09 10:02:00, as an MS-DOS date and time. */
+const CHANGED = [0x89, 0x3b, 0x40, 0x50];
+/** A property store of one set: its ID as bytes, then each property's number and value (its type, then its data). */
+export function propertySet(id: string, properties: [number, number[]][]): number[] {
+    const values = properties.flatMap(([n, value]) => [...u32(value.length + 9), ...u32(n), 0, ...value]);
+    return [...u32(values.length + 28), ...text('1SPS'), ...classBytes(id), ...values, ...u32(0)];
+}
+/** A string in UTF-16, as a property store has it (VT_LPWSTR), padded to 4 bytes. */
+export const propertyText = (s: string) => {
+    const chars = [...s, '\0'].flatMap((c) => u16(c.charCodeAt(0)));
+    return [...u32(0x1f), ...u32(s.length + 1), ...chars, ...new Array(chars.length % 4).fill(0)];
+};
+/** The sample's extra blocks: the target in System32 (a known folder: the rest of the path starts at the last step), and the app's ID. */
+export const SHORTCUT_BLOCKS: [number, number[]][] = [
+    [0xa000000b, [...classBytes('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}'), ...u32(0xd7)]],
+    [0xa0000009, [...propertySet('{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}', [[5, propertyText('Chimera.Sample')]]), ...u32(0)]],
+];
+
 /**
  * A Windows shortcut (.lnk) to a file under C:\, as Explorer writes one: the header, the target's ID list (This PC, the
  * drive, each folder, the file), the link info (a fixed drive and the full path), Unicode strings, and a tracker block
@@ -5135,7 +5221,22 @@ export function windowsShortcut({
     icon = 'C:\\Windows\\System32\\notepad.exe',
     description = 'Read me',
     show = 1,
-}: { path?: string; args?: string; icon?: string; description?: string; show?: number } = {}): Uint8Array {
+    old = false,
+    share = '',
+    blocks = [],
+}: {
+    path?: string;
+    args?: string;
+    icon?: string;
+    description?: string;
+    show?: number;
+    /** As Windows 95 makes one: 8-bit strings, items without extension blocks, nothing after the strings. */
+    old?: boolean;
+    /** On this network share, not a drive. */
+    share?: string;
+    /** More extra data blocks: their signature and data. */
+    blocks?: [number, number[]][];
+} = {}): Uint8Array {
     const utf16 = (s: string) => [...s].flatMap((c) => u16(c.charCodeAt(0)));
     const ansi = (s: string) => [...text(s), 0];
     const [drive, ...parts] = path.split('\\');
@@ -5143,18 +5244,49 @@ export function windowsShortcut({
     const item = (body: number[]) => [...u16(body.length + 2), ...body];
     const items = [
         item([0x1f, 0x50, 0xe0, 0x4f, 0xd0, 0x20, 0xea, 0x3a, 0x69, 0x10, 0xa2, 0xd8, 0x08, 0x00, 0x2b, 0x30, 0x30, 0x9d]),
-        item([0x2f, ...ansi(`${drive}\\`), ...new Array(19 - drive.length).fill(0)]),
-        ...parts.map((name, i) => item([i < parts.length - 1 ? 0x31 : 0x32, 0, ...u32(0), ...u32(0), ...u16(i < parts.length - 1 ? 0x10 : 0x20), ...ansi(name), ...(name.length % 2 ? [] : [0])])),
+        item([0x2f, ...ansi(`${drive}\\`), ...new Array(20 - drive.length).fill(0)]),
+        ...parts.map((name, i) => {
+            const folder = i < parts.length - 1;
+            const short = old ? name : `${name.replace(/\..*/, '').slice(0, 6).toUpperCase()}~1`;
+            const own = [folder ? 0x31 : 0x32, 0, ...u32(folder ? 0 : 193_536), ...CHANGED, ...u16(folder ? 0x10 : 0x20), ...ansi(short)];
+            if (old) return item([...own, 0]);
+            if (own.length % 2) own.push(0);
+            // Windows 7's extension block (0xBEEF0004, version 8): made and opened, the file's record on the disk, the long name.
+            const long = [...utf16(name), 0, 0];
+            const block = [
+                ...u16(8),
+                ...u32(0xbeef0004),
+                ...CHANGED,
+                ...CHANGED,
+                ...u16(42),
+                ...u16(0),
+                ...u32(1234 + i),
+                ...u16(0),
+                ...u16(3),
+                ...u32(0),
+                ...u32(0),
+                ...u16(0),
+                ...u32(0),
+                ...long,
+                ...u16(own.length + 2),
+            ];
+            return item([...own, ...u16(block.length + 2), ...block]);
+        }),
     ];
     const idList = [...u16(items.reduce((n, i) => n + i.length, 0) + 2), ...items.flat(), 0, 0];
     // The link info: its header (0x1C), the volume ID (a fixed drive, serial 1234ABCD, no label), the path, the suffix.
     const volume = [...u32(17), ...u32(3), ...u32(0x1234abcd), ...u32(16), 0];
     const base = ansi(path);
     const infoSize = 28 + volume.length + base.length + 1;
-    const linkInfo = [...u32(infoSize), ...u32(28), ...u32(1), ...u32(28), ...u32(28 + volume.length), ...u32(0), ...u32(28 + volume.length + base.length), ...volume, ...base, 0];
-    const string = (s: string) => [...u16(s.length), ...utf16(s)];
+    // Or the network share: its name, and the drive letter it had; then the rest of the path.
+    const net = [...u32(20 + share.length + 1 + 3), ...u32(3), ...u32(20), ...u32(20 + share.length + 1), ...u32(0x20000), ...ansi(share), ...ansi('Z:')];
+    const rest = ansi(parts.join('\\'));
+    const shareInfo = [...u32(28 + net.length + rest.length), ...u32(28), ...u32(2), ...u32(0), ...u32(0), ...u32(28), ...u32(28 + net.length), ...net, ...rest];
+    const driveInfo = [...u32(infoSize), ...u32(28), ...u32(1), ...u32(28), ...u32(28 + volume.length), ...u32(0), ...u32(28 + volume.length + base.length), ...volume, ...base, 0];
+    const linkInfo = share ? shareInfo : driveInfo;
+    const string = (s: string) => [...u16(s.length), ...(old ? [...s].map((c) => c.charCodeAt(0)) : utf16(s))];
     // Flags: an ID list, link info, a name, a working folder, arguments, an icon, Unicode.
-    const flags = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x40 | 0x80;
+    const flags = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x40 | (old ? 0 : 0x80);
     const folder = path.slice(0, path.lastIndexOf('\\'));
     const tracker = [...u32(0x60), ...u32(0xa0000003), ...u32(0x58), ...u32(0), ...padded('chimera-pc', 16)];
     // Droid: a volume ID and an object ID, then the same two at birth; the object ID a time-based (version 1) GUID, its last 6 bytes the card.
@@ -5175,10 +5307,7 @@ export function windowsShortcut({
         string(folder),
         string(args),
         string(icon),
-        tracker,
-        droid,
-        droid,
-        u32(0)
+        ...(old ? [] : [tracker, droid, droid, ...blocks.map(([signature, data]) => [...u32(data.length + 8), ...u32(signature), ...data]), u32(0)])
     );
 }
 
@@ -5838,11 +5967,11 @@ const rtfHex = (b: ArrayLike<number>) =>
     ).join('\r\n');
 
 /** A class ID as a compound file stores it (the first three parts little-endian). */
-const classBytes = (id: string) => {
+function classBytes(id: string): number[] {
     const h = id.replace(/[{}-]/g, '');
     const b = Array.from({ length: 16 }, (_, i) => parseInt(h.slice(i * 2, i * 2 + 2), 16));
     return [b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], ...b.slice(8)];
-};
+}
 
 /**
  * An OLE 1.0 object as RTF's \objdata holds it ([MS-OLEDS] 2.2.4): version 0x0501, format 2 (embedded), the class name,
@@ -5938,7 +6067,7 @@ const rtfObject = (className: string, data: ArrayLike<number>, { words = '\\obje
  * An RTF document, as Word 97 would write one: fonts (Times New Roman, Arial, Courier New, Symbol), colors, information,
  * the program that wrote it; paragraphs in bold, italic, underline, colors and sizes, centered and indented; text in
  * code page 1252 (\'e9) and in Unicode (\u, with a fallback), a bullet in the Symbol font; a table of two rows; a PNG
- * picture; a link; a Paintbrush object (a bitmap); and a footer and hidden text, which aren't shown.
+ * picture and a metafile; a link; a Paintbrush object (a bitmap); and a footer and hidden text, which aren't shown.
  */
 export function rtfDocument(): Uint8Array {
     const picture = png(8, 8, (x, y) => [x * 32, y * 32, 128]);
@@ -5957,6 +6086,8 @@ export function rtfDocument(): Uint8Array {
         '\\trowd\\cellx2880\\cellx5760\\pard\\intbl One\\cell Two\\cell\\row',
         '\\trowd\\cellx2880\\cellx5760\\pard\\intbl Three\\cell Four\\cell\\row',
         `\\pard A picture: {\\pict\\pngblip\\picw8\\pich8\\picwgoal240\\pichgoal240 ${rtfHex(picture)}}\\par`,
+        // A metafile as RTF keeps one: without the header a .wmf file has, its size beside it.
+        `\\pard A drawing: {\\pict\\wmetafile8\\picw7620\\pich5080\\picwgoal4320\\pichgoal2880 ${rtfHex(wmfPicture().subarray(22))}}\\par`,
         '\\pard A link: {\\field{\\*\\fldinst HYPERLINK "https://example.com/"}{\\fldrslt {\\ul\\cf3 example.com}}}.\\par',
         `\\pard A bitmap object: ${rtfObject('PBrush', ole1Embedded('PBrush', bmp))}\\par`,
         '}',
@@ -6246,7 +6377,13 @@ export function samples(): Sample[] {
         { name: 'menus-dune2000.uib', format: 'menus-d2k', about: 'Dune 2000 MENUS.UIB: two menus and their layouts', data: dune2000Menus() },
         { name: 'campaign-dune2000.uib', format: 'campaign-d2k', about: 'Dune 2000 CAMPAIGN.UIB: the Atreides’ first mission, a1v1 or a1v2', data: dune2000Campaign() },
         { name: 'file.txt.gz', format: 'gzip', about: 'gzip: a short text, its name and time kept, one back-reference', data: gzipFile() },
-        { name: 'shortcut.lnk', format: 'lnk', about: 'Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings and a tracker block', data: windowsShortcut() },
+        {
+            name: 'shortcut.lnk',
+            format: 'lnk',
+            about: 'Windows shortcut: Notepad opening readme.txt, with the ID list, link info, strings, a tracker block, a known folder and an app’s ID',
+            data: windowsShortcut({ blocks: SHORTCUT_BLOCKS }),
+        },
+        { name: 'shortcut-95.lnk', format: 'lnk', about: 'Windows shortcut as Windows 95 makes one: 8-bit strings, and nothing after them', data: windowsShortcut({ old: true }) },
         { name: 'disc.iso', format: 'iso', about: 'ISO 9660 disc image: Joliet names, a folder, two files, and an El Torito boot image', data: isoImage() },
         {
             name: 'disc-rockridge.iso',
@@ -6334,6 +6471,7 @@ export function samples(): Sample[] {
             about: 'ZIP archive with extra fields: Unix times and owners, Windows times, a name in UTF-8, Android’s alignment; and a symbolic link',
             data: zipExtrasSample(),
         },
+        { name: 'drawing.shg', format: 'shg', about: 'Windows Help picture: a metafile, with a hotspot that opens a popup', data: helpDrawing() },
         {
             name: 'help.hlp',
             format: 'winhelp',
@@ -6370,6 +6508,7 @@ export function samples(): Sample[] {
         { name: 'signature.p7s', format: 'pkcs7', about: 'Authenticode signature (PKCS #7): a program’s hash, a code-signing certificate, the signer’s attributes', data: authenticode() },
         { name: 'certificate.cer', format: 'x509', about: 'Certificate (X.509 version 3) for code signing, with a 1,024-bit RSA key', data: Uint8Array.from(certificate()) },
         { name: 'program-le.exe', format: 'le', about: 'A Linear Executable (LE) as Watcom lays one out: two objects, an exported entry point, two fixups, an import', data: linearProgram() },
+        { name: 'kernel.pbj', format: 'pbj', about: 'Pixel Bender kernel: reads a picture and multiplies its colors by a brightness', data: pixelBenderKernel() },
         { name: 'program-dos4gw.exe', format: 'mz', about: 'A 32-bit DOS program as DOS/4GW binds one: its loader, a DOS/16M module (VMM.EXP), then the program (LE) it runs', data: dos4gwProgram() },
         { name: 'program.exe', format: 'mz', about: 'DOS program linked as Borland’s TLINK does with overlays: relocations, the segment table, one overlay with a fixup', data: dosProgram() },
         {
@@ -6386,7 +6525,7 @@ export function samples(): Sample[] {
             about: 'Version information saved from a Windows program: version 1.0.0.0, five strings in English (US)',
             data: Uint8Array.from(versionResource()),
         },
-        { name: 'program.pif', format: 'pif', about: 'Windows program information file: runs CHIMERA.EXE /SAMPLE, with the Windows 3 sections', data: pif() },
+        { name: 'program.pif', format: 'pif', about: 'Windows program information file: runs CHIMERA.EXE /SAMPLE, with a hot key, and settings for Windows 3 and 95', data: pif() },
         { name: 'strings-dune2.eng', format: 'strings', about: 'Dune II string table, compressed as the game does', data: stringTable(true) },
         { name: 'strings-dos.ger', format: 'strings', about: 'C&C-style string table, plain, with accented letters in DOS characters', data: stringTable(false) },
         { name: 'record.bin', format: 'recording-td', about: 'TD recorded game: a power plant built and placed, an infantryman sent across', data: tdRecording() },

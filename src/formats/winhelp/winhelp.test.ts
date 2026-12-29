@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DocumentPreview, Field, Parsed, Preview } from '../../core/types';
 import { gameDir } from '../../testing/game-data';
-import { helpBtree, helpFile, helpString, winHelp, winHelp30 } from '../../testing/samples';
+import { helpBtree, helpDrawing, helpFile, helpString, winHelp, winHelp30 } from '../../testing/samples';
 import { detect } from '../index';
 import { inspect } from '../inspect';
 import { contextHash } from './document';
@@ -218,6 +218,33 @@ describe('Windows Help files', () => {
         expect([r.format.id, r.parsed.warnings, r.checks]).toEqual(['shg', [], []]);
         const hotspots = itemsOf(r.parsed.preview).find((i) => i.title === 'Hotspots')!.preview;
         expect(hotspots.kind === 'table' && hotspots.rows.map((row) => row.cells)).toEqual([{ kind: 'jump', name: 'arrow', target: 'second', place: '0, 0, 8 × 2' }]);
+    });
+
+    it('draws metafiles, on their own and in topics, at the size their mapping mode gives', async () => {
+        const drawing = helpDrawing();
+        const r = await inspect(drawing, { name: 'drawing.shg', names: [] });
+        expect([r.format.id, r.parsed.warnings, r.checks]).toEqual(['shg', [], []]);
+        expect(itemsOf(r.parsed.preview)[0].preview).toMatchObject({ kind: 'drawing' });
+        // In a topic instead of bm0: 7,620 × 5,080 hundredths of a millimeter is 3 inches by 2, at 96 pixels per inch.
+        const inTopic = (data: Uint8Array) => documentOf(parse(winHelp({ picture: Array.from(data) })));
+        const [picture] = inTopic(drawing).pictures;
+        expect([Math.round(picture.width), Math.round(picture.height), !!picture.drawing]).toEqual([288, 192, true]);
+        const [spot] = picture.hotspots;
+        expect([spot.x, spot.y, spot.width, spot.height].map(Math.round)).toEqual([216, 16, 48, 48]);
+        // In twips (mode 6), 1,440 to an inch.
+        const twips = drawing.slice();
+        twips[10] = 6 << 1;
+        expect(Math.round(inTopic(twips).pictures[0].width)).toBe(508);
+        // One that isn't a metafile at all.
+        const broken = drawing.slice();
+        broken.fill(0xff, 40, 60);
+        expect(parse(winHelp({ picture: Array.from(broken) })).warnings).toEqual(['bm0 is a metafile that can’t be drawn, or draws nothing.']);
+    });
+
+    it('shows text in a symbol font as the characters it draws', () => {
+        const r = parse(edited((_v, d) => d.set(enc.encode('Symbol'), fileAt(d, '|FONT') + 28)));
+        expect(JSON.stringify(documentOf(r))).toContain('"ιν βολδ."');
+        expect(new TextDecoder().decode(r.entries!.find((e) => e.label === 'help-topics.txt')!.data)).toContain('ιν βολδ.');
     });
 
     it('unpacks LZ77 as the description has it, and runs', () => {

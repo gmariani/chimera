@@ -1,3 +1,4 @@
+import { CHARSET_NAMES } from '../charsets';
 import { bytesLabel } from '../../core/bytes';
 import { type BitPart, bitsOf, glimpse, h, n, numberText, plural, quoted } from '../../core/field-reader';
 import { type Book, booleanOrError, cellName, type Cell, colorText, ERRORS, fontName, formatName, type RecordReader, rkNumber, type Value, valueText } from './excel-book';
@@ -27,10 +28,6 @@ export const SHEET_KINDS: Record<number, string> = { 0: 'Worksheet', 1: 'Excel 4
 const HIDDEN: Record<number, string> = { 0: 'Shown', 1: 'Hidden', 2: 'Hidden, and only a macro can show it' };
 const PANES: Record<number, string> = { 0: 'Bottom right', 1: 'Top right', 2: 'Bottom left', 3: 'Top left, or the only one' };
 // prettier-ignore
-const CHARSETS: Record<number, string> = {
-    0: 'Western', 1: 'Default', 2: 'Symbol', 77: 'Mac', 128: 'Japanese', 129: 'Korean', 130: 'Korean (Johab)', 134: 'Simplified Chinese', 136: 'Traditional Chinese', 161: 'Greek', 162: 'Turkish',
-    163: 'Vietnamese', 177: 'Hebrew', 178: 'Arabic', 186: 'Baltic', 204: 'Cyrillic', 222: 'Thai', 238: 'Central European', 255: 'DOS',
-};
 /** Names Excel gives a meaning, kept as one character: its place here. */
 // prettier-ignore
 export const BUILT_IN_NAMES = [
@@ -747,7 +744,7 @@ export const READERS: Record<number, RecordFields> = {
             { 0: 'Any', 1: 'Roman (with serifs)', 2: 'Swiss (without serifs)', 3: 'Modern (fixed width)', 4: 'Script', 5: 'Decorative' },
             'The kind of font to use when this one isn’t there.'
         );
-        r.pick('Character set', 'bCharSet', 1, CHARSETS, 'Which set of characters the font has.');
+        r.pick('Character set', 'bCharSet', 1, CHARSET_NAMES, 'Which set of characters the font has.');
         r.u8('Unused', 'unused3', { note: 'Ignored.' });
         const name = r.text('Name', 'fontName', 1, 'The font’s name.');
         return `${name}, ${points(height)}${weight >= 600 ? ', bold' : ''}${flags & 2 ? ', italic' : ''}`;

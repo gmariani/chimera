@@ -3,6 +3,7 @@ import { Budget, glimpse } from '../../core/field-reader';
 import { checkBytes } from '../../core/limits';
 import type { Entry, Field, FormatParser, ParseContext, Parsed, Preview } from '../../core/types';
 import { detect } from '../index';
+import { MetafileDrawer } from '../metafile/inside';
 import { readWorkbook, type Workbook, workbookEntries, workbookPreviews, workbookSummary } from './excel';
 import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
 import { isOleStream, readOleStream } from './ole-fields';
@@ -427,6 +428,7 @@ const parser = {
         const folders = new Map(entries.map((e) => [e.path, e]));
         const ansi = decoder(codePage);
         const objectKinds = new Map<string, string>();
+        const drawer = new MetafileDrawer();
         const links: string[] = [];
         for (const [e, s] of streams) {
             const name = shown(e.name);
@@ -448,6 +450,13 @@ const parser = {
                     data: f.data,
                     format: f.format,
                 });
+            // Its own page shows the metafile that stands for the object.
+            const drawings = o.files.flatMap((f) => {
+                const preview = views && drawer.draw(f.data);
+                return preview ? [{ title: 'Picture', preview }] : [];
+            });
+            if (o.files.length)
+                shows.set(e.path, { items: drawings, entries: o.files.map((f) => ({ name: f.name, label: f.name ?? 'object', offset: f.at, size: f.data.length, data: f.data, format: f.format })) });
         }
 
         const ext = context.name?.includes('.') ? context.name.split('.').pop()!.toLowerCase() : '';

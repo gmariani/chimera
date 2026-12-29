@@ -10,7 +10,8 @@ import { DocumentBuilder, plainChar, plainPara, type CharFormat, type Font, type
 import { compoundClass, linkedUrl, readOle1, readPackage, RUNS } from './ole1';
 import { sniffRtf } from './sniff';
 import { outline } from './outline';
-import { SYMBOL_FONT } from './symbol-font';
+import { isSymbolFont, symbolText } from '../metafile/symbols';
+import { MetafileDrawer } from '../metafile/inside';
 import { WORDS } from './words';
 
 /**
@@ -226,8 +227,15 @@ class Hex {
 interface Picture {
     kind: string;
     hex: Hex;
+    /** The size to show it at, in points, before it's scaled; 0 when it doesn't say. */
     width: number;
     height: number;
+    /** Its size in its own units: hundredths of a millimeter for a metafile. */
+    ownWidth: number;
+    ownHeight: number;
+    /** In percent. */
+    scaleX: number;
+    scaleY: number;
     at: number;
 }
 
@@ -315,9 +323,9 @@ const parser: FormatParser = {
             return undefined;
         };
         const pageOf = (g: Group) => fonts.get(g.char.font)?.codePage ?? codePage;
-        /** Text in the Symbol font: its codes as the characters they draw. */
+        /** Text in a symbol font: its codes as the characters they draw. */
         const symbolic = (g: Group) => g.dest === 'body' && fonts.get(g.char.font)?.symbol === true;
-        const symbols = (s: string) => Array.from(s, (c) => String.fromCharCode(SYMBOL_FONT[c.charCodeAt(0)] ?? c.charCodeAt(0))).join('');
+        const symbols = (s: string, g: Group) => symbolText(s, fonts.get(g.char.font)?.name ?? '');
         const flush = () => {
             if (!pending.length) return;
             const s = decoder(pendingPage).decode(Uint8Array.from(pending));
@@ -329,7 +337,7 @@ const parser: FormatParser = {
             const g = top();
             if (!decoded) flush();
             if (!g) return;
-            if (g.dest === 'body') doc.text(!decoded && symbolic(g) ? symbols(s) : s, decoded && pendingFormat ? pendingFormat : g.char, decoded ? pendingLink : linkOf());
+            if (g.dest === 'body') doc.text(!decoded && symbolic(g) ? symbols(s, g) : s, decoded && pendingFormat ? pendingFormat : g.char, decoded ? pendingLink : linkOf());
             else if (g.text) g.text.push(s);
             else if (g.dest === 'fonttbl' && font) font.name.push(s);
             else if (g.dest === 'colortbl' && s.includes(';')) {
@@ -359,8 +367,8 @@ const parser: FormatParser = {
         const endFont = () => {
             if (!font) return;
             const name = font.name.join('').replace(/;\s*$/, '').trim();
-            // Symbol by its name: charset 2 marks every symbol font, Wingdings too, whose codes are others.
-            fonts.set(font.id, { name, family: font.family, codePage: font.codePage, symbol: /^symbol$/i.test(name) });
+            // By its name: charset 2 marks every symbol font, but each one's codes are its own.
+            fonts.set(font.id, { name, family: font.family, codePage: font.codePage, symbol: isSymbolFont(name) });
             font = null;
         };
 
@@ -389,7 +397,7 @@ const parser: FormatParser = {
                 time = {};
             } else if (name === 'pict') {
                 g.dest = 'pict';
-                g.picture = { kind: 'a picture', hex: new Hex(), width: 0, height: 0, at: g.at };
+                g.picture = { kind: 'a picture', hex: new Hex(), width: 0, height: 0, ownWidth: 0, ownHeight: 0, scaleX: 100, scaleY: 100, at: g.at };
             } else if (name === 'object') {
                 g.dest = 'object';
                 g.object = { shown: inBody, at: g.at, kind: 'embedded', className: '', update: false, hex: null, resultShown: false };
@@ -446,7 +454,7 @@ const parser: FormatParser = {
                         const symbol = /^\s*SYMBOL\s+(\d+)(?:.*?\\f\s+"?([^"\\]+?)"?(?:\s|$))?/i.exec(g.rtfField.instruction);
                         if (symbol) {
                             const code = Number(symbol[1]) & 0xffff;
-                            g.rtfField.symbol = String.fromCharCode(/^symbol$/i.test(symbol[2]?.trim() ?? '') ? (SYMBOL_FONT[code] ?? code) : code);
+                            g.rtfField.symbol = symbolText(String.fromCharCode(code), symbol[2]?.trim() ?? '');
                         }
                     }
                     break;
@@ -483,7 +491,6 @@ const parser: FormatParser = {
             }
             if (!stack.length) end = at + 1;
         };
-        /** A picture in the text: drawn when the readers here can draw it, said in words when they can't. */
         /** A SYMBOL field's character, once, in the field's place. */
         const showSymbol = (g: Group) => {
             const f = g.rtfField;
@@ -491,8 +498,10 @@ const parser: FormatParser = {
             f.done = true;
             doc.text(f.symbol, g.char, f.link);
         };
+        const drawer = new MetafileDrawer();
+        /** A picture in the text: drawn when the readers here can draw it, said in words when they can't. */
         const placePicture = (p: Picture) => {
-            const drawn = drawPicture(p.kind, p.hex.out.bytes);
+            const drawn = drawPicture(p, drawer);
             if (!drawn) return doc.run({ kind: 'object', text: `[${/^[AEIOU]/.test(p.kind) ? 'an' : 'a'} ${p.kind} picture]` });
             doc.run({ kind: 'picture', picture: doc.pictures.push(drawn) - 1, place: 'inline' });
         };
@@ -596,6 +605,10 @@ const parser: FormatParser = {
                 if (kinds[name]) p.kind = kinds[name];
                 else if (name === 'picwgoal') p.width = (param ?? 0) / 20;
                 else if (name === 'pichgoal') p.height = (param ?? 0) / 20;
+                else if (name === 'picw') p.ownWidth = param ?? 0;
+                else if (name === 'pich') p.ownHeight = param ?? 0;
+                else if (name === 'picscalex') p.scaleX = param ?? 100;
+                else if (name === 'picscaley') p.scaleY = param ?? 100;
                 return;
             }
             if (g.dest !== 'body') return;
@@ -985,14 +998,32 @@ const parser: FormatParser = {
     },
 };
 
-/** A picture drawn by the reader for its kind (PNG, JPEG, a bitmap), or null when there's none here or it can't be read. */
-function drawPicture(kind: string, bytes: Uint8Array): DocumentPicture | null {
+/** The size a picture is shown at, in screen pixels: as the document says, or its metafile's own. */
+function shownSize(p: Picture): { width: number; height: number } | undefined {
+    const own = /^[WE]MF$/.test(p.kind) ? 96 / 2540 : 0;
+    const size = (goal: number, units: number, scale: number) => ((goal > 0 ? (goal * 96) / 72 : units * own) * scale) / 100;
+    const [width, height] = [size(p.width, p.ownWidth, p.scaleX), size(p.height, p.ownHeight, p.scaleY)];
+    // Past Word's largest page (22 inches), or under a pixel, it's a mistake.
+    return [width, height].every((v) => v >= 1 && v <= 2112) ? { width: Math.round(width), height: Math.round(height) } : undefined;
+}
+
+/** A picture drawn by the reader for its kind (PNG, JPEG, a bitmap, a metafile), or null when there's none here, it can't be read, or there's no room for more. */
+function drawPicture(p: Picture, drawer: MetafileDrawer): DocumentPicture | null {
+    const { kind } = p;
+    const { bytes } = p.hex.out;
+    if (!bytes.length) return null;
+    const about = `${/^[AEIOU]/.test(kind) ? 'an' : 'a'} ${kind} picture`;
+    const shown = shownSize(p);
+    if (/^[WE]MF$/.test(kind)) {
+        const drawing = drawer.draw(bytes.slice());
+        return drawing && { ...(shown ?? { width: drawing.width, height: drawing.height }), drawing, about, hotspots: [] };
+    }
     const reader = kind === 'PNG' ? png : kind === 'JPEG' ? jpeg : kind === 'DIB' ? bmp : null;
-    if (!reader || !bytes.length) return null;
+    if (!reader || !drawer.open) return null;
     try {
         const r = reader.parse(kind === 'DIB' ? dibToBmp(bytes) : bytes.slice(), { name: 'picture', names: [] });
-        const shown = r.preview?.kind === 'stack' ? r.preview.items.find((i) => i.preview.kind === 'picture')?.preview : r.preview;
-        if (shown?.kind === 'picture') return { width: shown.width, height: shown.height, rgba: shown.rgba, about: `a ${kind} picture`, hotspots: [] };
+        const drawn = r.preview?.kind === 'stack' ? r.preview.items.find((i) => i.preview.kind === 'picture')?.preview : r.preview;
+        if (drawn?.kind === 'picture' && drawer.spend(drawn.width * drawn.height)) return { width: drawn.width, height: drawn.height, rgba: drawn.rgba, shown, about, hotspots: [] };
     } catch {
         // Said in words instead.
     }

@@ -2,6 +2,7 @@ import { Bytes, bytesLabel, field, fillGaps } from '../../core/bytes';
 import { Budget, plural, quoted, textOf } from '../../core/field-reader';
 import { append } from '../../core/math';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../../core/types';
+import { MetafileDrawer } from '../metafile/inside';
 import { buildDocument } from './document';
 import { type HelpFonts, readFonts } from './font';
 import {
@@ -26,7 +27,7 @@ import {
     readTopicWindows,
 } from './indexes';
 import { readHallPhrases, readPhrases, type Phrases } from './phrases';
-import { type HelpPicture, readPictures } from './pictures';
+import { type HelpPicture, pictureShown, readPictures } from './pictures';
 import { sniffWinHelp } from './sniff';
 import { compilerOf, readSystem, type HelpSystem } from './system';
 import { type HeldPicture, readTopics, type Topic, type Topics } from './topics';
@@ -241,6 +242,7 @@ const parser: FormatParser = {
         let numbers: number[] = [];
         const macros: string[] = [];
         const pictures: { name: string; picture: HelpPicture }[] = [];
+        const drawer = new MetafileDrawer();
         const keywordData = new Map<string, InternalFile>();
         /** An internal file read by one of the readers in indexes.ts. */
         const part = (name: string, at: number, about: [string, string | undefined], read: (p: Part) => Field[]) => internal(name, at, ...about, (from, to) => share(name, from, to, read));
@@ -275,7 +277,7 @@ const parser: FormatParser = {
                     // The topics can take every field there is: some are kept for the pictures, which come after.
                     const kept = Math.min(8000, 100 * listed.filter((l) => isPicture(l.name)).length);
                     budget.left -= kept;
-                    const t = readTopics(data, from, to, { minor: sys.minor, flags: sys.flags, phrases, styles: fontList?.styles ?? [], unit: fontList?.unit ?? 0.5, budget, refs });
+                    const t = readTopics(data, from, to, { minor: sys.minor, flags: sys.flags, phrases, styles: fontList?.styles ?? [], unit: fontList?.unit ?? 0.5, budget, refs, drawer });
                     budget.left += kept;
                     topics = t.topics;
                     endOffset = t.endOffset;
@@ -366,7 +368,7 @@ const parser: FormatParser = {
                 });
             else if (isPicture(name))
                 f = internal(name, at, 'A picture', 'One the topics show by its number, kept once however many topics show it.', (from, to) => {
-                    const r = readPictures(data, from, to, name.replace('|', ''), budget, refs);
+                    const r = readPictures(data, from, to, name.replace('|', ''), budget, refs, drawer);
                     if (budget.open) budget.take(...r.fields);
                     else for (const part of r.fields) part.children = undefined;
                     say(r.problems);
@@ -524,10 +526,10 @@ const parser: FormatParser = {
                 },
             });
         for (const { name, picture } of pictures)
-            if (picture.rgba)
+            if (picture.rgba || picture.drawing)
                 items.push({
                     title: `${name}: ${picture.width} × ${picture.height}, ${picture.about}${picture.hotspots.length ? `, ${plural(picture.hotspots.length, 'hotspot')}` : ''}`,
-                    preview: { kind: 'picture', width: picture.width, height: picture.height, rgba: picture.rgba },
+                    preview: pictureShown(picture)!,
                 });
 
         const stem = (context.name ?? context.label ?? 'help').replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');

@@ -2,7 +2,8 @@ import { bytesLabel, fillGaps } from '../../core/bytes';
 import { Budget } from '../../core/field-reader';
 import { maxOf } from '../../core/math';
 import type { Entry, FormatParser, Preview } from '../../core/types';
-import { readPictures } from './pictures';
+import { MetafileDrawer } from '../metafile/inside';
+import { pictureShown, readPictures } from './pictures';
 import { sniffShg } from './sniff';
 import { References } from './values';
 
@@ -13,15 +14,18 @@ import { References } from './values';
 const parser: FormatParser = {
     parse(data, context) {
         if (!sniffShg(data)) throw new Error('This isn’t a Windows Help picture: it doesn’t start with "lP" or "lp" and a picture that fits.');
-        const r = readPictures(data, 0, data.length, 'The picture', new Budget(), new References());
+        const r = readPictures(data, 0, data.length, 'The picture', new Budget(), new References(), new MetafileDrawer());
         if (!r.pictures.length) throw new Error(`This isn’t a Windows Help picture: ${r.problems[0] ?? 'it holds none'}`);
         const stem = (context.name ?? context.label ?? 'picture').replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
         const several = r.pictures.length > 1;
         const items: { title: string; preview: Preview }[] = r.pictures
-            .filter((p) => p.rgba)
-            .map((p) => ({
+            .flatMap((p) => {
+                const preview = pictureShown(p);
+                return preview ? [{ p, preview }] : [];
+            })
+            .map(({ p, preview }) => ({
                 title: `${p.width} × ${p.height}, ${p.about}${p.hotspots.length ? `, ${p.hotspots.length} hotspot${p.hotspots.length === 1 ? '' : 's'}` : ''}`,
-                preview: { kind: 'picture', width: p.width, height: p.height, rgba: p.rgba! },
+                preview,
             }));
         const hotspots = r.pictures.flatMap((p, i) =>
             p.hotspots.map((h) => ({ group: several ? `Picture ${i + 1}` : 'Hotspots', cells: { kind: h.kind, name: h.name, target: h.target, place: `${h.x}, ${h.y}, ${h.width} × ${h.height}` } }))

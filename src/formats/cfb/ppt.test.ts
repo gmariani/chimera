@@ -79,6 +79,14 @@ describe('a PowerPoint presentation', () => {
         expect(new TextDecoder().decode(stream(r, 'Macros/VBA/Module1.bas'))).toContain('MsgBox "Hello"');
     });
 
+    it('takes out the metafile that stands for an object, its size in the header a .wmf file has', async () => {
+        const data = stream(await open(presentation()), 'Object 2 (Excel.Sheet.8)’s picture.wmf');
+        const { format, parsed } = await inspect(data, { name: 'a.wmf', names: [] });
+        expect([format.id, parsed.warnings, parsed.preview?.kind === 'stack' && parsed.preview.items[0].preview.kind]).toEqual(['wmf', [], 'drawing']);
+        // 7,620 × 5,080 hundredths of a millimeter, 2,540 of them to an inch.
+        expect([10, 12, 14].map((at) => view(data).getUint16(at, true))).toEqual([7620, 5080, 2540]);
+    });
+
     it('calls out what runs a program', async () => {
         expect((await open(presentation())).alerts).toEqual([]);
         expect((await open(presentation({ runs: 'calc.exe' }))).alerts).toEqual(['Clicking something on slide 1 runs a program: “calc.exe”.']);

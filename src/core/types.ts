@@ -438,8 +438,12 @@ export interface DocumentStyle {
 export interface DocumentPicture {
     width: number;
     height: number;
-    /** 8-bit RGBA, row by row; none for one that can't be drawn here (a metafile). */
+    /** 8-bit RGBA, row by row; none for a drawing, or one that can't be drawn here. */
     rgba?: Uint8Array;
+    /** A metafile, drawn at the picture's width and height. */
+    drawing?: DrawingPreview;
+    /** The size the document shows it at, in screen pixels, when that's not its own. */
+    shown?: { width: number; height: number };
     about: string;
     /** Places on it that lead somewhere, in its pixels. */
     hotspots: { x: number; y: number; width: number; height: number; link: DocumentLink }[];

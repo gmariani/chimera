@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Parsed } from '../core/types';
+import { allFields, fieldAt, says } from '../testing/fields.test-util';
 import { gameFile } from '../testing/game-data';
 import { inspect } from './inspect';
 import pe from './pe';
@@ -62,7 +63,8 @@ describe('Windows menus', () => {
         expect(m.problems).toEqual([]);
         expect(m.extended).toBe(true);
         expect(m.text).toBe('File\n    Open    [100] (checked)');
-        expect(m.fields.filter((f) => f.name === 'Help ID')).toHaveLength(2);
+        expect(allFields(m.fields).filter((f) => f.name === 'Help ID')).toHaveLength(2);
+        expect(says(fieldAt(m.fields, 'Submenu “File”', '“Open”'))).toMatchObject({ State: 'Checked', ID: '100', 'Place in the menu': 'The last at its level', Text: '&Open' });
     });
 
     it('says what doesn’t fit, and refuses what isn’t one', () => {

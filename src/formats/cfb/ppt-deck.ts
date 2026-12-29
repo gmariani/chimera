@@ -74,6 +74,8 @@ export interface DeckObject {
     name: string;
     program: string;
     persist: number;
+    /** Where the picture that stands for it is, when it's shown as an icon. */
+    icon?: { from: number; to: number };
 }
 /** A slide, a notes page or a master, as the document lists it. */
 export interface Page {
@@ -276,12 +278,14 @@ export class Deck {
                 if (id) this.links.set(u32(data, id.from), { name: string(data, r, 0), target: string(data, r, 1), location: string(data, r, 3) });
             } else if (r.type === 0x0fcc || r.type === 0x0fce || r.type === 0x0fee) {
                 const o = find(data, r, 0x0fc3);
+                const icon = find(data, r, 0x0fc1);
                 if (o)
                     this.objects.set(u32(data, o.from + 8), {
                         kind: u32(data, o.from + 4),
                         name: string(data, r, 3) || string(data, r, 1),
                         program: string(data, r, 2),
                         persist: u32(data, o.from + 16),
+                        icon: icon && icon.to - icon.from > 6 ? { from: icon.from, to: icon.to } : undefined,
                     });
             }
         }

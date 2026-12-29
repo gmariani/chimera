@@ -5,6 +5,8 @@ import { detect } from '../index';
 import { inspect } from '../inspect';
 import rtf from './index';
 import { compoundClass, readOle1, readPackage } from './ole1';
+import { emfPicture, wmfPicture } from '../../testing/metafiles';
+import wmf from '../metafile/wmf';
 import { SYMBOL_FONT } from './symbol-font';
 
 const enc = new TextEncoder();
@@ -25,7 +27,43 @@ const plain = (blocks: DocumentBlock[]): string =>
         .join('\n');
 const textOf = (r: Parsed) => plain(documentOf(r).pages[0].body);
 
+/** How many things the sample metafile draws. */
+const DRAWN = (() => {
+    const shown = (wmf.parse(wmfPicture(), { name: null, names: [] }) as Parsed).preview;
+    const p = shown?.kind === 'stack' ? shown.items[0].preview : shown;
+    return p?.kind === 'drawing' ? p.items.length : -1;
+})();
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+
 describe('RTF', () => {
+    it('draws metafiles at the size the document gives them, or their own', () => {
+        const shown = (words: string, data: Uint8Array) => {
+            const r = parse(`{\\rtf1{\\pict${words} ${hex(data)}}\\par}`);
+            expect(r.warnings).toEqual([]);
+            return documentOf(r).pictures.map((p) => [p.width, p.height, !!p.drawing]);
+        };
+        const bare = wmfPicture().subarray(22);
+        // In twips, then scaled by a percentage each way.
+        expect(shown('\\wmetafile8\\picw7620\\pich5080\\picwgoal1440\\pichgoal2880\\picscalex50\\picscaley25', bare)).toEqual([[48, 48, true]]);
+        // Without that, its own size, in hundredths of a millimeter.
+        expect(shown('\\wmetafile8\\picw2540\\pich5080', bare)).toEqual([[96, 192, true]]);
+        expect(shown('\\emfblip\\picwgoal1440\\pichgoal1440', emfPicture())).toEqual([[96, 96, true]]);
+    });
+
+    it('says a metafile it can’t draw in words', () => {
+        const d = documentOf(parse('{\\rtf1{\\pict\\wmetafile8\\picw100\\pich100 0102030405}\\par}'));
+        expect(d.pictures).toEqual([]);
+        expect(plain(d.pages[0].body)).toMatch(/WMF/);
+    });
+
+    it('shows symbol fonts’ codes as the characters they draw, each font its own', () => {
+        const text = (s: string) => textOf(parse(`{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}{\\f1\\fcharset2 Symbol;}{\\f2\\fcharset2 Wingdings;}}${s}\\par}`));
+        expect(text("{\\f1\\'b3}{\\f2\\'fc J}{\\f0\\'b3J}")).toBe('≥✔ ☺³J');
+        // Word 97 writes them in Unicode, from U+F000 on, as numbers below 0.
+        expect(text('{\\f2\\u-3844?}')).toBe('✔');
+        expect(text('{\\field{\\*\\fldinst SYMBOL 252 \\\\f "Wingdings"}{\\fldrslt }}')).toBe('✔');
+    });
+
     it('reads a document: its information, text and formatting, a table, a picture, a link and an object', async () => {
         const data = rtfDocument();
         expect(detect(data, 'document.rtf').id).toBe('rtf');
@@ -40,8 +78,8 @@ describe('RTF', () => {
             ['Author', 'Chimera'],
             ['Created', '1997-04-23 14:02'],
             ['Written by', 'Chimera sample'],
-            ['Text', '209 characters, 11 paragraphs'],
-            ['Pictures', '1 (PNG)'],
+            ['Text', '220 characters, 12 paragraphs'],
+            ['Pictures', '2 (PNG, WMF)'],
             ['Objects', 'PBrush'],
             ['Links', '1'],
             ['Code page', '1252'],
@@ -49,7 +87,7 @@ describe('RTF', () => {
         // The footer's page number and the hidden text aren't shown; \'e9 is in code page 1252, \u239 is Unicode (its
         // fallback "?" skipped), and \'b7 in the Symbol font is a bullet.
         expect(textOf(r)).toBe(
-            'Chimera sample document\nPlain, bold, italic, underlined, red and monospaced text.\nCafé, naïve, and a dash—done.\n•\tA bullet in the Symbol font.\nOne | Two\nThree | Four\nA picture: [picture]\nA link: example.com.\nA bitmap object: [PBrush]'
+            'Chimera sample document\nPlain, bold, italic, underlined, red and monospaced text.\nCafé, naïve, and a dash—done.\n•\tA bullet in the Symbol font.\nOne | Two\nThree | Four\nA picture: [picture]\nA drawing: [picture]\nA link: example.com.\nA bitmap object: [PBrush]'
         );
         const d = documentOf(r);
         const runs = d.pages[0].body.flatMap((b) => (b.kind === 'paragraph' ? b.runs : []));
@@ -64,10 +102,15 @@ describe('RTF', () => {
         expect(runs.find((x) => x.kind === 'text' && x.text === 'example.com')).toMatchObject({ link: { about: 'https://example.com/' } });
         const title = d.pages[0].body[0];
         expect(title.kind === 'paragraph' && [title.align, title.spaceAfter]).toEqual(['center', 12]);
-        // The picture, drawn by the PNG reader: 8 × 8.
-        expect(d.pictures.map((p) => [p.width, p.height, p.rgba?.length])).toEqual([[8, 8, 256]]);
+        // The pictures, drawn by the readers for their kinds: a PNG of 8 × 8, shown at the size the document says (240 twips),
+        // and a metafile, 3 inches by 2.
+        expect(d.pictures.map((p) => [p.width, p.height, p.rgba?.length, p.shown, p.drawing?.items.length])).toEqual([
+            [8, 8, 256, { width: 16, height: 16 }, undefined],
+            [288, 192, undefined, undefined, DRAWN],
+        ]);
         expect(r.entries!.map((e) => [e.name, detect(e.data, e.name!).id])).toEqual([
             ['picture 1.png', 'png'],
+            ['picture 2.wmf', 'wmf'],
             ['object 1 (PBrush).bin', 'bmp'],
         ]);
     });

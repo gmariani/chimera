@@ -1,12 +1,14 @@
 import { Bytes, bytesLabel, field, fillGaps } from '../core/bytes';
 import { checkCount } from '../core/limits';
 import { minOf } from '../core/math';
+import { Budget } from '../core/field-reader';
 import type { Entry, Field, FormatParser, Preview, TableRow } from '../core/types';
 import { debugInfo } from './debug-info';
-import { decodeDib, dibColors, dibHeader, pixelsNote } from './dib';
+import { decodeDib } from './dib';
 import { pictureFinder, readDialog } from './win-dialogs';
 import { readAccelerators } from './win-accelerators';
 import { readMenu } from './win-menus';
+import { bitmapFields, groupFields, imageFields, PictureBudget } from './win-pictures';
 import { neOffset } from './ne-sniff';
 import { dosHeader, dosStub } from './dos-header';
 import { entryTable, nameEntry, NE_SYSTEMS, neHeader, relocations, resourceAlign, resourceEntry, resourceType, segmentEntry } from './ne-fields';
@@ -180,6 +182,12 @@ const parser: FormatParser = {
         // them. Icons and cursors are in Contents, as the .ico and .cur files their groups make, which open as files of their own.
         const items: { title: string; preview: Preview }[] = [];
         const inside = new Map<Resource, { value: string; fields: Field[] }>();
+        const parts = new Budget();
+        const drawn = new PictureBudget();
+        const picture = (r: Resource, read: () => { value: string; fields: Field[] } | null) => {
+            const known = drawn.open ? read() : null;
+            if (known) inside.set(r, drawn.keep(known));
+        };
         const stringRows: TableRow[] = [];
         const dialogs: { title: string; preview: Preview }[] = [];
         const menus: { title: string; preview: Preview }[] = [];
@@ -196,39 +204,37 @@ const parser: FormatParser = {
                     warnings.push(`${r.typeName} ${r.name} can't be drawn: ${dib.problem}.`);
                     continue;
                 }
-                const { width, height, bits, colors, headerSize, colorsAt, pixelsAt, length } = dib.info;
+                const { width, height } = dib.info;
                 warnings.push(...dib.info.problems.map((p) => `${r.typeName} ${r.name}: ${p}`));
+                const { bits, colors } = dib.info;
                 const value = `${width} × ${height}, ${colors ? `${colors} colors` : `${bits}-bit`}`;
                 items.push({ title: `${r.typeName} ${r.name}: ${value}`, preview: { kind: 'picture', width, height, rgba: dib.rgba } });
-                inside.set(r, {
-                    value,
-                    fields: [
-                        dibHeader(data, r.at, r.at + r.length),
-                        ...(pixelsAt > colorsAt ? [dibColors(data, r.at + colorsAt, colors, headerSize === 12)] : []),
-                        field('Pixels', r.at + pixelsAt, length - pixelsAt, bytesLabel(length - pixelsAt), pixelsNote(dib.info)),
-                    ],
-                });
+                picture(r, () => ({ value, fields: bitmapFields(data, r.at, dib.info, false) }));
+            } else if (r.type === 1 || r.type === 3) {
+                picture(r, () => imageFields(data, r.at, r.length, r.type === 1));
+            } else if (r.type === 12 || r.type === 14) {
+                picture(r, () => groupFields(data, r.at, r.length, r.type === 12));
             } else if (r.type === 16 && !version) {
                 version = readVersionInfo(data, r.at, r.length);
                 warnings.push(...version.problems);
                 inside.set(r, { value: version.fileVersion ?? bytesLabel(r.length), fields: version.fields[0]?.children ?? [] });
             } else if (r.type === 6) {
-                const t = readStringTable(data, r.at, r.length, r.id, false);
+                const t = readStringTable(data, r.at, r.length, r.id, false, parts);
                 warnings.push(...t.problems);
                 for (const x of t.strings) stringRows.push({ group: 'Strings', cells: { id: String(x.id), text: x.text } });
                 inside.set(r, { value: `${t.strings.length} string${t.strings.length === 1 ? '' : 's'}`, fields: t.fields });
             } else if (r.type === 4) {
-                const m = readMenu(data, r.at, r.length, false);
+                const m = readMenu(data, r.at, r.length, false, parts);
                 warnings.push(...m.problems.map((p) => `${r.typeName} ${r.name}: ${p}`));
                 inside.set(r, { value: m.items.map((i) => i.text.replace(/&(.)/g, '$1')).join(', ') || 'empty', fields: m.fields });
                 if (m.text) menus.push({ title: `${r.typeName} ${r.name}`, preview: { kind: 'text', text: m.text } });
             } else if (r.type === 9) {
-                const a = readAccelerators(data, r.at, r.length, false);
+                const a = readAccelerators(data, r.at, r.length, false, parts);
                 warnings.push(...a.problems.map((p) => `${r.typeName} ${r.name}: ${p}`));
                 inside.set(r, { value: a.entries.map((e) => e.keys).join(', ') || 'none', fields: a.fields });
                 if (a.entries.length) menus.push({ title: `${r.typeName} ${r.name}`, preview: { kind: 'text', text: a.entries.map((e) => `${e.keys}    [${e.id}]`).join('\n') } });
             } else if (r.type === 5) {
-                const d = readDialog(data, r.at, r.length, false, pictures);
+                const d = readDialog(data, r.at, r.length, false, pictures, parts);
                 if (!d) {
                     warnings.push(`${r.typeName} ${r.name} is too short for a dialog’s header.`);
                     continue;

@@ -4,8 +4,8 @@ import { sniffDos16mModule } from './dos16m-sniff';
 
 /**
  * A DOS/16M module saved on its own (.EXP): one of the DOS/4GW extender's modules, as they're bound into a program
- * after its DOS loader (VMM.EXP, 4GWPRO.EXP, CFG4GPRO.EXP). Its header is read field by field; what follows it, the
- * module's descriptor table, code and data, isn't. See dos16m.ts.
+ * after its DOS loader (VMM.EXP, 4GWPRO.EXP, CFG4GPRO.EXP). Its header, its descriptor table, its segments and its
+ * relocations are read; what its code does isn't. See dos16m.ts.
  */
 const parser: FormatParser = {
     parse(data, context) {

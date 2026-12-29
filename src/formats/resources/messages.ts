@@ -1,3 +1,4 @@
+import { fillGaps } from '../../core/bytes';
 import { maxOf, minOf } from '../../core/math';
 import type { FormatParser, TableRow } from '../../core/types';
 import { readMessageTable } from '../win-resources';
@@ -13,13 +14,14 @@ const parser: FormatParser = {
         if (!t.strings.length) throw new Error(`This isn’t a message table: ${t.problems[0] ?? 'it has no messages.'}`);
         const rows: TableRow[] = t.strings.map((s) => ({ group: 'Messages', cells: { id: String(s.id), text: s.text } }));
         const ids = t.strings.map((s) => s.id);
+        const end = t.fields.reduce((n, f) => Math.max(n, f.offset + f.length), 0);
         return {
             title: 'Message table (Windows resource)',
             summary: [
                 ['Messages', t.strings.length.toLocaleString('en-US')],
                 ['IDs', `${minOf(ids)} to ${maxOf(ids)}`],
             ],
-            fields: t.fields,
+            fields: fillGaps(data, t.fields, 0, end, 'Not read'),
             preview: {
                 kind: 'table',
                 columns: [
@@ -29,7 +31,7 @@ const parser: FormatParser = {
                 groups: ['Messages'],
                 rows,
             },
-            end: t.fields.reduce((n, f) => Math.max(n, f.offset + f.length), 0),
+            end,
             warnings: t.problems,
         };
     },

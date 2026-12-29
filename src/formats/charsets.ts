@@ -17,3 +17,26 @@ export const CHARSETS: Record<number, number> = {
     238: 1250,
     255: 437,
 };
+
+/** The character sets by name, as people know them. */
+export const CHARSET_NAMES: Record<number, string> = {
+    0: 'Western',
+    1: 'Default',
+    2: 'Symbol',
+    77: 'Mac',
+    128: 'Japanese',
+    129: 'Korean',
+    130: 'Korean (Johab)',
+    134: 'Simplified Chinese',
+    136: 'Traditional Chinese',
+    161: 'Greek',
+    162: 'Turkish',
+    163: 'Vietnamese',
+    177: 'Hebrew',
+    178: 'Arabic',
+    186: 'Baltic',
+    204: 'Cyrillic',
+    222: 'Thai',
+    238: 'Central European',
+    255: 'DOS',
+};

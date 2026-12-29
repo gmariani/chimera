@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Field } from '../core/types';
 import { IID_IMESSAGE, tnefAttributes, tnefDate, tnefFile, tnefLong, tnefProperties, tnefStream, tnefString, tnefText, type TnefAttribute } from '../testing/samples';
 import { detect } from './index';
+import { wmfPicture } from '../testing/metafiles';
 import tnef from './tnef';
 
 const parse = (data: Uint8Array) => tnef.parse(data, { name: 'winmail.dat', names: [] });
@@ -52,7 +53,9 @@ describe('TNEF', () => {
         expect(fields.find((f) => f.term === 'RecipRow')!.value).toBe('Reader <reader@example.com>');
 
         const entries = r.entries!;
-        expect(entries.map((e) => e.name)).toEqual(['notes.txt', 'body.rtf', 'Attachment 2.tnef']);
+        expect(entries.map((e) => e.name)).toEqual(['notes.txt', 'body.rtf', 'Attachment 1, its picture.wmf', 'Attachment 2.tnef']);
+        // The metafile that stands for the first, as it is.
+        expect(entries.splice(2, 1)[0].data).toEqual(wmfPicture());
         expect(decode(entries[0].data!)).toBe('Notes attached to the .chimera sample message.\r\n');
         expect(decode(entries[1].data!)).toMatch(/^\{\\rtf1\\ansi.*The body, as RTF, again\.\\par\r\n\}$/s);
         // The message attached is a TNEF stream of its own, read in its place and opened as one.

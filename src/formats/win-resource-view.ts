@@ -1,6 +1,7 @@
 import { bytesLabel, field, hex } from '../core/bytes';
+import { Budget, glimpse } from '../core/field-reader';
 import type { Entry, Field, Preview, TableRow } from '../core/types';
-import { decodeDib, dibColors, dibHeader, pixelsNote } from './dib';
+import { decodeDib } from './dib';
 import { pictureFinder, readDialog } from './win-dialogs';
 import { readAccelerators } from './win-accelerators';
 import { readMenu, type MenuItem } from './win-menus';
@@ -17,6 +18,7 @@ import {
     type ResourceString,
     type VersionInfo,
 } from './win-resources';
+import { bitmapFields, groupFields, imageFields, PictureBudget } from './win-pictures';
 
 /**
  * What a 32-bit module's resources show, wherever they're kept: in a program (pe.ts) or a resource file (res.ts). Each
@@ -51,9 +53,9 @@ export interface ResourceView {
     nameOf(r: WinResource): string;
 }
 
-/** Resources with no signature of their own, and the readers that read them once saved. */
 /** Extensions for resource types a program names itself, when the name says what they hold. */
 const NAMED_TYPES: Record<string, string> = { AVI: 'avi', CERT: 'cer', SPC: 'spc', HELP: 'hlp' };
+/** Resources with no signature of their own, and the readers that read them once saved. */
 const SAVED_AS: Record<number, string> = { 4: 'win-menu', 9: 'win-accelerators', 6: 'win-strings', 11: 'win-messages' };
 
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
@@ -77,6 +79,13 @@ export function viewResources(
     const commands = new Map<number, string>();
     const inside = new Map<WinResource, { value: string; fields?: Field[] }>();
     const pictures = pictureFinder(data, resources);
+    const budget = new Budget();
+    const drawn = new PictureBudget();
+    // Pictures are taken apart while there's room; bitmaps have to be read to be drawn anyway.
+    const picture = (r: WinResource, read: () => { value: string; fields: Field[] } | null) => {
+        const known = drawn.open ? read() : null;
+        if (known) inside.set(r, drawn.keep(known));
+    };
     const stringRows: TableRow[] = [];
     const languages = new Set(resources.filter((r) => r.type === 6 || r.type === 11).map((r) => r.lang));
     const listed = (r: WinResource, kind: string, found: ResourceString[]) => {
@@ -96,34 +105,38 @@ export function viewResources(
                 else repeat('bitmap', `${nameOf(r)} can't be drawn: ${dib.problem}.`);
                 continue;
             }
-            const { width, height, bits, colors, headerSize, colorsAt, pixelsAt, length } = dib.info;
+            const { width, height } = dib.info;
             dib.info.problems.forEach((p) => repeat('bitmap', `${nameOf(r)}: ${p}`));
+            const { bits, colors } = dib.info;
             const value = `${width} × ${height}, ${colors ? `${colors} colors` : `${bits}-bit`}`;
             items.push({ title: `${nameOf(r)}: ${value}`, preview: { kind: 'picture', width, height, rgba: dib.rgba } });
-            inside.set(r, {
-                value,
-                fields: [
-                    dibHeader(data, r.at, r.at + r.length),
-                    ...(pixelsAt > colorsAt ? [dibColors(data, r.at + colorsAt, colors, headerSize === 12)] : []),
-                    field('Pixels', r.at + pixelsAt, length - pixelsAt, bytesLabel(length - pixelsAt), pixelsNote(dib.info)),
-                ],
-            });
+            inside.set(r, { value });
+            picture(r, () => ({ value, fields: bitmapFields(data, r.at, dib.info, false) }));
+        } else if (r.type === 1 || r.type === 3) {
+            // Drawn in the .ico and .cur files the groups make; here, only taken apart.
+            picture(r, () => imageFields(data, r.at, r.length, r.type === 1));
+        } else if (r.type === 12 || r.type === 14) {
+            picture(r, () => groupFields(data, r.at, r.length, r.type === 12));
+        } else if (r.type === 24 && r.length) {
+            const about = 'What Windows reads before running the program: the rights it needs, and the versions of Windows and of its libraries it was made for. In XML.';
+            const start = glimpse(new TextDecoder().decode(data.subarray(r.at, r.at + Math.min(r.length, 400))));
+            inside.set(r, { value: bytesLabel(r.length), fields: [field('Manifest', r.at, r.length, start, about)] });
         } else if (r.type === 16 && !version) {
             version = readVersionInfo(data, r.at, r.length);
             version.problems.forEach(warn);
             inside.set(r, { value: version.fileVersion ?? bytesLabel(r.length), fields: version.fields[0]?.children ?? [] });
         } else if (r.type === 6) {
-            const t = readStringTable(data, r.at, r.length, r.id, true);
+            const t = readStringTable(data, r.at, r.length, r.id, true, budget);
             t.problems.forEach((p) => repeat('strings', p));
             listed(r, 'Strings', t.strings);
             inside.set(r, { value: plural(t.strings.length, 'string'), fields: t.fields });
         } else if (r.type === 11) {
-            const t = readMessageTable(data, r.at, r.length);
+            const t = readMessageTable(data, r.at, r.length, budget);
             t.problems.forEach((p) => repeat('messages', p));
             listed(r, 'Messages', t.strings);
             inside.set(r, { value: plural(t.strings.length, 'message'), fields: t.fields });
         } else if (r.type === 4) {
-            const m = readMenu(data, r.at, r.length, true);
+            const m = readMenu(data, r.at, r.length, true, budget);
             m.problems.forEach((p) => repeat('menu', `${nameOf(r)}: ${p}`));
             inside.set(r, { value: m.items.map((i) => i.text.replace(/&(.)/g, '$1')).join(', ') || 'empty', fields: m.fields });
             if (m.text) menus.push({ title: `${nameOf(r)}${m.extended ? ' (extended)' : ''}`, preview: { kind: 'text', text: m.text } });
@@ -131,7 +144,7 @@ export function viewResources(
                 list.forEach((i) => (i.id !== null && i.text && !commands.has(i.id) && commands.set(i.id, i.text.split('\t')[0].replace(/&(.)/g, '$1')), i.items && walk(i.items)));
             walk(m.items);
         } else if (r.type === 5) {
-            const d = readDialog(data, r.at, r.length, true, pictures);
+            const d = readDialog(data, r.at, r.length, true, pictures, budget);
             if (!d) {
                 repeat('dialog', `${nameOf(r)} is too short for a dialog’s header.`);
                 continue;
@@ -146,7 +159,7 @@ export function viewResources(
     const keyRows: TableRow[] = [];
     for (const r of resources) {
         if (r.type !== 9) continue;
-        const a = readAccelerators(data, r.at, r.length, true);
+        const a = readAccelerators(data, r.at, r.length, true, budget);
         a.problems.forEach((p) => repeat('keys', `${nameOf(r)}: ${p}`));
         inside.set(r, { value: a.entries.map((e) => e.keys).join(', ') || 'none', fields: a.fields });
         for (const e of a.entries) keyRows.push({ group: nameOf(r), cells: { keys: e.keys, id: String(e.id), does: commands.get(e.id) ?? '' } });

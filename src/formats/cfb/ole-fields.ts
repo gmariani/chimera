@@ -1,9 +1,10 @@
 import { bytesLabel, field, fileTime, guid } from '../../core/bytes';
 import { type BitPart, FieldReader, glimpse, h, n, plural, quoted, type Shown, textOf } from '../../core/field-reader';
 import type { Entry, Field } from '../../core/types';
-import { sniffLnk } from '../lnk-sniff';
+import { sniffLnk } from '../lnk/sniff';
 import { readPackage, RUNS } from '../rtf/ole1';
 import { bitmapFile } from '../win-resources';
+import { placeable } from '../metafile/inside';
 import type { StreamLayout } from './msg';
 import { CLIPBOARD } from './properties';
 
@@ -676,14 +677,16 @@ function native(r: OleReader, out: OleStream, classId: string): void {
 }
 
 /** The bytes of a picture in clipboard format `format`, as a field, and as a file. */
-function picture(r: OleReader, name: string, term: string, format: number | string, size: number): string {
+function picture(r: OleReader, name: string, term: string, format: number | string, size: number, shown?: [width: number, height: number]): string {
     const data = r.data.subarray(r.at, r.at + size);
     const bmp = format === 8 ? bitmapFile(data, 0, data.length) : null;
     const [words, ext] = bmp ? ['A Windows bitmap', 'bmp'] : kindOf(data);
-    if (data.length) r.files.push({ name: `picture.${ext}`, at: r.at, data: bmp ?? data.slice() });
+    // Its size is said beside it, in hundredths of a millimeter: a .wmf file says it in a header.
+    const sized = ext === 'wmf' && shown?.every((v) => v > 0 && v < 0x8000) ? placeable(data, ...shown) : null;
+    if (data.length) r.files.push({ name: `picture.${ext}`, at: r.at, data: bmp ?? sized ?? data.slice() });
     const what = words || (typeof format === 'number' ? CLIPBOARD[format] : '') || bytesLabel(size);
     if (size) {
-        r.push(field(name, r.at, size, `${what}, ${bytesLabel(size)}`, `The picture’s data. It’s under Contents${bmp ? ', with the header a .bmp file starts with added' : ''}.`, term));
+        r.push(field(name, r.at, size, `${what}, ${bytesLabel(size)}`, `The picture’s data. It’s under Contents${bmp || sized ? `, with the header a .${ext} file starts with added` : ''}.`, term));
         r.at += size;
     }
     return what;
@@ -742,7 +745,7 @@ function presentation(r: OleReader, out: OleStream): void {
     const height = r.u32('Height', 'Height', { note: `How high the picture is. ${unit}`, show: (v) => n(v | 0) });
     const said = r.u32('Picture’s size', 'Size', { note: 'How many bytes the picture takes.', show: bytesLabel });
     if (said > r.room) r.problems.push(`It says its picture takes ${bytesLabel(said)}, but only ${bytesLabel(r.room)} follow.`);
-    const what = picture(r, 'Picture', 'Data', format, Math.min(said, r.room));
+    const what = picture(r, 'Picture', 'Data', format, Math.min(said, r.room), [width | 0, height | 0]);
     out.layout.value = said ? `${what}, ${n(width | 0)} × ${n(height | 0)}` : 'No picture';
     const SIGNATURE = 0x494e414e;
     if (format === 3 && r.room >= 18 && r.u32At(r.at) !== SIGNATURE) r.bytes('Reserved', 'Reserved2', 18, 'Ignored. Only metafiles have it.');
