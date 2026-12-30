@@ -35,7 +35,7 @@ describe('A program’s debug information', () => {
             ['.text$mn', 'RVA 0x00001000, 3 bytes'],
             ['.text$x', 'RVA 0x00001010, 32 bytes'],
             ['.idata$2', 'RVA 0x00002000, 40 bytes'],
-            ['.pdata', 'RVA 0x00004000, 24 bytes'],
+            ['.pdata', 'RVA 0x00004000, 48 bytes'],
         ]);
     });
 

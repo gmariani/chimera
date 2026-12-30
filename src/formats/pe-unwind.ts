@@ -2,6 +2,7 @@ import { bytesLabel, field, hex } from '../core/bytes';
 import { FieldReader, n, plural } from '../core/field-reader';
 import { Listed } from '../core/listed';
 import type { Field } from '../core/types';
+import { CxxTables, isFuncInfo, type Placed } from './pe-cxx';
 import { rvaText } from './pe-fields';
 
 /**
@@ -49,6 +50,8 @@ const REGISTERS = ['RAX', 'RCX', 'RDX', 'RBX', 'RSP', 'RBP', 'RSI', 'RDI', 'R8',
 const bytes = (v: number) => bytesLabel(v);
 const listOf = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
+const NOTHING = 'changes nothing to undo';
+
 /** What a function's start does, gathered from its codes, to say in a line. */
 class Effect {
     saved: string[] = [];
@@ -57,7 +60,7 @@ class Effect {
 
     toString(): string {
         const parts = [...(this.saved.length ? [`saves ${listOf(this.saved)}`] : []), ...(this.stack ? [`takes ${bytes(this.stack)} of stack`] : []), ...this.also];
-        return parts.join('; ') || 'changes nothing to undo';
+        return parts.join('; ') || NOTHING;
     }
 }
 
@@ -70,6 +73,8 @@ interface Info {
     covers?: number;
     /** Another record this one goes on in. */
     next?: number;
+    /** C++'s tables, which its handler reads: which form, and where. */
+    cxx?: { form: 3 | 4; rva: number };
     /** It ends with data for a handler not known here: how long that is, nothing says. */
     open: boolean;
     problems: [kind: string, text: string][];
@@ -78,6 +83,7 @@ interface Info {
 
 const HANDLERS: Record<string, string> = {
     __C_specific_handler: 'The C runtime’s handler for __try with __except or __finally. What it reads is a table of the places they cover.',
+    __CxxFrameHandler: 'The C++ runtime’s handler, before Visual C++ 2005: finds the catch for an exception, and runs the destructors of what’s left behind.',
     __CxxFrameHandler3: 'The C++ runtime’s handler: finds the catch for an exception, and runs the destructors of what’s left behind.',
     __CxxFrameHandler4: 'The C++ runtime’s handler: finds the catch for an exception, and runs the destructors of what’s left behind. Its tables are packed smaller than those before it.',
     __gxx_personality_seh0: 'GCC’s handler for C++: finds the catch for an exception, and runs the destructors of what’s left behind.',
@@ -109,9 +115,21 @@ function handler(t: ExceptionTable, r: FieldReader, end: number, info: Info): vo
         hex: true,
     });
     if (!t.fileOf(rva)) info.problems.push(['unwind handler', `An exception handler is said to be at ${rvaText(rva)}, which isn’t in the file.`]);
-    if (name === '__CxxFrameHandler3' || name === '__CxxFrameHandler4') {
-        if (r.at + 4 <= end)
-            r.u32('C++ exception tables at', 'FuncInfo', { note: `Where the tables of this function’s try blocks, catches and destructors are, ${ADDRESS}.`, show: rvaText, hex: true });
+    const tables = r.at + 4 <= end ? r.u32At(r.at) : 0;
+    const start = tables ? t.fileOf(tables) : null;
+    // Most programs' C++ handler is one of their own, linked in with no name: often one that checks the stack first, then
+    // goes on to __CxxFrameHandler3. The tables of that say what they are, whoever reads them.
+    const marked = !!start && start.room >= 28 && isFuncInfo(r.u32At(start.at));
+    const four = name === '__CxxFrameHandler4';
+    if (four || name === '__CxxFrameHandler3' || name === '__CxxFrameHandler' || (!name && marked)) {
+        if (r.at + 4 > end) return;
+        info.cxx = { form: four ? 4 : 3, rva: tables };
+        r.u32('C++ exception tables at', four ? 'FuncInfo4' : 'FuncInfo', {
+            note: `Where the tables of this function’s try blocks, catches and destructors start, ${ADDRESS}.${name ? '' : ' Known by the number they start with, as this handler has no name.'}`,
+            show: rvaText,
+            hex: true,
+        });
+        info.open = !name;
         return;
     }
     info.open = name !== '__C_specific_handler';
@@ -267,7 +285,7 @@ function x64Info(t: ExceptionTable, at: number, room: number): Info {
     if (!known && version !== 3) info.problems.push(['unwind version', `Unwind information at ${n(at)} says it’s version ${version}; there are only 1 to 3.`]);
     if (known && chained && flags & 3) info.problems.push(['unwind flags', `Unwind information at ${n(at)} says it has a handler and goes on in another record; the spec allows only one of them.`]);
     if (chained && known) effect.also.push('goes on in another record');
-    else if (flags & 3 && known) effect.also.push('has a handler');
+    else if (flags & 3 && known && !info.cxx) effect.also.push('has a handler');
     info.says = known ? effect.toString() : `Version ${version}, not read here`;
     return info;
 }
@@ -709,7 +727,7 @@ function arm64Info(t: ExceptionTable, at: number, room: number): Info {
         return r;
     };
     info.length = read(true).at - at;
-    if (hasHandler) effect.also.push('has a handler');
+    if (hasHandler && !info.cxx) effect.also.push('has a handler');
     info.says = effect.toString();
     return info;
 }
@@ -780,7 +798,8 @@ export function exceptionTable(t: ExceptionTable): { table: Field; infos: Field[
     // they can't be longer than the file: past that, no more are read.
     const infos = new Map<number, { info: Info; first: number; users: number }>();
     let room = data.length;
-    const infoAt = (rva: number, user: number): Info | null => {
+    const cxx = new CxxTables({ data, fileOf: t.fileOf, problem: t.problem, left: data.length });
+    const infoAt = (rva: number, user: number, end: number): Info | null => {
         for (let next: number | undefined = rva, top: Info | null = null; ;) {
             const seen = infos.get(next);
             if (seen) {
@@ -798,6 +817,10 @@ export function exceptionTable(t: ExceptionTable): { table: Field; infos: Field[
             }
             const info: Info = x64 ? x64Info(t, f.at, f.room) : arm64Info(t, f.at, f.room);
             for (const p of info.problems) t.problem(...p);
+            if (info.cxx) {
+                const says = info.cxx.form === 4 ? cxx.four(info.cxx.rva, user, info.covers ?? Math.max(0, end - user)) : cxx.three(info.cxx.rva, user);
+                info.says = [...(info.says === NOTHING ? [] : [info.says]), says].join('; ');
+            }
             room -= Math.max(4, info.length);
             infos.set(next, { info, first: user, users: top ? 0 : 1 });
             top ??= info;
@@ -827,14 +850,14 @@ export function exceptionTable(t: ExceptionTable): { table: Field; infos: Field[
         if (x64) {
             // GNU's linker and Microsoft's leave entries for functions with no code (Wine's winedbg.exe, Windows' jscript.dll).
             if (second < start) t.problem('pdata ends', `The function at ${rvaText(start)} is said to end at ${rvaText(second)}, before it starts.`);
-            if (!(unwind & 1)) info = infoAt(unwind, start);
+            if (!(unwind & 1)) info = infoAt(unwind, start, second);
             value = second > start ? bytes(second - start) : second === start ? 'Empty' : 'Ends before it starts';
             if (info) words = info.says;
             else if (unwind & 1) words = `as the entry at ${rvaText(unwind - 1)}`;
         } else if (arm64) {
             const kind = second & 3;
             if (!kind) {
-                info = infoAt(second, start);
+                info = infoAt(second, start, 0);
                 value = info?.covers !== undefined ? bytes(info.covers) : 'No length';
                 words = info?.says ?? '';
             } else if (kind === 3) value = `As the entry at ${rvaText(second - 3)}`;
@@ -875,23 +898,49 @@ export function exceptionTable(t: ExceptionTable): { table: Field; infos: Field[
         children.push(field('Not an entry', at + count * size, length % size, bytesLabel(length % size), 'Too short to be an entry.'));
     }
     const table: Field = { ...field('Exception table', at, length, plural(used, 'function'), note, '.pdata'), children };
+    const term = x64 ? 'UNWIND_INFO' : '.xdata';
+    const records = [...infos.values()].map(({ info, first, users }): Placed => {
+        const name = t.nameOf(first);
+        return {
+            at: info.at,
+            length: info.length,
+            kind: 'unwind',
+            name: first ? `For ${rvaText(first)}${name ? ` (${name})` : ''}` : 'For a function left out',
+            says: info.says,
+            note:
+                users > 1
+                    ? `How to undo the start of ${plural(users, 'function')}, this one first.`
+                    : users
+                      ? 'How to undo what this function’s start did.'
+                      : 'How to undo what a function’s start did: no entry in the table points here, only the records of its other parts.',
+            term,
+            parts: info.parts,
+            open: info.open,
+        };
+    });
     return {
         table,
         infos: grouped(
             t,
             table,
-            [...infos.values()].sort((x, y) => x.info.at - y.info.at || y.info.length - x.info.length)
+            [...records, ...cxx.placed].sort((x, y) => x.at - y.at || y.length - x.length)
         ),
     };
 }
 
+const GROUPS: Record<Placed['kind'], [string, string]> = {
+    unwind: ['Unwind information', 'What the exception table points to: how to undo what a function’s start did to the stack and the registers. Functions that start the same way may share a record.'],
+    'c++': ['C++ exception tables', 'What the unwind information’s C++ handlers read: what to destroy when an exception leaves a function, which code each try covers, and what each catch takes.'],
+    type: ['C++ types', 'The types the program’s catches take, by name.'],
+};
+
 /** The records, in groups of those that lie together: most linkers put them one after another. */
-function grouped(t: ExceptionTable, table: Field, infos: { info: Info; first: number; users: number }[]): Field[] {
+function grouped(t: ExceptionTable, table: Field, infos: Placed[]): Field[] {
     const out: Field[] = [];
     const others = [...t.others, table].sort((x, y) => x.offset - y.offset);
-    const rest = 'The rest of the unwind information';
-    const term = t.machine === X64 ? 'UNWIND_INFO' : '.xdata';
-    let list = new Listed(rest, term, { fields: 20_000, files: 3_000 });
+    const rest = 'The rest of the records';
+    let kinds = new Set<Placed['kind']>();
+    let list = new Listed(rest, undefined, { fields: 25_000, files: 4_000 });
     let from = 0;
     let covered = 0;
     let size = 0;
@@ -900,27 +949,21 @@ function grouped(t: ExceptionTable, table: Field, infos: { info: Info; first: nu
     /** Where the last of the tables before `next` ends. */
     let taken = 0;
     const flush = () => {
-        if (size)
-            out.push({
-                ...field(
-                    'Unwind information',
-                    from,
-                    covered - from,
-                    plural(size, 'record'),
-                    'What the exception table points to: how to undo what a function’s start did to the stack and the registers. Functions that start the same way may share a record.',
-                    '.xdata'
-                ),
-                children: list.fields,
-            });
-        list = new Listed(rest, term, list.spare);
+        if (size) {
+            const found = [...kinds];
+            const [name, note] = [listOf(found.map((k, i) => (i ? GROUPS[k][0].replace(/^U/, 'u') : GROUPS[k][0]))), found.map((k) => GROUPS[k][1]).join(' ')];
+            out.push({ ...field(name, from, covered - from, plural(size, 'record'), note, kinds.has('unwind') ? '.xdata' : undefined), children: list.fields });
+        }
+        kinds = new Set();
+        list = new Listed(rest, undefined, list.spare);
         size = 0;
     };
-    for (const { info, first, users } of infos) {
+    for (const info of infos) {
         if (info.length <= 0) continue;
         for (; k < others.length && others[k].offset < info.at + info.length; k++) taken = Math.max(taken, others[k].offset + others[k].length);
         if (taken > info.at) continue;
         if (info.at < covered) {
-            t.problem('unwind overlap', `Unwind information at ${n(info.at)} starts inside another record.`);
+            t.problem('unwind overlap', `${GROUPS[info.kind][0]} at ${n(info.at)} ${info.kind === 'unwind' ? 'starts' : 'start'} inside another record.`);
             continue;
         }
         const gap = info.at - covered;
@@ -944,23 +987,9 @@ function grouped(t: ExceptionTable, table: Field, infos: { info: Info; first: nu
             );
         size++;
         covered = info.at + info.length;
-        open = info.open;
-        const name = t.nameOf(first);
-        list.add(
-            field(
-                first ? `For ${rvaText(first)}${name ? ` (${name})` : ''}` : 'For a function left out',
-                info.at,
-                info.length,
-                info.says,
-                users > 1
-                    ? `How to undo the start of ${plural(users, 'function')}, this one first.`
-                    : users
-                      ? 'How to undo what this function’s start did.'
-                      : 'How to undo what a function’s start did: no entry in the table points here, only the records of its other parts.',
-                term
-            ),
-            info.parts
-        );
+        open = !!info.open;
+        kinds.add(info.kind);
+        list.add(field(info.name, info.at, info.length, info.says, info.note, info.term), info.parts);
     }
     flush();
     return out;

@@ -1343,11 +1343,12 @@ export function versionResource(): number[] {
  * A 64-bit program's code, from RVA 0x1000, and its exception table and unwind information, from RVA 0x4000. The code is
  * the entry point (which returns 0), then two functions whose starts the table says how to undo, each written as
  * Microsoft's pages on x64 and ARM64 exception handling show them. For x64: one with a __try block, and a jump to the
- * imported __C_specific_handler (whose address is at `handler`); and a second part of it. For ARM64: one with a
+ * imported __C_specific_handler (whose address is at `handler`); a second part of it; and a C++ one, with a try, its
+ * catch, and the tables __CxxFrameHandler3 reads, laid out as Visual C++ does. For ARM64: one with a
  * record of codes, its end not mirroring its start; and one packed into its entry.
  */
 function unwindParts(arm64: boolean, handler: number): { code: Uint8Array; pdata: Uint8Array; table: number } {
-    const code = new Uint8Array(arm64 ? 0x48 : 0x31);
+    const code = new Uint8Array(arm64 ? 0x48 : 0x60);
     if (arm64) {
         const words = (at: number, list: number[]) => code.set(list.flatMap(u32), at);
         words(0, [0x52800000, 0xd65f03c0]); // mov w0, 0; ret
@@ -1369,17 +1370,34 @@ function unwindParts(arm64: boolean, handler: number): { code: Uint8Array; pdata
     code.set([0x90, 0x0f, 0x28, 0x74, 0x24, 0x20, 0x48, 0x83, 0xc4, 0x30, 0x5b, 0xc3], 0x1a);
     code.set([0xff, 0x25, ...u32(handler - 0x102e)], 0x28); // jmp [rip + …], to the handler
     code[0x30] = 0xc3;
-    const first = [0x1010, 0x1026, 0x4018];
+    code.set([0x48, 0x83, 0xec, 0x28, 0xe8, ...u32(0x1030 - 0x1049), 0x48, 0x83, 0xc4, 0x28, 0xc3], 0x40); // sub rsp, 0x28; call 0x1030; add rsp, 0x28; ret
+    code.set([0x48, 0x83, 0xec, 0x28, 0x48, 0x8d, 0x05, ...u32(0x1049 - 0x105b), 0x48, 0x83, 0xc4, 0x28, 0xc3], 0x50); // sub rsp, 0x28; lea rax, [0x1049]; add rsp, 0x28; ret
+    const first = [0x1010, 0x1026, 0x4030];
+    // Version 1, both kinds of handler, a prolog of 4 bytes that takes 0x28 of stack; the handler (this program's own), and the C++ tables.
+    const cxx = [0x19, 4, 1, 0, 4, 0x42, 0, 0, ...[0x1030, 0x4084].flatMap(u32)];
     const pdata = [
-        ...[...first, 0x1030, 0x1031, 0x403c].flatMap(u32),
+        ...[...first, 0x1030, 0x1031, 0x4054, 0x1040, 0x104e, 0x4064, 0x1050, 0x1060, 0x4074].flatMap(u32),
         // Version 1, an exception handler, a prolog of 10 bytes, 4 slots; XMM6 at 0x20, 0x30 bytes of stack, RBX pushed.
         ...[0x09, 10, 4, 0, 10, 0x68, 2, 0, 5, 0x52, 1, 0x30],
         // The handler, and one __try block, whose __except takes everything.
         ...[0x1028, 1, 0x101a, 0x101b, 1, 0x101b].flatMap(u32),
         // The second part, which goes on in the first.
         ...[0x21, 0, 0, 0, ...first.flatMap(u32)],
+        // The C++ function's, and its catch's.
+        ...cxx,
+        ...cxx,
+        // FuncInfo: 2 states, a try, 4 addresses; then what to do in each state (nothing), and the try, with state 0 in it and 1 in its catch.
+        ...[0x19930522, 2, 0x40ac, 1, 0x40bc, 4, 0x40e4, 0x20, 0, 1].flatMap(u32),
+        ...[0xffffffff, 0, 0xffffffff, 0].flatMap(u32),
+        ...[0, 0, 1, 1, 0x40d0].flatMap(u32),
+        // The catch: const std::exception &, kept 0x20 up the frame. Then the states: in the try at the call, in the catch at 0x1050.
+        ...[9, 0x4108, 0x20, 0x1050, 0x38].flatMap(u32),
+        ...[0x1040, 0xffffffff, 0x1044, 0, 0x1049, 0xffffffff, 0x1050, 1, 0].flatMap(u32),
+        ...new Array(16).fill(0),
+        ...text('.?AVexception@std@@'),
+        0,
     ];
-    return { code, pdata: Uint8Array.from(pdata), table: 24 };
+    return { code, pdata: Uint8Array.from(pdata), table: 48 };
 }
 
 /**
@@ -1424,7 +1442,7 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
         ? []
         : [
               [12, [0, 3, 2, 1, 2].flatMap(u32)],
-              [13, [...text('GCTL'), ...piece(0x1000, 3, '.text$mn'), ...piece(0x1010, 0x20, '.text$x'), ...piece(RD, 40, '.idata$2'), ...piece(0x4000, 0x18, '.pdata')]],
+              [13, [...text('GCTL'), ...piece(0x1000, 3, '.text$mn'), ...piece(0x1010, 0x20, '.text$x'), ...piece(RD, 40, '.idata$2'), ...piece(0x4000, arm64 ? 0x10 : 0x30, '.pdata')]],
               [20, u32(1)],
               ...(arm64
                   ? ([

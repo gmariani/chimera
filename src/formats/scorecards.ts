@@ -451,7 +451,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         depth: 'solid',
         checked: 'real files',
         reads: '32- and 64-bit: every header and data directory, the tables in each, resources, signatures, x64 and ARM64 unwind information',
-        missing: 'C++’s exception tables and 32-bit ARM’s unwind information are named, not read; no disassembly',
+        missing: '32-bit ARM’s unwind information is named, not read; C++’s exception tables aren’t found in 32-bit programs; no disassembly',
         against: 'the games’, their installers’ and Windows’ programs',
     },
     ne: {

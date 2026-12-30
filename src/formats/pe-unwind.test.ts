@@ -34,13 +34,15 @@ describe('Unwind information', () => {
         expect(table.children!.map((f) => [f.name, f.value])).toEqual([
             ['RVA 0x00001010', '22 bytes; saves RBX and XMM6; takes 48 bytes of stack; has a handler'],
             ['RVA 0x00001030', '1 byte; goes on in another record'],
+            ['RVA 0x00001040', '14 bytes; takes 40 bytes of stack; 1 try block, catching const std::exception &'],
+            ['RVA 0x00001050', '16 bytes; takes 40 bytes of stack; 1 try block, catching const std::exception &'],
         ]);
         const [first, second] = infos.children!;
         // The code: push rbx; sub rsp, 0x30; movaps [rsp + 0x20], xmm6.
         expect(codes(first)).toEqual(['UWOP_SAVE_XMM128: XMM6, 32 bytes up the stack', 'UWOP_ALLOC_SMALL: 48 bytes', 'UWOP_PUSH_NONVOL: RBX']);
         expect(fieldAt(first.children!, 'Exception handler at').value).toBe('RVA 0x00001028, __C_specific_handler');
         expect(fieldAt(first.children!, '__try blocks', 'Block 1').value).toBe('__except, RVA 0x0000101A to 0000101B, every exception');
-        expect(says(fieldAt(second.children!, 'Goes on in'))).toEqual({ 'Starts at': 'RVA 0x00001010', 'Ends at': 'RVA 0x00001026', 'Unwind information at': 'RVA 0x00004018' });
+        expect(says(fieldAt(second.children!, 'Goes on in'))).toEqual({ 'Starts at': 'RVA 0x00001010', 'Ends at': 'RVA 0x00001026', 'Unwind information at': 'RVA 0x00004030' });
         expectTiled(section(r).children!.slice(0, 2), table.offset, infos.offset + infos.length);
         for (const f of allFields([table, infos])) expect([f.name, !!f.note]).toEqual([f.name, true]);
     });
