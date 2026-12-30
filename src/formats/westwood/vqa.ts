@@ -37,7 +37,16 @@ import { append } from '../../core/math';
  * What CINF says (its count, the shortest stretch between codebooks, and each
  * codebook's frame and packed size) isn't described anywhere we know of. It was
  * worked out from the 46 high-color movies at hand that have one, by comparing
- * it with where their codebooks are and how long: all of them agree.
+ * it with where their codebooks are and how long: all of them agree. PINF, in
+ * some of Red Alert's, is the same for palettes: their count, and the frame each
+ * comes with. It agrees with the palettes, and with the frame index's marks for
+ * them, in the 14 movies that have one, though only one of those has a second
+ * palette (at its frame 96, counting from 0).
+ *
+ * The released Red Alert source doesn't help with either: it has the player, not
+ * the tool that made the movies. VQAFILE.H doesn't list them, and the player's
+ * loader (WINVQ/VQA32/LOADER.CPP) skips every chunk it doesn't know. To jump to
+ * a frame, it finds the palette by the frame index's marks (VQAFINF_PAL).
  */
 
 /** Each kind of chunk: its plain name, and what it's for. */
@@ -51,9 +60,9 @@ const CHUNKS: Record<string, [name: string, note: string]> = {
     SND1: ['Sound', 'A stretch of sound, packed with Westwood’s own ADPCM.'],
     SND2: ['Sound', 'A stretch of sound, packed with IMA ADPCM: 4 bits for each 16-bit sample.'],
     SN2J: ['Before the sound', 'It isn’t known what this is for, and a player can skip it. It comes before some of the sound chunks.'],
-    PINF: ['Palette information', 'It isn’t known what its numbers mean, and a player can skip it.'],
-    PINH: ['Palette information header', 'Not needed to play the movie.'],
-    PIND: ['Palette information data', 'Not needed to play the movie.'],
+    PINF: ['Palette information', 'Which frames bring new colors. Red Alert’s own player skips this: the index of frames marks the same ones.'],
+    PINH: ['Palette information header', 'How many palettes the movie has.'],
+    PIND: ['List of palettes', 'The frame each of the movie’s palettes is first used for.'],
     CBF0: ['Whole codebook', 'Every block the next frames are built from, one after another.'],
     CBFZ: ['Whole codebook', 'Every block the next frames are built from, packed with LCW.'],
     CBP0: ['Part of the next codebook', 'One slice of the blocks for later frames. The new codebook is used once all its slices are here.'],
@@ -67,7 +76,7 @@ const CHUNKS: Record<string, [name: string, note: string]> = {
     ],
     VPTR: ['Which block goes where', 'Commands of 2 bytes that put blocks of the codebook in the picture, or leave what’s there.'],
     VPRZ: ['Which block goes where', 'Commands of 2 bytes that put blocks of the codebook in the picture, or leave what’s there, packed with LCW.'],
-    CINF: ['Codebook information', 'Which frames bring a new codebook, so a player can jump into the middle of the movie. Playing from the start doesn’t need it.'],
+    CINF: ['Codebook information', 'Which frames bring a new codebook. Playing the movie from the start doesn’t need it.'],
     CINH: ['Codebook information header', 'How many codebooks the movie has, and how close together they come.'],
     CIND: ['List of codebooks', 'Each codebook of the movie: the frame it’s first used for, and its size.'],
 };
@@ -78,6 +87,8 @@ const CONTAINERS = new Set(['VQFR', 'VQFL']);
 const MAX_LISTED = 20_000;
 /** An entry of CIND: a frame (2 bytes) and a size (4). */
 const CODEBOOK_ENTRY = 6;
+/** An entry of PIND: a frame. */
+const PALETTE_ENTRY = 2;
 /** What's inside a chunk is broken down for as many of these fields as fit; past them, chunks are named whole. */
 const MOST_FIELDS = 30_000;
 
@@ -460,6 +471,21 @@ function chunkFields(data: Uint8Array, c: Chunk, steps: Budget, highColor: boole
         });
         r.u32('Not used', undefined, { note: '0 in every movie seen.' });
         if (c.end > r.at) r.bytes('Left over', undefined, c.end - r.at, 'More than this header has.');
+    } else if (c.id === 'PINH' && size >= 6) {
+        r.u16('Palettes', undefined, { note: 'How many palettes the movie has, and so how many entries are in the list after this.' });
+        r.u32('Not used', undefined, { note: '0 in every movie seen.' });
+        if (c.end > r.at) r.bytes('Left over', undefined, c.end - r.at, 'More than this header has.');
+    } else if (c.id === 'PIND' && size) {
+        const list = new Listed('More palettes');
+        const note = 'The first frame drawn with these colors, until the next palette comes. The file counts frames from 0, so it’s one less there.';
+        const whole = size - (size % PALETTE_ENTRY);
+        for (let i = 0; i < whole; i += PALETTE_ENTRY) {
+            const frame = r.u16At(c.start + i);
+            list.add(field(`Palette ${n(i / PALETTE_ENTRY + 1)}`, c.start + i, PALETTE_ENTRY, `From frame ${n(frame + 1)}`, note, undefined, frame), () => []);
+        }
+        r.fields.push(...list.fields);
+        r.at += whole;
+        if (size > whole) r.bytes('Left over', undefined, size - whole, 'Less than a whole entry.');
     } else if (c.id === 'CIND' && size) {
         const list = new Listed('More codebooks');
         const whole = size - (size % CODEBOOK_ENTRY);
@@ -533,11 +559,14 @@ const parser: FormatParser = {
                     subs.push({ id: b.ascii(s, 4), start: s + 8, end: Math.min(s + 8 + ssize, chunk.end) });
                     s += 8 + ssize + (ssize & 1);
                 }
-                const [cinh, cind] = ['CINH', 'CIND'].map((name) => subs.find((c) => c.id === name));
-                if (id === 'CINF' && cinh && cind && cinh.end - cinh.start >= 2) {
-                    const [says, listed] = [b.u16(cinh.start), Math.floor((cind.end - cind.start) / CODEBOOK_ENTRY)];
-                    if (says !== listed)
-                        warnings.push(`The codebook information says the movie has ${plural(says, 'codebook')}, but lists ${n(listed)}: a player that trusts the count would read the wrong ones.`);
+                if (nested) {
+                    const [what, entry] = id === 'CINF' ? ['codebook', CODEBOOK_ENTRY] : ['palette', PALETTE_ENTRY];
+                    const [header, list] = ['H', 'D'].map((part) => subs.find((c) => c.id === id.slice(0, 3) + part));
+                    if (header && list && header.end - header.start >= 2) {
+                        const [says, listed] = [b.u16(header.start), Math.floor((list.end - list.start) / entry)];
+                        if (says !== listed)
+                            warnings.push(`The ${what} information says the movie has ${plural(says, what)}, but lists ${n(listed)}: a player that trusts the count would read the wrong ones.`);
+                    }
                 }
                 // A VQFL's changes apply ahead of the next frame.
                 if (id === 'VQFR') {

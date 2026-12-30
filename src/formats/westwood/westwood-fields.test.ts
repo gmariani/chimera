@@ -230,6 +230,27 @@ describe('A VQA movie’s fields', () => {
         expect(fieldAt(bad, 'Codebook information header', 'Contents').length).toBe(3);
         expect(fieldAt(bad, 'List of codebooks', 'Left over').length).toBe(3);
     });
+
+    // The one Red Alert movie seen with two palettes has them at frames 0 and 96.
+    it('say which frames bring a new palette', () => {
+        const chunk = (id: string, body: number[]) => [...text(id), 0, 0, body.length >> 8, body.length & 255, ...body, ...(body.length & 1 ? [0] : [])];
+        const parse = (pinh: number[], pind: number[]) => {
+            const body = [...text('WVQA'), ...chunk('VQHD', Array<number>(42).fill(0)), ...chunk('PINF', [...chunk('PINH', pinh), ...chunk('PIND', pind)])];
+            const data = Uint8Array.from([...text('FORM'), 0, 0, 0, body.length, ...body]);
+            const { fields, warnings } = vqa.parse(data, context('x.vqa')) as Parsed;
+            expectTiled(fields, 0, data.length);
+            return { fields: fieldAt(fields, 'Palette information').children!, warnings: warnings.filter((w) => w.includes('palette information')) };
+        };
+        const good = parse([2, 0, 0, 0, 0, 0], [0, 0, 96, 0]);
+        expect(good.warnings).toEqual([]);
+        expect(says(fieldAt(good.fields, 'Palette information header'))).toMatchObject({ Palettes: '2', 'Not used': '0' });
+        expect(fieldAt(good.fields, 'List of palettes', 'Palette 2')).toMatchObject({ value: 'From frame 97', raw: '96' });
+        expect(allFields(good.fields).filter((f) => !f.note)).toEqual([]);
+
+        const bad = parse([3, 0, 0, 0, 0, 0], [0, 0, 96, 0, 7]);
+        expect(bad.warnings).toEqual([expect.stringContaining('says the movie has 3 palettes, but lists 2')]);
+        expect(fieldAt(bad.fields, 'List of palettes', 'Left over').length).toBe(1);
+    });
 });
 
 describe('An INI’s fields', () => {
