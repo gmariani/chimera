@@ -1,5 +1,5 @@
 import { Bytes, bytesLabel, field } from '../../core/bytes';
-import { type Budget, FieldReader, n } from '../../core/field-reader';
+import { type Budget, FieldReader, n, plural } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
 import type { AudioClip, Field, FormatParser, VideoFrame } from '../../core/types';
 import { decodeIma, decodeWestwood, imaSample, wav } from './adpcm';
@@ -33,6 +33,11 @@ import { append } from '../../core/math';
  * Red Alert source Electronic Arts released, GPL 3:
  * https://github.com/electronicarts/CnC_Red_Alert), and what the later movies
  * keep in its spare bytes is from the wiki page.
+ *
+ * What CINF says (its count, the shortest stretch between codebooks, and each
+ * codebook's frame and packed size) isn't described anywhere we know of. It was
+ * worked out from the 46 high-color movies at hand that have one, by comparing
+ * it with where their codebooks are and how long: all of them agree.
  */
 
 /** Each kind of chunk: its plain name, and what it's for. */
@@ -62,15 +67,17 @@ const CHUNKS: Record<string, [name: string, note: string]> = {
     ],
     VPTR: ['Which block goes where', 'Commands of 2 bytes that put blocks of the codebook in the picture, or leave what’s there.'],
     VPRZ: ['Which block goes where', 'Commands of 2 bytes that put blocks of the codebook in the picture, or leave what’s there, packed with LCW.'],
-    CINF: ['Codebook information', 'Which frames bring a new codebook. A player that starts at the beginning doesn’t need it.'],
-    CINH: ['Codebook information header', 'Not needed to play the movie.'],
-    CIND: ['Codebook information data', 'Not needed to play the movie.'],
+    CINF: ['Codebook information', 'Which frames bring a new codebook, so a player can jump into the middle of the movie. Playing from the start doesn’t need it.'],
+    CINH: ['Codebook information header', 'How many codebooks the movie has, and how close together they come.'],
+    CIND: ['List of codebooks', 'Each codebook of the movie: the frame it’s first used for, and its size.'],
 };
 const OTHER: [string, string] = ['Other chunk', 'Not a kind .chimera knows. A player skips it.'];
 
 /** Children are only listed for these: a VQFR is a container of sub-chunks. */
 const CONTAINERS = new Set(['VQFR', 'VQFL']);
 const MAX_LISTED = 20_000;
+/** An entry of CIND: a frame (2 bytes) and a size (4). */
+const CODEBOOK_ENTRY = 6;
 /** What's inside a chunk is broken down for as many of these fields as fit; past them, chunks are named whole. */
 const MOST_FIELDS = 30_000;
 
@@ -445,6 +452,31 @@ function chunkFields(data: Uint8Array, c: Chunk, steps: Budget, highColor: boole
         r.fields.push(...list.fields);
         r.at += size & ~3;
         if (size & 3) r.bytes('Left over', undefined, size & 3, 'Less than a whole entry.');
+    } else if (c.id === 'CINH' && size >= 8) {
+        r.u16('Codebooks', undefined, { note: 'How many codebooks the movie has, and so how many entries are in the list after this.' });
+        r.u16('Shortest stretch', undefined, {
+            show: (v) => plural(v, 'frame'),
+            note: 'The fewest frames any codebook is used for before the next one comes, or the movie ends.',
+        });
+        r.u32('Not used', undefined, { note: '0 in every movie seen.' });
+        if (c.end > r.at) r.bytes('Left over', undefined, c.end - r.at, 'More than this header has.');
+    } else if (c.id === 'CIND' && size) {
+        const list = new Listed('More codebooks');
+        const whole = size - (size % CODEBOOK_ENTRY);
+        for (let i = 0; i < whole; i += CODEBOOK_ENTRY) {
+            const at = c.start + i;
+            const [frame, packed] = [r.u16At(at), r.u32At(at + 2)];
+            const about = 'A new set of blocks to build frames from, used until the next one comes.';
+            list.add(field(`Codebook ${n(i / CODEBOOK_ENTRY + 1)}`, at, CODEBOOK_ENTRY, `From frame ${n(frame + 1)}, ${bytesLabel(packed)}`, about), () => {
+                const e = new FieldReader(data, at);
+                e.u16('First frame', undefined, { show: (v) => `Frame ${n(v + 1)}`, note: 'The first frame that uses it. The file counts frames from 0, so it’s one less there.' });
+                e.u32('Packed size', undefined, { show: bytesLabel, note: 'How long the codebook is in the file, without the 8 bytes its chunk starts with.' });
+                return e.fields;
+            });
+        }
+        r.fields.push(...list.fields);
+        r.at += whole;
+        if (size > whole) r.bytes('Left over', undefined, size - whole, 'Less than a whole entry.');
     } else if (c.id === 'CPL0' && size >= 3) {
         const colors = Math.min(256, Math.floor(size / 3));
         r.push(paletteField(data, r.at, colors, 'Colors', undefined, 'Each color of the palette, from 0.'));
@@ -472,6 +504,7 @@ const parser: FormatParser = {
         const b = new Bytes(data);
         const be = (at: number) => (at + 4 <= data.length ? b.view.getUint32(at, false) : 0);
 
+        const warnings: string[] = [];
         // Every chunk, for decoding; the structure tree lists the first MAX_LISTED.
         const top: Chunk[] = [];
         const frameChunks: Chunk[][] = [];
@@ -499,6 +532,12 @@ const parser: FormatParser = {
                     const ssize = be(s + 4);
                     subs.push({ id: b.ascii(s, 4), start: s + 8, end: Math.min(s + 8 + ssize, chunk.end) });
                     s += 8 + ssize + (ssize & 1);
+                }
+                const [cinh, cind] = ['CINH', 'CIND'].map((name) => subs.find((c) => c.id === name));
+                if (id === 'CINF' && cinh && cind && cinh.end - cinh.start >= 2) {
+                    const [says, listed] = [b.u16(cinh.start), Math.floor((cind.end - cind.start) / CODEBOOK_ENTRY)];
+                    if (says !== listed)
+                        warnings.push(`The codebook information says the movie has ${plural(says, 'codebook')}, but lists ${n(listed)}: a player that trusts the count would read the wrong ones.`);
                 }
                 // A VQFL's changes apply ahead of the next frame.
                 if (id === 'VQFR') {
@@ -546,7 +585,6 @@ const parser: FormatParser = {
         const rate = (h >= 0 && b.u16(h + 24)) || 22050;
         const channels = h >= 0 && b.u8(h + 26) === 2 ? 2 : 1;
         const bits = h >= 0 && b.u8(h + 27) === 8 ? 8 : 16;
-        const warnings: string[] = [];
         const fits = header.width > 0 && header.blockWidth > 0 && header.blockHeight > 0 && header.width % header.blockWidth === 0 && header.height % header.blockHeight === 0;
         const drawable = fits && ((header.version === 2 && [2, 4].includes(header.blockHeight)) || highColor);
         if (!drawable) warnings.push(`Version ${header.version} movies${header.version === 3 ? ' in 256 colors' : ''} aren't decoded yet; the chunks are still listed.`);

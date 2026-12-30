@@ -206,6 +206,30 @@ describe('A VQA movie’s fields', () => {
         expect(all.filter((f) => /^Frame \d+$/.test(f.name) && f.length === 4).map((f) => f.value?.match(/\d+/)?.[0])).toEqual([from, from + frame.length].map(String));
         expect(all.find((f) => f.name === 'Padding')).toMatchObject({ length: 1 });
     });
+
+    // Two codebooks, the second from frame 103 (102 in the file).
+    it('say which frames bring a new codebook, and mark what doesn’t fit', () => {
+        const chunk = (id: string, body: number[]) => [...text(id), 0, 0, body.length >> 8, body.length & 255, ...body, ...(body.length & 1 ? [0] : [])];
+        const parse = (cinh: number[], cind: number[]) => {
+            const body = [...text('WVQA'), ...chunk('VQHD', Array<number>(42).fill(0)), ...chunk('CINF', [...chunk('CINH', cinh), ...chunk('CIND', cind)])];
+            const data = Uint8Array.from([...text('FORM'), 0, 0, 0, body.length, ...body]);
+            const { fields, warnings } = vqa.parse(data, context('x.vqa')) as Parsed;
+            expectTiled(fields, 0, data.length);
+            expect(warnings.filter((w) => w.includes('codebook information'))).toEqual(cinh[0] === 2 ? [] : [expect.stringContaining('says the movie has 9 codebooks, but lists 2')]);
+            return fieldAt(fields, 'Codebook information').children!;
+        };
+        const entries = [0, 0, ...le32(61_000), 102, 0, ...le32(55_188)];
+        const good = parse([2, 0, 67, 0, 0, 0, 0, 0], entries);
+        expect(says(fieldAt(good, 'Codebook information header'))).toMatchObject({ Codebooks: '2', 'Shortest stretch': '67 frames', 'Not used': '0' });
+        expect(fieldAt(good, 'List of codebooks', 'Codebook 2').value).toContain('From frame 103, ');
+        expect(fieldAt(good, 'List of codebooks', 'Codebook 2', 'First frame')).toMatchObject({ value: 'Frame 103', raw: '102' });
+        expect(fieldAt(good, 'List of codebooks', 'Codebook 2', 'Packed size').raw).toBe('55188');
+        expect(allFields(good).filter((f) => !f.note)).toEqual([]);
+
+        const bad = parse([9, 0, 67], [...entries, 9, 9, 9]);
+        expect(fieldAt(bad, 'Codebook information header', 'Contents').length).toBe(3);
+        expect(fieldAt(bad, 'List of codebooks', 'Left over').length).toBe(3);
+    });
 });
 
 describe('An INI’s fields', () => {
