@@ -125,6 +125,8 @@ const parserOf = (load: () => Promise<{ default: FormatParser }>) => () => load(
 
 /** In order of how sure a successful sniff is: text matches almost anything, so it's last. */
 export const FORMATS: FormatDescriptor[] = [
+    // Before MIX: a cursor starts with the same 4 bytes as an encrypted MIX, whose header can't be checked. An icon's can.
+    { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'mix', name: 'Westwood MIX archive', extensions: ['mix'], sniff: sniffMix, load: parserOf(() => import('./mix')) },
     { id: 'meg', name: 'Petroglyph MEG archive', extensions: ['meg'], sniff: sniffMeg, load: parserOf(() => import('./meg')) },
     // Chrome, Quake and others use .pak too, so the name alone says nothing.
@@ -366,17 +368,18 @@ export const FORMATS: FormatDescriptor[] = [
         byNameAlone: false,
         load: parserOf(() => import('./eob/levels')),
     },
+    // Windows' own fonts are .fnt too, so for these the name alone says nothing.
     // Before the other fonts: its size and 128 offsets must fit the file.
-    { id: 'fnt-eob', name: 'Font (Westwood v2: Eye of the Beholder)', extensions: ['fnt'], sniff: sniffEobFont, load: parserOf(() => import('./eob/font')) },
+    { id: 'fnt-eob', name: 'Font (Westwood v2: Eye of the Beholder)', extensions: ['fnt'], sniff: sniffEobFont, byNameAlone: false, load: parserOf(() => import('./eob/font')) },
     // Before Westwood's fonts, whose header can look like its: its 256 characters must end the file exactly.
-    { id: 'fnt-d2k', name: 'Font (Dune 2000)', extensions: ['fnt'], sniff: sniffDune2000Font, companions: true, load: parserOf(() => import('./dune2000/font')) },
+    { id: 'fnt-d2k', name: 'Font (Dune 2000)', extensions: ['fnt'], sniff: sniffDune2000Font, byNameAlone: false, companions: true, load: parserOf(() => import('./dune2000/font')) },
     { id: 'fnt-ts', name: 'Font (1-bit: TS, RA2, Nox)', extensions: ['fnt'], sniff: sniffUnicodeFont, byNameAlone: false, load: parserOf(() => import('./westwood/font-ts')) },
     { id: 'icn-d2', name: 'Map tiles (Dune II ICN)', extensions: ['icn'], sniff: sniffIcnD2, load: parserOf(() => import('./westwood/icn-d2')) },
     { id: 'tiles', name: 'Tile set', extensions: ['tem', 'des', 'win', 'sno', 'int', 'jun', 'icn'], sniff: sniffTiles, load: parserOf(() => import('./westwood/tiles')) },
     // Coktel Vision's AdLib music is .adl too, so the name alone says nothing.
     { id: 'adl', name: 'AdLib music (Westwood ADL)', extensions: ['adl'], sniff: sniffAdl, sound: true, byNameAlone: false, load: parserOf(() => import('./westwood/adl')) },
     { id: 'wsa', name: 'Animation (WSA)', extensions: ['wsa'], sniff: sniffWsa, load: parserOf(() => import('./westwood/wsa')) },
-    { id: 'fnt', name: 'Font', extensions: ['fnt'], sniff: sniffFont, load: parserOf(() => import('./westwood/font')) },
+    { id: 'fnt', name: 'Font', extensions: ['fnt'], sniff: sniffFont, byNameAlone: false, load: parserOf(() => import('./westwood/font')) },
     { id: 'jpeg', name: 'Picture (JPEG)', extensions: ['jpg', 'jpeg', 'jpe', 'jfif'], sniff: sniffJpeg, thumbnail: true, load: parserOf(() => import('./jpeg')) },
     { id: 'tiff', name: 'Picture (TIFF)', extensions: ['tif', 'tiff', 'dng', 'nef', 'cr2', 'arw', 'orf', 'pef', 'rw2'], sniff: sniffTiff, thumbnail: true, load: parserOf(() => import('./tiff')) },
     { id: 'gif', name: 'Picture (GIF)', extensions: ['gif'], sniff: sniffGif, thumbnail: true, load: parserOf(() => import('./gif')) },
@@ -407,7 +410,6 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'ail', name: 'Sound driver (Miles AIL 2)', extensions: ['adv'], sniff: sniffAil, load: parserOf(() => import('./ail')) },
     { id: 'sos', name: 'Sound drivers (HMI SOS)', extensions: ['386'], sniff: sniffSos, byNameAlone: false, load: parserOf(() => import('./sos')) },
     { id: 'pif', name: 'Program information file (PIF)', extensions: ['pif'], sniff: sniffPif, load: parserOf(() => import('./pif/index')) },
-    { id: 'ico', name: 'Icon or cursor (ICO, CUR)', extensions: ['ico', 'cur'], sniff: sniffIco, thumbnail: true, load: parserOf(() => import('./ico')) },
     { id: 'ani', name: 'Animated cursor (ANI)', extensions: ['ani'], sniff: sniffAni, load: parserOf(() => import('./ani')) },
     { id: 'avi', name: 'Video (AVI)', extensions: ['avi'], sniff: sniffAvi, load: parserOf(() => import('./avi')) },
     // Other games' archives are named .big too (Relic's Homeworld 2, “_ARCHIVE”): only the signature counts.

@@ -41,6 +41,14 @@ describe('Windows icons and cursors (ICO, CUR)', () => {
         expect(r.fields[1].children![0].children!.map((f) => f.name)).toContain('Hot spot x');
     });
 
+    it('is told from an encrypted MIX, which starts with the same bytes, whatever its name', () => {
+        // Windows 3.1 has cursors named .BMP.
+        for (const name of ['cursor.cur', 'LSZENWSE.BMP', null]) expect(detect(sample('cursor.cur'), name).id).toBe('ico');
+        const mix = new Uint8Array(400).fill(0x5a);
+        mix.set([0, 0, 2, 0]);
+        expect(detect(mix, null).id).toBe('mix');
+    });
+
     it('says when two images are the same picture', () => {
         const r = parse(
             iconFile([

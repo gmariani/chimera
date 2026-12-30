@@ -181,6 +181,16 @@ const parser: FormatParser = {
             const power = numTables ? 2 ** Math.floor(Math.log2(numTables)) : 0;
             const [range, selector, shift] = [power * 16, numTables ? Math.log2(power) : 0, numTables * 16 - power * 16];
             const searchOk = u16(base + 6) === range && u16(base + 8) === selector && u16(base + 10) === shift;
+            // Windows 3.1's own TrueType fonts (Arial, Courier New, Times New Roman, Symbol, Wingdings) have the figures of a
+            // font with 19 to 22 tables, but hold 14 to 17: some seem to have been taken out without redoing them. No program
+            // is misled, as the records are found by their count.
+            const tablesBefore = (u16(base + 6) + u16(base + 10)) / 16;
+            const fromMore =
+                !searchOk &&
+                Number.isInteger(tablesBefore) &&
+                tablesBefore > numTables &&
+                u16(base + 6) === 16 * 2 ** Math.floor(Math.log2(tablesBefore)) &&
+                u16(base + 8) === Math.floor(Math.log2(tablesBefore));
             const directory: Field = {
                 ...field(`Table directory${label}`, base, 12, plural(numTables, 'table'), 'Says what outlines the font has, and how many tables follow.', 'TableDirectory'),
                 children: [
@@ -207,7 +217,7 @@ const parser: FormatParser = {
                         base + 6,
                         2,
                         n(u16(base + 6)),
-                        `For a binary search of the records: 16 times the largest power of 2 not more than the table count${searchOk ? '' : `, which here would be ${n(range)}`}.`,
+                        `For a binary search of the records: 16 times the largest power of 2 not more than the table count${searchOk ? '' : `, which here would be ${n(range)}`}.${fromMore ? ` These figures are right for ${n(tablesBefore)} tables, so some were probably taken out later; Windows 3.1’s own fonts are like this.` : ''}`,
                         'searchRange'
                     ),
                     field('Entry selector', base + 8, 2, n(u16(base + 8)), 'For a binary search: how many times to halve the search range (log₂ of that power of 2).', 'entrySelector'),
@@ -216,7 +226,8 @@ const parser: FormatParser = {
             };
             fields.push(directory);
             // Fonts made with old tools often get these wrong, and no program uses them for more than a hint.
-            if (!searchOk && !f) warnings.push(`Its table directory’s binary search figures aren’t the ones ${plural(numTables, 'table')} give (${n(range)}, ${selector} and ${n(shift)}).`);
+            if (!searchOk && !fromMore && !f)
+                warnings.push(`Its table directory’s binary search figures aren’t the ones ${plural(numTables, 'table')} give (${n(range)}, ${selector} and ${n(shift)}).`);
 
             const records: Record_[] = [];
             const recordFields: Field[] = [];

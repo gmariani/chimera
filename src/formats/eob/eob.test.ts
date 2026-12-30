@@ -64,6 +64,13 @@ describe('Eye of the Beholder font (Westwood v2)', () => {
         expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
     });
 
+    it('leaves another .fnt alone: Windows’ fonts have that extension too', () => {
+        // How a Windows 3 font starts: version 2.0, its size, then who made it.
+        const windows = new Uint8Array(400);
+        windows.set([0x00, 0x02, 0x90, 0x01, 0, 0, ...new TextEncoder().encode('(c) Copyright Someone')]);
+        expect(detect(windows, 'HELV.FNT').id).toBe('raw');
+    });
+
     it('says when characters share part of their rows, or draw past the width; refuses what isn’t one', () => {
         const overlap = eobFont();
         overlap.set(u16(0x104 + 3), 2 + 0x45 * 2);

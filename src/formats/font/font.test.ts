@@ -544,3 +544,31 @@ describe.skipIf(!existsSync(join(samples, 'otf-cff.otf')))('CFF taken from an Op
         expect(parsed.summary.find(([k]) => k === 'Glyphs')).toEqual(whole.summary.find(([k]) => k === 'Glyphs'));
     });
 });
+
+describe('a table directory’s binary search figures', () => {
+    const withFigures = (range: number, selector: number, shift: number) => {
+        const data = trueTypeFont();
+        const v = new DataView(data.buffer, data.byteOffset);
+        [range, selector, shift].forEach((x, i) => v.setUint16(6 + i * 2, x));
+        const r = parse(data);
+        return { warnings: r.warnings.filter((w) => w.includes('binary search')), note: all(r.fields).find((f) => f.term === 'searchRange')!.note };
+    };
+
+    it('may be right for more tables than it has, as in Windows 3.1’s own fonts', () => {
+        // Arial's, for 22 tables; it has 17.
+        const { warnings, note } = withFigures(256, 4, 96);
+        expect(warnings).toEqual([]);
+        expect(note).toContain('right for 22 tables');
+    });
+
+    it('are warned about when they’re right for no number of tables, or for fewer', () => {
+        for (const figures of [
+            [256, 4, 272],
+            [256, 3, 96],
+            [256, 4, 97],
+            [32, 1, 0],
+            [0, 0, 0],
+        ] as [number, number, number][])
+            expect(withFigures(...figures).warnings, figures.join()).toHaveLength(1);
+    });
+});
