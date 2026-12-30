@@ -3767,6 +3767,13 @@ export function blendTable(palette = palette6()): Uint8Array {
     return table;
 }
 
+/** RA's .vqp: how many tables, then each the half of a blending table where the second color isn't past the first. */
+export function blendTriangles(tables = 1): Uint8Array {
+    const full = blendTable();
+    const half = Array.from({ length: 256 }, (_, a) => Array.from(full.subarray(a * 256, a * 257 + 1))).flat();
+    return Uint8Array.from([...u32(tables), ...Array.from({ length: tables }, () => half).flat()]);
+}
+
 /**
  * An HMI SOS driver library (HMIDRV.386's layout, from SOS.H): a 44-byte header (a name, the driver count, where the
  * first driver is, the file's size cut to 16 bits), then each driver's 48-byte header (its name, its size plus 92, its
@@ -6530,6 +6537,7 @@ export function samples(): Sample[] {
         { name: 'strings-dos.ger', format: 'strings', about: 'C&C-style string table, plain, with accented letters in DOS characters', data: stringTable(false) },
         { name: 'record.bin', format: 'recording-td', about: 'TD recorded game: a power plant built and placed, an infantryman sent across', data: tdRecording() },
         { name: 'map-td.bin', format: 'map-td', about: 'TD map terrain: clear around the edges, a road with a bend and a ford, rough ground, boulders', data: tdMap() },
+        { name: 'movie.vqp', format: 'vqp', about: 'RA’s table for showing a movie at twice its width: the color between each two, from the same palette as sides.pal', data: blendTriangles() },
         { name: 'sides.pal', format: 'blend-table', about: 'TD palette blending table, made from the EGA colors and a gray ramp as the game makes them', data: blendTable() },
         { name: 'hmidrv.386', format: 'sos', about: 'HMI SOS sound driver library: two Sound Blaster drivers, for each DOS extender', data: sosLibrary() },
         { name: 'palette.pal', format: 'pal', about: 'VGA palette: the 16 EGA colors, then a gray ramp', data: palette6() },

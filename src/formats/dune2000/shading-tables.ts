@@ -29,6 +29,20 @@ function role(t: number): string {
 const sentence = (s: string) => s[0].toUpperCase() + s.slice(1);
 const TABLE_NOTE = 'A byte for each of the palette’s 256 colors, in order: the number of the color to draw in its place.';
 
+/** A table, with what it turns each color into. */
+function table(data: Uint8Array, t: number, named: boolean): Field {
+    const whole = field(`Table ${t}`, t * 256, 256, sentence(role(t)), named ? TABLE_NOTE : `${TABLE_NOTE} They aren’t shown one by one: there are too many.`);
+    if (!named) return whole;
+    const children = Array.from({ length: 256 }, (_, c) => {
+        const to = data[t * 256 + c];
+        return field(`Color ${c}`, t * 256 + c, 1, to === c ? `${c}: kept` : `Color ${to}`, `What’s drawn in place of color ${c}.`, undefined, to);
+    });
+    return { ...whole, children };
+}
+
+/** How many tables of each kind are shown color by color: every step of the fades, and the first of the 512 that blend or add. */
+const MOST_NAMED = 45;
+
 const parser: FormatParser = {
     parse(data, context) {
         if (data.length < 256 || data.length % 256) throw new Error(`This isn’t Dune 2000’s PALETTE.RES: it’s ${data.length.toLocaleString('en-US')} bytes, not a whole number of 256-byte tables.`);
@@ -51,7 +65,7 @@ const parser: FormatParser = {
             if (from >= count) break;
             const end = Math.min(to, count);
             // Named one by one as far as the game's own go; what's past them isn't known, and could be millions.
-            const children = from < 577 ? Array.from({ length: end - from }, (_, k) => field(`Table ${from + k}`, (from + k) * 256, 256, sentence(role(from + k)), TABLE_NOTE)) : undefined;
+            const children = from < 577 ? Array.from({ length: end - from }, (_, k) => table(data, from + k, k < MOST_NAMED)) : undefined;
             fields.push({ ...field(name, from * 256, (end - from) * 256, end - from === 1 ? `Table ${from}` : `Tables ${from}–${end - 1}`, note), children });
         }
         return {

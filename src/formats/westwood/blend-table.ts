@@ -64,8 +64,37 @@ const parser: FormatParser = {
                 `${above.length} color${above.length === 1 ? '' : 's'} blended with ${above.length === 1 ? 'itself gives' : 'themselves give'} a later color (the first: ${above[0]} gives ${at(above[0], above[0])}): the game's search keeps the first match, so a color can only give itself or an earlier one.`
             );
 
-        const rows: Field[] = Array.from({ length: 256 }, (_, a) =>
-            field(
+        // Each pair is stored twice, so its answers are named one by one where the second color isn't past the first, and the
+        // other half of the row is one part.
+        const parts = (a: number): Field[] => {
+            const pairs = Array.from({ length: a + 1 }, (_, b) =>
+                field(
+                    b === a ? 'With itself' : `With color ${b}`,
+                    a * 256 + b,
+                    1,
+                    `Color ${at(a, b)}`,
+                    b === a ? 'The color put between two pixels that are both this one.' : `The color put between a pixel of color ${a} and one of color ${b}: the closest to halfway there is.`,
+                    undefined,
+                    at(a, b)
+                )
+            );
+            if (a === 255) return pairs;
+            let other = 0;
+            for (let b = a + 1; b < 256; b++) if (at(a, b) !== at(b, a)) other++;
+            const from = a + 1;
+            return [
+                ...pairs,
+                field(
+                    from === 255 ? 'With color 255' : `With colors ${from} to 255`,
+                    a * 256 + from,
+                    256 - from,
+                    other ? `${other} not the same as the other way round` : 'The same pairs, the other way round',
+                    `Every pair is stored twice. ${from === 255 ? 'This one is' : 'These are'} also in the later ${from === 255 ? 'color’s row' : 'colors’ rows'}, under “With color ${a}”.`
+                ),
+            ];
+        };
+        const rows: Field[] = Array.from({ length: 256 }, (_, a) => ({
+            ...field(
                 `Color ${a}`,
                 a * 256,
                 256,
@@ -73,8 +102,9 @@ const parser: FormatParser = {
                 at(a, a) < a
                     ? `Blended with itself it gives ${at(a, a)}: in the palette the table was made from, the two are the same color.`
                     : `The color for each pair of color ${a} and another, from 0 to 255, one byte each.`
-            )
-        );
+            ),
+            children: parts(a),
+        }));
         const use = USES[(context.name ?? '').toLowerCase()];
         const distinct = new Set(data).size;
         return {

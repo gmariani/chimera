@@ -155,6 +155,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `strings-dos.ger` | C&C-style string table, plain, with accented letters in DOS characters | 42 bytes |
 | `record.bin` | TD recorded game: a power plant built and placed, an infantryman sent across | 222 bytes |
 | `map-td.bin` | TD map terrain: clear around the edges, a road with a bend and a ford, rough ground, boulders | 8,192 bytes |
+| `movie.vqp` | RA’s table for showing a movie at twice its width: the color between each two, from the same palette as sides.pal | 32,900 bytes |
 | `sides.pal` | TD palette blending table, made from the EGA colors and a gray ramp as the game makes them | 65,536 bytes |
 | `hmidrv.386` | HMI SOS sound driver library: two Sound Blaster drivers, for each DOS extender | 268 bytes |
 | `palette.pal` | VGA palette: the 16 EGA colors, then a gray ramp | 768 bytes |

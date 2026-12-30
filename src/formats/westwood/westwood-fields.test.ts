@@ -15,7 +15,7 @@ import xmi from './xmi';
 /** Westwood's formats with a sample that .chimera makes. */
 const WESTWOOD = [
     ...['adl', 'aud', 'blend-table', 'cmp', 'cps', 'dune2-cfg', 'dune2-credits', 'dune2-options', 'emc', 'fnt-ts', 'gray-remap', 'icn-d2', 'icon-map', 'map-td', 'mentat', 'pal'],
-    ...['recording-td', 'strings', 'westwood-drv', 'wsa', 'xmi'],
+    ...['recording-td', 'strings', 'vqp', 'westwood-drv', 'wsa', 'xmi'],
 ];
 const context = (name = 'x') => ({ name, names: [] });
 const le16 = (v: number) => [v & 255, (v >> 8) & 255];

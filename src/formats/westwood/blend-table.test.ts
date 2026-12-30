@@ -2,10 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { gameDir } from '../../testing/game-data';
-import { blendTable, palette6 } from '../../testing/samples';
+import { fieldAt } from '../../testing/fields.test-util';
+import { blendTable, blendTriangles, palette6 } from '../../testing/samples';
 import { detect } from '../index';
 import mix from '../mix/index';
 import blend from './blend-table';
+import vqp from './vqp';
 
 const parse = (data: Uint8Array, name = 'sides.pal') => blend.parse(data, { name, names: [] });
 const summary = (data: Uint8Array, key: string, name?: string) => parse(data, name).summary.find(([k]) => k === key)?.[1];
@@ -34,6 +36,34 @@ describe('TD palette blending tables', () => {
         expect(repeated.at(-1)).toEqual([255, 15]);
         // Black and white make a middle gray: the blend is in the ramp, not one of the EGA colors.
         expect(data[15]).toBeGreaterThanOrEqual(16);
+    });
+
+    it('names each pair once: the rest of a row is the same pairs, the other way round', () => {
+        const data = blendTable();
+        const row = fieldAt(parse(data).fields, 'Table', 'Color 200');
+        expect(row.children).toHaveLength(202);
+        expect(fieldAt([row], 'Color 200', 'With color 3')).toMatchObject({ offset: 200 * 256 + 3, length: 1, value: `Color ${data[200 * 256 + 3]}`, raw: String(data[3 * 256 + 200]) });
+        expect(row.children!.at(-1)).toMatchObject({ name: 'With colors 201 to 255', length: 55, value: 'The same pairs, the other way round' });
+        expect(fieldAt(parse(data).fields, 'Table', 'Color 255').children).toHaveLength(256);
+        data[200 * 256 + 210]++;
+        expect(fieldAt(parse(data).fields, 'Table', 'Color 200').children!.at(-1)!.value).toBe('1 not the same as the other way round');
+    });
+
+    it('reads RA’s, which keep each pair once, and give the same answers', () => {
+        const full = blendTable();
+        const data = blendTriangles(3);
+        expect(detect(data, 'movie.vqp').id).toBe('vqp');
+        const r = vqp.parse(data, { name: 'movie.vqp', names: [] });
+        const row = fieldAt(r.fields, 'Table 1', 'Color 200');
+        expect(row.children!.map((f) => Number(f.raw))).toEqual(Array.from(full.subarray(200 * 256, 200 * 256 + 201)));
+        // Past the first table, rows are only named, and say why.
+        const later = fieldAt(r.fields, 'Table 2', 'Color 200');
+        expect(later.children).toBeUndefined();
+        expect(later.note).toContain('there are too many');
+        const forged = blendTriangles();
+        forged.fill(0xff, 0, 4);
+        expect(() => vqp.parse(forged, { name: 'movie.vqp', names: [] })).toThrow(/^The number of tables: the header says 4,294,967,295/);
+        expect(() => vqp.parse(new Uint8Array(4), { name: 'movie.vqp', names: [] })).toThrow('it says it has no tables');
     });
 
     it('says when a pair blends differently by which comes first', () => {

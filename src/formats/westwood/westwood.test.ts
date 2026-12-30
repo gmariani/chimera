@@ -28,21 +28,26 @@ describe('format 40', () => {
 const samples = join(__dirname, '../../../samples/westwood');
 describe.skipIf(!existsSync(samples))('sample archive contents', () => {
     const archives = existsSync(samples) ? readdirSync(samples).filter((n) => /\.mix$/i.test(n) && !/^movies/i.test(n)) : [];
-    it.each(archives)('%s', async (archive) => {
-        const parsed = parseMix(new Uint8Array(readFileSync(join(samples, archive))), { name: archive, names: [] });
-        const counts: Record<string, number> = {};
-        const problems: string[] = [];
-        for (const entry of parsed.entries!) {
-            const format = detect(entry.data, entry.name);
-            counts[format.id] = (counts[format.id] ?? 0) + 1;
-            try {
-                const result = (await format.load()).parse(entry.data, { name: entry.name, names: [] });
-                if (result.warnings.length) problems.push(`${entry.label} (${format.id}): ${result.warnings[0]}`);
-            } catch (e) {
-                problems.push(`${entry.label} (${format.id}) threw: ${e instanceof Error ? e.message : e}`);
+    it.each(archives)(
+        '%s',
+        async (archive) => {
+            const parsed = parseMix(new Uint8Array(readFileSync(join(samples, archive))), { name: archive, names: [] });
+            const counts: Record<string, number> = {};
+            const problems: string[] = [];
+            for (const entry of parsed.entries!) {
+                const format = detect(entry.data, entry.name);
+                counts[format.id] = (counts[format.id] ?? 0) + 1;
+                try {
+                    const result = (await format.load()).parse(entry.data, { name: entry.name, names: [] });
+                    if (result.warnings.length) problems.push(`${entry.label} (${format.id}): ${result.warnings[0]}`);
+                } catch (e) {
+                    problems.push(`${entry.label} (${format.id}) threw: ${e instanceof Error ? e.message : e}`);
+                }
             }
-        }
-        console.log(archive, JSON.stringify(counts));
-        expect(problems).toEqual([]);
-    });
+            console.log(archive, JSON.stringify(counts));
+            expect(problems).toEqual([]);
+            // CONQUER.MIX takes 4 seconds on its own, and longer when the whole suite runs beside it.
+        },
+        30_000
+    );
 });

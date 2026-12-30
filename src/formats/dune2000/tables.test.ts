@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Companion } from '../../core/types';
+import { fieldAt } from '../../testing/fields.test-util';
 import {
     d2kStringTable,
     dune2000Armour,
@@ -272,6 +273,7 @@ describe('Dune 2000’s other tables', () => {
         const s = shading.parse(dune2000ShadingTables(), ctx('PALETTE.RES', { 'PALETTE.BIN': pal }));
         expect(s.preview).toMatchObject({ kind: 'images', frames: [{ width: 256, height: 3 }] });
         expect(s.summary).toEqual([['Tables', '3, each a color for each of the 256: the game’s has 577, and what each does is known only for those']]);
+        expect(fieldAt(s.fields, 'Fading toward black', 'Table 1', 'Color 200')).toMatchObject({ offset: 456, length: 1, value: 'Color 100' });
         const shifted = dune2000ShadingTables();
         shifted[1] = 2;
         expect(() => shading.parse(shifted, ctx('PALETTE.RES'))).toThrow(/its first table doesn’t leave each color as it is/);
