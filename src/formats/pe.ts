@@ -40,6 +40,7 @@ import {
     tlsDirectory,
     u64,
 } from './pe-fields';
+import { exceptionTable } from './pe-unwind';
 import { notBrokenDown } from '../core/field-reader';
 
 /**
@@ -376,6 +377,9 @@ const parser: FormatParser = {
         // Imports: 20 bytes a library (where its lists are, and its name), until 20 zeros.
         const rows: TableRow[] = [];
         const libraries: { name: string; functions: Imported[]; delayed: boolean }[] = [];
+        // Where Windows writes each imported function's address, and what the exported ones are called, by RVA.
+        const importAddress = new Map<number, string>();
+        const functionNames = new Map<number, string>();
         const imports = dir(1);
         if (imports && fileOf(imports.rva)) {
             const f = fileOf(imports.rva)!;
@@ -442,6 +446,7 @@ const parser: FormatParser = {
                         );
                     }
                 }
+                listed.out.forEach((fn, k) => importAddress.set((iat + k * width) >>> 0, fn.name));
                 libraries.push({ name: dll, functions: listed.out, delayed: false });
                 children.push(importDescriptor(b, p, dll, listed.out.length));
             }
@@ -592,6 +597,7 @@ const parser: FormatParser = {
                             continue;
                         }
                         exportCount++;
+                        if (named.has(k) && !functionNames.has(rva)) functionNames.set(rva, named.get(k)![0]);
                         const forwarded = rva >= exportsDir.rva && rva < exportsDir.rva + exportsDir.size ? stringAt(rva, 512) : null;
                         addresses.push(
                             field(
@@ -939,45 +945,24 @@ const parser: FormatParser = {
             const length = Math.min(configAt.room, said || config!.size);
             if (length >= 4) place(loadConfig(b, configAt.at, length, wide, imageBase));
         }
-        // The exception table: for x64, 12 bytes a function (where it starts and ends, and where its unwind information is).
+        // The exception table, and the unwind information it points to (see pe-unwind.ts).
         const exceptions = dir(3);
         const exceptionsAt = exceptions ? fileOf(exceptions.rva) : null;
         if (exceptions && exceptionsAt) {
-            const length = Math.min(exceptions.size, exceptionsAt.room);
-            const x64 = machine === 0x8664;
-            const count = Math.floor(length / 12);
-            const functions =
-                x64 && spend(count * 4)
-                    ? Array.from({ length: count }, (_, i) => {
-                          const e = exceptionsAt.at + i * 12;
-                          const [from, to, unwind] = [b.u32(e), b.u32(e + 4), b.u32(e + 8)];
-                          return {
-                              ...field(rvaText(from), e, 12, bytesLabel(to - from), 'One function: where it starts and ends, and how to unwind its stack.', 'RUNTIME_FUNCTION'),
-                              children: [
-                                  field('Starts at', e, 4, rvaText(from), 'Where the function starts.', 'BeginAddress', `0x${hex(from)}`),
-                                  field('Ends at', e + 4, 4, rvaText(to), 'Where it ends.', 'EndAddress', `0x${hex(to)}`),
-                                  field(
-                                      'Unwind information at',
-                                      e + 8,
-                                      4,
-                                      rvaText(unwind),
-                                      'How to undo what it did to the stack, when an exception passes through it.',
-                                      'UnwindInfoAddress',
-                                      `0x${hex(unwind)}`
-                                  ),
-                              ],
-                          };
-                      })
-                    : undefined;
-            part(
-                'Exception table',
-                exceptionsAt.at,
-                length,
-                x64 ? plural(count, 'function') : bytesLabel(length),
-                'How to unwind each function’s stack when an exception passes through it, sorted by where they start.',
-                functions,
-                '.pdata'
-            );
+            if (entry && !functionNames.has(entry)) functionNames.set(entry, 'the entry point');
+            const { table, infos } = exceptionTable({
+                data,
+                machine,
+                at: exceptionsAt.at,
+                length: Math.min(exceptions.size, exceptionsAt.room),
+                fileOf,
+                nameOf: (rva) => functionNames.get(rva),
+                importAt: (rva) => importAddress.get(rva),
+                problem: repeat,
+                others: parts,
+            });
+            place(table);
+            infos.forEach(place);
         }
         // Bound imports: an 8-byte entry for each library bound to (its time, where its name is and how many forwarder
         // entries follow it), each forwarder 8 bytes too, until 8 zeros; then the names, counted from the table's start.

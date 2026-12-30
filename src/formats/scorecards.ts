@@ -450,8 +450,8 @@ export const SCORECARDS: Record<string, Scorecard> = {
     pe: {
         depth: 'solid',
         checked: 'real files',
-        reads: '32- and 64-bit: every header and data directory, the tables in each, resources, signatures',
-        missing: 'the exception and load-configuration tables are named, not read; no disassembly',
+        reads: '32- and 64-bit: every header and data directory, the tables in each, resources, signatures, x64 and ARM64 unwind information',
+        missing: 'C++’s exception tables, 32-bit ARM’s unwind information and some debug data are named, not read; no disassembly',
         against: 'the games’, their installers’ and Windows’ programs',
     },
     ne: {

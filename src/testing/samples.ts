@@ -1340,27 +1340,75 @@ export function versionResource(): number[] {
 }
 
 /**
+ * A 64-bit program's code, from RVA 0x1000, and its exception table and unwind information, from RVA 0x4000. The code is
+ * the entry point (which returns 0), then two functions whose starts the table says how to undo, each written as
+ * Microsoft's pages on x64 and ARM64 exception handling show them. For x64: one with a __try block, and a jump to the
+ * imported __C_specific_handler (whose address is at `handler`); and a second part of it. For ARM64: one with a
+ * record of codes, its end not mirroring its start; and one packed into its entry.
+ */
+function unwindParts(arm64: boolean, handler: number): { code: Uint8Array; pdata: Uint8Array; table: number } {
+    const code = new Uint8Array(arm64 ? 0x48 : 0x31);
+    if (arm64) {
+        const words = (at: number, list: number[]) => code.set(list.flatMap(u32), at);
+        words(0, [0x52800000, 0xd65f03c0]); // mov w0, 0; ret
+        // stp x29, lr, [sp, -32]!; mov x29, sp; str x19, [sp, 16]; ldr x19, [sp, 16]; ldp x29, lr, [sp], 32; ret
+        words(0x10, [0xa9be7bfd, 0x910003fd, 0xf9000bf3, 0xf9400bf3, 0xa8c27bfd, 0xd65f03c0]);
+        // stp x19, x20, [sp, -16]!; stp x29, lr, [sp, -16]!; mov x29, sp; ldp x29, lr, [sp], 16; ldp x19, x20, [sp], 16; ret
+        words(0x30, [0xa9bf53f3, 0xa9bf7bfd, 0x910003fd, 0xa8c17bfd, 0xa8c153f3, 0xd65f03c0]);
+        // 6 instructions, X19 and X20, the frame pointer and return address, 32 bytes of stack.
+        const packed = 1 | (6 << 2) | (2 << 16) | (3 << 21) | (2 << 23);
+        // 6 instructions, one epilog whose codes start at byte 5, 3 words of codes: save_reg, set_fp, save_fplr_x, end; then the epilog's.
+        const header = (6 | (1 << 21) | (5 << 22) | (3 << 27)) >>> 0;
+        const pdata = [0x1010, 0x4010, 0x1030, packed, header].flatMap(u32);
+        return { code, pdata: Uint8Array.from([...pdata, 0xd0, 0x02, 0xe1, 0x83, 0xe4, 0xd0, 0x02, 0x83, 0xe4, 0, 0, 0]), table: 16 };
+    }
+    code.set([0x31, 0xc0, 0xc3]); // xor eax, eax; ret
+    // push rbx; sub rsp, 0x30; movaps [rsp + 0x20], xmm6
+    code.set([0x53, 0x48, 0x83, 0xec, 0x30, 0x0f, 0x29, 0x74, 0x24, 0x20], 0x10);
+    // nop (the __try block); movaps xmm6, [rsp + 0x20]; add rsp, 0x30; pop rbx; ret
+    code.set([0x90, 0x0f, 0x28, 0x74, 0x24, 0x20, 0x48, 0x83, 0xc4, 0x30, 0x5b, 0xc3], 0x1a);
+    code.set([0xff, 0x25, ...u32(handler - 0x102e)], 0x28); // jmp [rip + …], to the handler
+    code[0x30] = 0xc3;
+    const first = [0x1010, 0x1026, 0x4018];
+    const pdata = [
+        ...[...first, 0x1030, 0x1031, 0x403c].flatMap(u32),
+        // Version 1, an exception handler, a prolog of 10 bytes, 4 slots; XMM6 at 0x20, 0x30 bytes of stack, RBX pushed.
+        ...[0x09, 10, 4, 0, 10, 0x68, 2, 0, 5, 0x52, 1, 0x30],
+        // The handler, and one __try block, whose __except takes everything.
+        ...[0x1028, 1, 0x101a, 0x101b, 1, 0x101b].flatMap(u32),
+        // The second part, which goes on in the first.
+        ...[0x21, 0, 0, 0, ...first.flatMap(u32)],
+    ];
+    return { code, pdata: Uint8Array.from(pdata), table: 24 };
+}
+
+/**
  * A Windows program (PE) in three sections, as a linker lays one out: .text, whose code is `xor eax, eax` and `ret`
  * (it does nothing, and exits at once); .rdata, with the import of KERNEL32's ExitProcess, the export of a function
  * named Hello (the same code), and a CodeView debug entry naming sample.pdb; and .rsrc, with a 16 × 16 icon, its
  * group, and version information. 32-bit, or 64-bit with `wide`. With `rich`, a Rich header (as Microsoft's linker
  * leaves) between the DOS stub and the PE header, with one tool's record and its checksum. With `typeLibrary`, a type
  * library (a TYPELIB resource, named, as OLE's are; only the start of one, "MSFT") in place of the version information.
+ * A 64-bit one also has functions that use the stack, and .pdata with how to undo what they do (see unwindParts); with
+ * `arm64`, for that processor.
  */
-export function windowsProgram({ wide = false, rich = false, typeLibrary = false }: { wide?: boolean; rich?: boolean; typeLibrary?: boolean } = {}): Uint8Array {
+export function windowsProgram({ wide = false, rich = false, typeLibrary = false, arm64 = false }: { wide?: boolean; rich?: boolean; typeLibrary?: boolean; arm64?: boolean } = {}): Uint8Array {
     const FA = 0x200;
     const SA = 0x1000;
     const up = (n: number, to: number) => Math.ceil(n / to) * to;
     const w = wide ? 8 : 4;
     const pe = rich ? 0xa0 : 0x80;
     const optSize = wide ? 240 : 224;
-    const headers = up(pe + 24 + optSize + 3 * 40, FA);
+    const headers = up(pe + 24 + optSize + (wide ? 4 : 3) * 40, FA);
 
     // .rdata, from RVA 0x2000: the import descriptors (KERNEL32 and the zeros that end them), the lookup and address
     // tables, the hint and name, the library's name; the export directory and its three tables, the names; the debug entry.
     const RD = 0x2000;
-    const at = { desc: 0, ilt: 40, iat: 40 + 2 * w, hint: 40 + 4 * w } as Record<string, number>;
-    at.dll = at.hint + 14;
+    // A 64-bit one imports the C runtime's exception handler too.
+    const imported = wide ? ['ExitProcess', '__C_specific_handler'] : ['ExitProcess'];
+    const list = (imported.length + 1) * w;
+    const at = { desc: 0, ilt: 40, iat: 40 + list, hint: 40 + 2 * list } as Record<string, number>;
+    at.dll = at.hint + imported.reduce((sum, name) => sum + up(name.length + 3, 2), 0);
     at.exp = up(at.dll + 13, 4);
     at.eat = at.exp + 40;
     at.enpt = at.eat + 4;
@@ -1371,13 +1419,15 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     at.cv = at.dbg + 28;
     const rdata = new Uint8Array(at.cv + 4 + 16 + 4 + 11);
     const rv = new DataView(rdata.buffer);
-    const thunk = (off: number) => (wide ? rv.setBigUint64(off, BigInt(RD + at.hint), true) : rv.setUint32(off, RD + at.hint, true));
     rv.setUint32(at.desc, RD + at.ilt, true);
     rv.setUint32(at.desc + 12, RD + at.dll, true);
     rv.setUint32(at.desc + 16, RD + at.iat, true);
-    thunk(at.ilt);
-    thunk(at.iat);
-    rdata.set([...u16(0), ...text('ExitProcess'), 0], at.hint);
+    let hint = at.hint;
+    imported.forEach((name, i) => {
+        for (const table of [at.ilt, at.iat]) rv.setUint32(table + i * w, RD + hint, true);
+        rdata.set([...u16(0), ...text(name), 0], hint);
+        hint += up(name.length + 3, 2);
+    });
     rdata.set([...text('KERNEL32.dll'), 0], at.dll);
     for (const [off, v] of [
         [12, RD + at.expName],
@@ -1443,10 +1493,12 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     rsrc.set(group, groupAt);
     rsrc.set(version, versionAt);
 
+    const unwind = wide ? unwindParts(arm64, RD + at.iat + w) : null;
     const sections = [
-        { name: '.text', va: 0x1000, data: Uint8Array.from([0x31, 0xc0, 0xc3]), flags: 0x60000020 },
+        { name: '.text', va: 0x1000, data: unwind?.code ?? Uint8Array.from([0x31, 0xc0, 0xc3]), flags: 0x60000020 },
         { name: '.rdata', va: RD, data: rdata, flags: 0x40000040 },
         { name: '.rsrc', va: RS, data: rsrc, flags: 0x40000040 },
+        ...(unwind ? [{ name: '.pdata', va: 0x4000, data: unwind.pdata, flags: 0x40000040 }] : []),
     ];
     let filePos = headers;
     const placed = sections.map((s) => {
@@ -1476,8 +1528,8 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
         v.setUint32(0x9c, key, true);
     }
     out.set(text('PE'), pe);
-    v.setUint16(pe + 4, wide ? 0x8664 : 0x14c, true);
-    v.setUint16(pe + 6, 3, true);
+    v.setUint16(pe + 4, arm64 ? 0xaa64 : wide ? 0x8664 : 0x14c, true);
+    v.setUint16(pe + 6, sections.length, true);
     v.setUint32(pe + 8, 0x5e0be100, true); // 2020-01-01
     v.setUint16(pe + 20, optSize, true);
     v.setUint16(pe + 22, wide ? 0x0022 : 0x0102, true); // a program; 32-bit (or, 64-bit, large addresses)
@@ -1485,7 +1537,11 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     v.setUint16(o, wide ? 0x20b : 0x10b, true);
     out[o + 2] = 1; // linker 1.0
     v.setUint32(o + 4, FA, true);
-    v.setUint32(o + 8, placed[1].raw + placed[2].raw, true);
+    v.setUint32(
+        o + 8,
+        placed.slice(1).reduce((sum, s) => sum + s.raw, 0),
+        true
+    );
     v.setUint32(o + 16, 0x1000, true);
     v.setUint32(o + 20, 0x1000, true);
     if (wide) v.setBigUint64(o + 24, 0x140000000n, true);
@@ -1498,7 +1554,7 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     v.setUint16(o + 40, 4, true); // Windows 4.0 (95 and NT 4)
     v.setUint16(o + 44, 1, true);
     v.setUint16(o + 48, 4, true);
-    v.setUint32(o + 56, 0x4000, true);
+    v.setUint32(o + 56, unwind ? 0x5000 : 0x4000, true);
     v.setUint32(o + 60, headers, true);
     v.setUint16(o + 68, 2, true); // a window
     const sizes = wide ? [72, 80, 88, 96] : [72, 76, 80, 84];
@@ -1509,8 +1565,9 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
         [0, RD + at.exp, at.fnName + 6 - at.exp],
         [1, RD + at.desc, 40],
         [2, RS, rsrc.length],
+        ...(unwind ? [[3, 0x4000, unwind.table]] : []),
         [6, RD + at.dbg, 28],
-        [12, RD + at.iat, 2 * w],
+        [12, RD + at.iat, list],
     ]) {
         v.setUint32(dirs + i * 8, rva, true);
         v.setUint32(dirs + i * 8 + 4, size, true);
@@ -6525,6 +6582,7 @@ export function samples(): Sample[] {
             data: windowsProgram(),
         },
         { name: 'program-pe64.exe', format: 'pe', about: 'The same program, 64-bit (PE32+), with a Rich header as Microsoft’s linker leaves', data: windowsProgram({ wide: true, rich: true }) },
+        { name: 'program-arm64.exe', format: 'pe', about: 'The same program for ARM64, with unwind information both packed and in full', data: windowsProgram({ wide: true, arm64: true }) },
         { name: 'resources.res', format: 'res', about: 'Resource file (.res) as a resource compiler writes one: an icon, a string, and a dialog that shows the icon', data: resourceFile() },
         {
             name: 'version-info.bin',
