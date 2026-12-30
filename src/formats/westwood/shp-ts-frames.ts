@@ -21,6 +21,24 @@ export interface ShpTsFrame {
     pixels: Uint8Array;
 }
 
+/**
+ * How many frames have their shadows in the second half of the file, 0 when they don't: frame 1's shadow is the first
+ * after the middle, and so on. The file doesn't say; the games' art.ini does, for some. Told as ModEnc's page describes
+ * it (https://modenc.renegadeprojects.com/Shadow): an even count, the second half drawn in nothing but color 1, and a
+ * first half that isn't. TibSun Editor (https://github.com/stxrdust999/tibsun_editor) tells them the same way.
+ */
+export function shadowedFrames(frames: ShpTsFrame[]): number {
+    const half = frames.length / 2;
+    if (!half || !Number.isInteger(half)) return 0;
+    let any = false;
+    for (const f of frames.slice(half))
+        for (const p of f.pixels) {
+            if (p > 1) return 0;
+            if (p) any = true;
+        }
+    return any && frames.slice(0, half).some((f) => f.pixels.some((p) => p > 1)) ? half : 0;
+}
+
 export function decodeShpTs(data: Uint8Array): { width: number; height: number; frames: ShpTsFrame[] } {
     const b = new Bytes(data);
     const width = b.u16(2);

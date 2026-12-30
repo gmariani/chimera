@@ -2,10 +2,12 @@ import { laidOut, sharers, someOf } from '../../core/blocks';
 import { bytesLabel, field } from '../../core/bytes';
 import { FieldReader, n } from '../../core/field-reader';
 import { Listed } from '../../core/listed';
-import type { FormatParser, IndexedImage } from '../../core/types';
+import type { FormatParser, IndexedImage, Preview } from '../../core/types';
+import { Links } from '../links';
 import { stepBudget, stepFields } from '../../core/steps';
 import { rowSteps } from './steps';
-import { decodeShpTs } from './shp-ts-frames';
+import { decodeShpTs, shadowedFrames, type ShpTsFrame } from './shp-ts-frames';
+import { spritePalette } from './sprite-palette';
 import { TS_REMAP } from './team-colors';
 
 /**
@@ -30,11 +32,30 @@ const STORED = [
     'Row by row, each row after its own length in bytes; a run of see-through pixels is a 0 and how many there are.',
 ];
 
+/** Each picture with its shadow under it, the shadow's pixels as a value no picture uses; null when there's no such value. */
+function withShadows(frames: ShpTsFrame[], half: number, width: number, height: number): { frames: IndexedImage[]; shadowIndex: number } | null {
+    const used = new Uint8Array(256);
+    for (const f of frames.slice(0, half)) for (const p of f.pixels) used[p] = 1;
+    // Not 1: that's the shadows' own color when they're shown by themselves.
+    const shadowIndex = used.lastIndexOf(0);
+    if (shadowIndex < 2) return null;
+    return {
+        shadowIndex,
+        frames: frames.slice(0, half).map((f, i) => {
+            const shadow = frames[half + i].pixels;
+            return { width, height, pixels: f.pixels.map((p, at) => p || (shadow[at] ? shadowIndex : 0)) };
+        }),
+    };
+}
+
 const parser: FormatParser = {
-    parse(data) {
+    parse(data, context) {
         const { width, height, frames: decoded } = decodeShpTs(data);
         const count = decoded.length;
         const frames: IndexedImage[] = decoded.map(({ pixels }) => ({ width, height, pixels }));
+        const half = shadowedFrames(decoded);
+        const links = new Links();
+        const palette = spritePalette(context.name, context.find, links);
 
         const r = new FieldReader(data, 0);
         r.group(
@@ -59,7 +80,7 @@ const parser: FormatParser = {
                     at,
                     24,
                     f.offset ? `${f.width} × ${f.height} at ${f.x}, ${f.y}` : 'Empty',
-                    f.offset ? 'The part of the picture this frame stores, and where its pixels are.' : 'A frame with nothing in it.'
+                    `${f.offset ? 'The part of the picture this frame stores, and where its pixels are.' : 'A frame with nothing in it.'}${half && i >= half ? ` It’s the shadow of frame ${n(i - half + 1)}.` : ''}`
                 ),
                 () => {
                     const e = new FieldReader(data, at);
@@ -102,11 +123,17 @@ const parser: FormatParser = {
             );
         }
 
+        const images: Extract<Preview, { kind: 'images' }> = { kind: 'images', frames, transparentIndex: 0, remap: TS_REMAP, ...palette.preview };
+        const shadowed = half ? withShadows(decoded, half, width, height) : null;
+        const preview: Preview = shadowed ? { ...images, ...shadowed, toggle: { label: 'Shadows under the pictures', off: () => frames } } : images;
+
         return {
             title: 'Sprite (TS/RA2 SHP)',
             summary: [
                 ['Frames', String(count)],
                 ['Canvas', `${width} × ${height}`],
+                ...(half ? [['Shadows', half === 1 ? 'Frame 2 is frame 1’s shadow' : `Frames ${n(half + 1)} to ${n(count)} are the shadows of 1 to ${n(half)}`] as [string, string]] : []),
+                ...palette.summary,
             ],
             fields: [
                 ...r.fields,
@@ -120,7 +147,8 @@ const parser: FormatParser = {
                     : []),
                 ...laidOut(data, blocks.fields, 8 + count * 24, data.length, { zeros: ['Padding', 'Zeros that bring the next frame to a multiple of 8 bytes, as Westwood’s own tools place them.'] }),
             ],
-            preview: { kind: 'images', frames, transparentIndex: 0, remap: TS_REMAP },
+            preview,
+            links: links.list.length ? links.list : undefined,
             warnings: [],
         };
     },

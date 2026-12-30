@@ -16,6 +16,7 @@ import fontTs from './font-ts';
 import gaba from './gaba';
 import hva from './hva';
 import tmp, { unpackDiamond } from './tmp';
+import shpTs from './shp-ts';
 import vqa from './vqa';
 import vxl from './vxl';
 
@@ -363,6 +364,134 @@ describe('small leftovers', () => {
         const r = (await import('./shp-ts')).default.parse(data, context());
         const frame = r.fields.flatMap((f) => f.children ?? []).find((f) => f.name === 'Frame 1')!;
         expect(frame.children!.find((f) => f.name === 'Color on the radar')!.value).toBe('#123456 (red 18, green 52, blue 86)');
+    });
+});
+
+describe('TS and RA2 sprites’ shadows and palettes', () => {
+    /** A sprite of 2 × 1 frames stored raw, by their two pixels. */
+    const sprite = (...frames: [number, number][]) =>
+        bytes(8 + frames.length * 26, (v, b) => {
+            v.setUint16(2, 2, true);
+            v.setUint16(4, 1, true);
+            v.setUint16(6, frames.length, true);
+            frames.forEach((pixels, i) => {
+                const at = 8 + frames.length * 24 + i * 2;
+                v.setUint16(8 + i * 24 + 4, 2, true);
+                v.setUint16(8 + i * 24 + 6, 1, true);
+                v.setUint32(8 + i * 24 + 20, at, true);
+                b.set(pixels, at);
+            });
+        });
+    const pal = (gray: number, size = 768) => new Uint8Array(size).fill(gray);
+    const files = (list: Record<string, string | Uint8Array>) => (name: string) =>
+        name in list ? [{ data: typeof list[name] === 'string' ? new TextEncoder().encode(list[name]) : list[name], source: 'TIBSUN.MIX' }] : [];
+    const read = (data: Uint8Array, name: string | null = null, find?: ReturnType<typeof files>) => {
+        const r = shpTs.parse(data, { name, names: [], find });
+        if (r.preview?.kind !== 'images') throw new Error('expected pictures');
+        return { ...r, preview: r.preview };
+    };
+
+    it('draw each picture over its shadow, and apart with the switch off', () => {
+        const { preview, summary, fields } = read(sprite([7, 0], [0, 8], [1, 1], [1, 0]));
+        const s = preview.shadowIndex!;
+        expect(s).toBeGreaterThan(1);
+        expect([7, 8]).not.toContain(s);
+        expect(preview.frames.map((f) => [...f.pixels])).toEqual([
+            [7, s],
+            [s, 8],
+        ]);
+        expect(preview.toggle!.off().map((f) => [...f.pixels])).toEqual([
+            [7, 0],
+            [0, 8],
+            [1, 1],
+            [1, 0],
+        ]);
+        expect(summary).toContainEqual(['Shadows', 'Frames 3 to 4 are the shadows of 1 to 2']);
+        expect(fields.flatMap((f) => f.children ?? []).find((f) => f.name === 'Frame 4')!.note).toContain('the shadow of frame 2');
+    });
+
+    it('take the second half for pictures when it isn’t all shadow', () => {
+        for (const frames of [
+            [
+                [7, 0],
+                [1, 2],
+            ],
+            [
+                [7, 0],
+                [0, 0],
+            ],
+            [
+                [1, 0],
+                [1, 1],
+            ],
+            [
+                [7, 0],
+                [1, 0],
+                [1, 0],
+            ],
+        ] as [number, number][][]) {
+            const { preview, summary } = read(sprite(...frames));
+            expect(preview.frames.length).toBe(frames.length);
+            expect(preview.toggle).toBeUndefined();
+            expect(summary.some(([k]) => k === 'Shadows')).toBe(false);
+        }
+    });
+
+    it('use the palette rules.ini and art.ini give what the sprite is', () => {
+        const find = files({
+            'rules.ini': '[Animations]\n1=BANG\n2=GLOW\n3=NAHAND_Z\n[BuildingTypes]\n1=GACNST\n2=CITY01\n3=LIBERTY\n[InfantryTypes]\n1=E1\n[LIBERTY]\nImage=STATUE\n',
+            'art.ini':
+                '[GLOW]\nAltPalette=yes\n[NAHAND_Z]\nNewTheater=yes\n[GACNST]\nNewTheater=yes\nActiveAnim=GACNST_A\nActiveAnimTwo=SPARK\nActiveAnimX=-5\n[SPARK]\nShouldUseCellDrawer=no\n[CITY01]\nTerrainPalette=yes\n[STATUE]\nPalette=lib\n[E1]\nCameo=SOLDIER\n',
+        });
+        const says = (name: string) =>
+            read(sprite([7, 0]), name, find)
+                .summary.find(([k]) => k === 'Palette')?.[1]
+                .split(',')[0];
+        expect(
+            Object.fromEntries(['bang', 'glow', 'nthand_z', 'gtcnst', 'gacnst', 'gucnst_a', 'spark', 'city01', 'statue', 'e1', 'soldier', 'mouse', 'other'].map((n) => [n, says(`${n}.shp`)]))
+        ).toEqual({
+            bang: 'anim.pal',
+            glow: 'unittem.pal',
+            nthand_z: 'unittem.pal',
+            gtcnst: 'unittem.pal',
+            gacnst: 'unitsno.pal',
+            gucnst_a: 'uniturb.pal',
+            spark: 'anim.pal',
+            city01: 'isotem.pal',
+            statue: 'libtem.pal',
+            e1: 'unittem.pal',
+            soldier: 'cameo.pal',
+            mouse: 'mousepal.pal',
+            other: undefined,
+        });
+    });
+
+    it('list the INIs that settled it among the linked files', () => {
+        const find = files({ 'art.ini': '[E1]\nCameo=SOLDIER\n', 'cameo.pal': pal(63) });
+        expect(read(sprite([7, 0]), 'soldier.shp', find).links!.map((l) => l.name)).toEqual(['art.ini', 'cameo.pal']);
+        expect(read(sprite([7, 0]), 'other.shp', find).links).toBeUndefined();
+    });
+
+    it('without those, go only by names that can’t mean anything else', () => {
+        const says = (name: string | null) => read(sprite([7, 0]), name).summary.find(([k]) => k === 'Palette')?.[1];
+        expect(says('E1ICON.SHP')).toBe('cameo.pal, for sidebar icons (not among the files in use)');
+        expect(says('tree01.sno')).toMatch(/^isosno\.pal/);
+        expect(says('tibtre01.tem')).toMatch(/^unittem\.pal/);
+        // Tiberium's color comes from the rules; an explosion is only told by them.
+        expect(says('tib01.tem')).toBeUndefined();
+        expect(says('explolrg.shp')).toBeUndefined();
+        expect(says(null)).toBeUndefined();
+    });
+
+    it('bring the palette in from the files in use, or list it as missing', () => {
+        const found = read(sprite([7, 0]), 'e1icon.shp', files({ 'cameo.pal': pal(63) }));
+        expect(found.preview.paletteName).toBe('cameo.pal');
+        expect([...found.preview.palette!.subarray(0, 3)]).toEqual([255, 255, 255]);
+        expect(found.links).toEqual([{ name: 'cameo.pal', role: 'Palette (for sidebar icons)', source: 'TIBSUN.MIX' }]);
+        // One cut short isn't a palette.
+        const missing = read(sprite([7, 0]), 'e1icon.shp', files({ 'cameo.pal': pal(63, 700) }));
+        expect(missing.preview.palette).toBeUndefined();
+        expect(missing.links).toEqual([{ name: 'cameo.pal', role: 'Palette (for sidebar icons)' }]);
     });
 });
 

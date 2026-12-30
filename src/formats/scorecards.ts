@@ -61,7 +61,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
     'installshield-pkg': { depth: 'solid', checked: 'real files', reads: 'InstallShield 3 package lists, checked against their archives', against: 'Counterstrike’s and Westwood Chat’s' },
     pak: { depth: 'thorough', checked: 'real files', reads: 'versions 1 to 3', against: 'Dune II 1.00’s and 1.07’s' },
     'shp-td': { depth: 'solid', checked: 'real files', reads: 'TD and RA sprites, every frame format', against: games },
-    'shp-ts': { depth: 'solid', checked: 'real files', reads: 'TS and RA2 sprites, plain and RLE', against: games },
+    'shp-ts': { depth: 'solid', checked: 'real files', reads: 'TS and RA2 sprites, plain and RLE, with their shadows, in the palette the games’ own INIs say', against: games },
     'shp-d2': { depth: 'solid', checked: 'real files', reads: 'Dune II’s sprites and TD/RA’s Dune II-style cursors', against: 'Dune II’s and TD’s' },
     aud: { depth: 'solid', checked: 'real files', reads: 'PCM, IMA ADPCM and Westwood ADPCM (ported from FFmpeg)', against: games },
     cmp: {
@@ -514,7 +514,12 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'other builds’ recordings, whose layout differs',
         against: 'TD’s RECORD.BIN, the one at hand',
     },
-    ini: { depth: 'thorough', checked: 'real files', reads: 'every line; what the lists in Dune II, TD, RA, TS and RA2 missions mean; rules.ini as a table', against: games },
+    ini: {
+        depth: 'thorough',
+        checked: 'real files',
+        reads: 'every line; what the lists in Dune II, TD, RA, TS and RA2 missions mean; rules.ini as a table; infantry’s animations in art.ini',
+        against: games,
+    },
     text: {
         depth: 'solid',
         checked: 'real files',

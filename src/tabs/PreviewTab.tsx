@@ -70,6 +70,7 @@ export function PreviewTab({
                 <ImagesPreview
                     frames={preview.frames}
                     ownPalette={preview.palette}
+                    paletteName={preview.paletteName}
                     transparentIndex={preview.transparentIndex}
                     shadowIndex={preview.shadowIndex}
                     columns={preview.columns}
@@ -207,6 +208,7 @@ const png = (canvas: HTMLCanvasElement) => new Promise<Blob>((resolve, reject) =
 function ImagesPreview({
     frames: framesOn,
     ownPalette,
+    paletteName,
     transparentIndex,
     shadowIndex,
     columns,
@@ -218,6 +220,7 @@ function ImagesPreview({
     frames: IndexedImage[];
     toggle?: { label: string; off(): Promise<IndexedImage[]>; startsOff?: boolean; legend?: { label: string; index: number }[] };
     ownPalette?: Uint8Array;
+    paletteName?: string;
     transparentIndex?: number;
     shadowIndex?: number;
     columns?: number;
@@ -236,7 +239,9 @@ function ImagesPreview({
     const team = useTeamColor(ownPalette && useOwn ? ownPalette : current.colors, remap);
     const palette = team.palette;
     const paint = useMemo(() => ({ palette, transparentIndex, shadowIndex }), [palette, transparentIndex, shadowIndex]);
-    const [frame, setFrame] = useState(0);
+    const [picked, setFrame] = useState(0);
+    // The switch can change how many there are (a sprite's shadows, under its pictures or by themselves).
+    const frame = Math.min(picked, frames.length - 1);
     const [playing, setPlaying] = useState(false);
     const [view, setView] = useState<'frame' | 'sheet'>(frames.length > 1 ? 'sheet' : 'frame');
     const width = maxOf(frames.map((f) => f.width));
@@ -359,7 +364,16 @@ function ImagesPreview({
 
                 <Form.Group className='mb-3'>
                     <Form.Label className='small text-body-secondary mb-1'>Palette</Form.Label>
-                    {ownPalette && <Form.Check type='switch' id='own-palette' label='Use the palette in this file' checked={useOwn} onChange={(e) => setUseOwn(e.target.checked)} className='mb-2' />}
+                    {ownPalette && (
+                        <Form.Check
+                            type='switch'
+                            id='own-palette'
+                            label={paletteName ? `Use ${paletteName}, as the game does` : 'Use the palette in this file'}
+                            checked={useOwn}
+                            onChange={(e) => setUseOwn(e.target.checked)}
+                            className='mb-2'
+                        />
+                    )}
                     {!(ownPalette && useOwn) && <PaletteSelect />}
                     <div className='small mt-1'>
                         <Tip label="A .pal file, or a MIX that has palettes in it (TEMPERAT.MIX, or Red Alert's REDALERT.MIX). Palettes in any archive you open are picked up too.">

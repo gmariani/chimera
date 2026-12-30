@@ -148,6 +148,20 @@ describe('what Mixtool checks a MIX for', () => {
         );
     });
 
+    it('names Tiberian Sun’s files from its list, by TS’s IDs only', () => {
+        const names = ['00-i008.aud', 'hind.vxl'];
+        const named = (id: (n: string) => number) =>
+            parseMix(
+                buildMix(
+                    names.map((name, i) => [`0x${id(name).toString(16)}`, Uint8Array.of(i, 1, 2)]),
+                    { layout: 'ra' }
+                ),
+                { name: null, names: [] }
+            ).entries!.map((e) => e.name);
+        expect(named(crcId).sort()).toEqual(names);
+        expect(named(classicId).filter(Boolean)).toEqual([]);
+    });
+
     it('takes the name database whose names are its files, when XCC left two', () => {
         const id = (n: string) => `0x${crcId(n).toString(16)}`;
         const data = buildMix(

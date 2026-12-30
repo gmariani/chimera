@@ -3,6 +3,8 @@ import { Bytes, bytesLabel, field } from '../../core/bytes';
 import { FieldReader, n } from '../../core/field-reader';
 import type { Field, FormatParser, IndexedImage } from '../../core/types';
 import { tmpLayout } from './sniff';
+import { Links } from '../links';
+import { spritePalette } from './sprite-palette';
 import { unpackDiamond } from './tmp-diamond';
 import { pixelBuffer } from '../../core/limits';
 import { minOf, maxOf } from '../../core/math';
@@ -60,7 +62,7 @@ interface Cell {
 }
 
 const parser: FormatParser = {
-    parse(data) {
+    parse(data, context) {
         const layout = tmpLayout(data, true);
         if (!layout) throw new Error("This isn't an isometric tile file the app understands.");
         const b = new Bytes(data);
@@ -116,6 +118,8 @@ const parser: FormatParser = {
         };
         for (const c of cells) draw(c.diamond, width, height, c.x, c.y - c.height * lift);
         for (const c of cells) if (c.extra) draw(c.extra.pixels, c.extra.width, c.extra.height, c.extra.x, c.extra.y - c.height * lift);
+        const links = new Links();
+        const palette = spritePalette(context.name, context.find, links);
         const assembled: IndexedImage = { width: w, height: h, pixels };
 
         const cellFields: Field[] = cells.map((c) => {
@@ -209,6 +213,7 @@ const parser: FormatParser = {
                 ['Cell size', `${width} × ${height}`],
                 ['Highest', `${maxOf(cells.map((c) => c.height))} levels`],
                 ['Extra images', String(cells.filter((c) => c.extra).length)],
+                ...palette.summary,
             ],
             fields: [
                 headerField(data),
@@ -231,10 +236,11 @@ const parser: FormatParser = {
             preview: {
                 kind: 'stack',
                 items: [
-                    { title: 'Assembled', preview: { kind: 'images', frames: [assembled], transparentIndex: 0 } },
-                    { title: 'Each cell', preview: { kind: 'images', frames: cells.map((c) => ({ width, height, pixels: c.diamond })), transparentIndex: 0 } },
+                    { title: 'Assembled', preview: { kind: 'images', frames: [assembled], transparentIndex: 0, ...palette.preview } },
+                    { title: 'Each cell', preview: { kind: 'images', frames: cells.map((c) => ({ width, height, pixels: c.diamond })), transparentIndex: 0, ...palette.preview } },
                 ],
             },
+            links: links.list.length ? links.list : undefined,
             warnings,
         };
     },

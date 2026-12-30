@@ -7,6 +7,7 @@ import { Blowfish } from './blowfish';
 import { ID_SCHEMES, type IdScheme } from './ids';
 import { KEY_SOURCE_SIZE, blowfishKey } from './key';
 import { builtInNames, readLocalMixDatabase } from './names';
+import { tiberianSunNames } from './ts-names';
 import { CHECKSUM_SIZE, FLAG_CHECKSUM, FLAG_ENCRYPTED, INDEX_ENTRY_SIZE } from './sniff';
 
 /**
@@ -138,13 +139,23 @@ function hashNames(names: Iterable<string>): Record<IdScheme, Map<number, string
     return maps;
 }
 
+/** The built-in names. Tiberian Sun's own only count for the IDs it uses: TD and RA's hash collides too easily to try them there. */
+function hashBuiltIn(): Record<IdScheme, Map<number, string>> {
+    const maps = hashNames(builtInNames());
+    for (const name of tiberianSunNames()) {
+        const id = ID_SCHEMES.crc.id(name);
+        if (!maps.crc.has(id)) maps.crc.set(id, name);
+    }
+    return maps;
+}
+
 let builtInHashes: Record<IdScheme, Map<number, string>> | null = null;
 /** The same list of extra names comes with every archive opened (and those inside it), so hash it once. */
 const extraHashCache = new WeakMap<readonly string[], Record<IdScheme, Map<number, string>>>();
 
 /** Picks the ID scheme that names the most files, and those names. */
 function resolveNames(mix: MixLayout, data: Uint8Array, extra: readonly string[]): { scheme: IdScheme; names: Map<number, string>; fromDatabase: number } {
-    builtInHashes ??= hashNames(builtInNames());
+    builtInHashes ??= hashBuiltIn();
     let extraHashes = extraHashCache.get(extra);
     if (!extraHashes) extraHashCache.set(extra, (extraHashes = hashNames(extra)));
     const ids = new Set(mix.index.map((e) => e.id));

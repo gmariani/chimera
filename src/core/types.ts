@@ -140,6 +140,8 @@ export type Preview =
           frames: IndexedImage[];
           /** 768 bytes of 8-bit RGB, when the file brings its own. */
           palette?: Uint8Array;
+          /** The file `palette` came from, when it isn't this one: the palette the game draws it with (cameo.pal). */
+          paletteName?: string;
           transparentIndex?: number;
           /** An index the game draws as darkening rather than as its palette color. */
           shadowIndex?: number;

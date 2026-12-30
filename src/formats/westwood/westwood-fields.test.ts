@@ -259,6 +259,18 @@ describe('An INI’s fields', () => {
         expect(says(fieldAt(main.children!, 'A'))).toEqual({ Name: 'A', Value: '1, 2', Comment: 'one', 'End of the line': 'LF' });
     });
 
+    it('say what a soldier’s animations are', () => {
+        const fields = parse('[E1]\r\nSequence=Rifle\r\nCameo=1,2,3\r\n[Rifle]\r\nWalk=8,6,6\r\nIdle1=56,15,0,W\r\nCrawl=0,0,0\r\nWalkSounds=2 Step\r\n');
+        const walk = fieldAt(fields, '[Rifle]', 'Walk');
+        expect(walk.note).toBe('Walking.');
+        expect(says(fieldAt(walk.children!, 'Value'))).toEqual({ 'First frame': '8 (frame 9 of the sprite)', Frames: '6', 'Step to the next direction': '6' });
+        expect(says(fieldAt(fields, '[Rifle]', 'Idle1', 'Value'))).toMatchObject({ 'Step to the next direction': '0 (it looks the same whichever way they face)', 'Faces afterward': 'W (west)' });
+        expect(says(fieldAt(fields, '[Rifle]', 'Crawl', 'Value')).Frames).toBe('0 (there’s no such animation)');
+        // A sound isn't frames, and other sections' numbers aren't animations.
+        expect(fieldAt(fields, '[Rifle]', 'WalkSounds', 'Value').children).toBeUndefined();
+        expect(fieldAt(fields, '[E1]', 'Cameo', 'Value').children).toBeUndefined();
+    });
+
     it('say what a Dune II mission’s lists mean', () => {
         const fields = parse('[BASIC]\r\nLosePicture=LOSTBILD.WSA\r\nTacticalPos=3038\r\n[MAP]\r\nSeed=268\r\n[UNITS]\r\nID032=Harkonnen,Tank,128,1282,64,Ambush\r\n');
         const unit = fieldAt(fields, '[UNITS]', 'ID032');

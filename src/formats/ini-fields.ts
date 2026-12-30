@@ -13,7 +13,9 @@ import type { Ini } from './ini-sections';
  *   SMUDGE.CPP, BASE.CPP and TRIGGER.CPP, in the source EA released.
  * - Dune II: OpenDUNE's src/scenario.c (facts only).
  * - Tiberian Sun and Red Alert 2: worked out from their maps, with ModEnc's
- *   names (https://modenc.renegadeprojects.com).
+ *   names (https://modenc.renegadeprojects.com). Their infantry's animations
+ *   as the comments in the games' own art.ini explain them; what the fourth
+ *   value is, and RA2's animations, from ModEnc's Infantry_Animation_Sequences.
  */
 
 export type IniGame = 'dune2' | 'td' | 'ra' | 'ts' | null;
@@ -26,6 +28,8 @@ interface Guide {
     line?: string;
     key?: string;
     parts?: Part[];
+    /** What one line is, when its name decides that; the rest of the guide otherwise. */
+    lineOf?: (name: string, value: string) => { line: string; parts?: Part[] } | undefined;
 }
 
 const DIRECTIONS = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'];
@@ -187,6 +191,68 @@ const TS: Record<string, Guide> = (() => {
     };
 })();
 
+const COMPASS: Record<string, string> = { N: 'north', NE: 'northeast', E: 'east', SE: 'southeast', S: 'south', SW: 'southwest', W: 'west', NW: 'northwest' };
+/** What a soldier is doing in each animation. */
+const MOVES: Record<string, string> = {
+    ready: 'Standing around.',
+    guard: 'Standing with the weapon drawn.',
+    prone: 'Lying down.',
+    walk: 'Walking.',
+    fireup: 'Firing while standing.',
+    fireprone: 'Firing while lying down.',
+    down: 'Going from standing to lying down.',
+    up: 'Getting up from lying down.',
+    crawl: 'Moving while lying down.',
+    idle1: 'Something to do while standing idle, now and then.',
+    idle2: 'Another thing to do while standing idle.',
+    die1: 'Dying from gunfire.',
+    die2: 'Dying in an explosion.',
+    die3: 'Dying in an explosion, another way.',
+    die4: 'Dying from the shock of an explosion.',
+    die5: 'Dying by fire.',
+    fly: 'Flying, with a jump jet.',
+    hover: 'Hovering, with a jump jet.',
+    tumble: 'Tumbling out of the air, with a jump jet.',
+    firefly: 'Firing while flying, with a jump jet.',
+    deploy: 'Digging in, or setting up the weapon.',
+    deployed: 'Dug in.',
+    deployedfire: 'Firing while dug in.',
+    deployedidle: 'Something to do while dug in.',
+    undeploy: 'Getting back up after digging in.',
+    paradrop: 'Coming down by parachute.',
+    cheer: 'Cheering.',
+    panic: 'Running in panic.',
+};
+/** An infantry's animations in art.ini: a section named by a soldier's Sequence=. */
+const SEQUENCE: Guide = {
+    note: 'Where each of a soldier’s animations is in their sprite. Soldiers whose Sequence names this section use it.',
+    lineOf: (name, value) =>
+        /^\s*\d+\s*,\s*\d+\s*,\s*\d+/.test(value)
+            ? {
+                  line: MOVES[name.toLowerCase()] ?? 'One of the soldier’s animations.',
+                  parts: [
+                      ['First frame', 'Where it starts in the sprite. The file counts frames from 0.', (v) => (/^\d+$/.test(v) ? `${v} (frame ${n(Number(v) + 1)} of the sprite)` : v)],
+                      ['Frames', 'How many frames it has, seen from one direction.', (v) => (v === '0' ? '0 (there’s no such animation)' : v)],
+                      [
+                          'Step to the next direction',
+                          'How many frames further on the same animation starts for the next of the 8 directions a soldier can face.',
+                          (v) => (v === '0' ? '0 (it looks the same whichever way they face)' : v),
+                      ],
+                      ['Faces afterward', 'Which way the soldier faces once it’s over.', (v) => (COMPASS[v.toUpperCase()] ? `${v} (${COMPASS[v.toUpperCase()]})` : v)],
+                  ],
+              }
+            : undefined,
+};
+/** The sections of an INI that are infantry's animations: the ones a Sequence= names, and in the games' own files all are called so. */
+function sequencesIn(lines: { text: string }[]): Set<string> {
+    const out = new Set<string>();
+    for (const { text } of lines) {
+        const name = /^\s*Sequence\s*=\s*([^;]+)/i.exec(text)?.[1] ?? /^\s*\[(\w*Sequence)\]/i.exec(text)?.[1];
+        if (name) out.add(name.trim().toUpperCase());
+    }
+    return out;
+}
+
 const guides = (game: IniGame): Record<string, Guide> => (game === 'dune2' ? DUNE2 : game === 'ts' ? TS : game ? classic(game) : {});
 
 /** Which of Westwood's games a mission is for, from its sections. */
@@ -239,7 +305,7 @@ const commentAt = (text: string) => {
 };
 
 /** A setting's bytes: its name, the =, its value and its parts, and a comment after it. */
-function settingParts(l: Line, guide: Guide | undefined): Field[] {
+function settingParts(l: Line, guide: Pick<Guide, 'parts'> | undefined): Field[] {
     const eq = l.text.indexOf('=');
     const stop = commentAt(l.text);
     const value = l.text.slice(eq + 1, stop);
@@ -271,6 +337,7 @@ function settingParts(l: Line, guide: Guide | undefined): Field[] {
 export function iniFields(text: string, game: IniGame): Field[] {
     const known = guides(game);
     const lines = linesOf(text);
+    const sequences = sequencesIn(lines);
     const fields: Field[] = [];
     let room = { fields: 60_000, files: 60_000 };
     /** The lines `from` up to `to`, runs of comments and of blank lines as one each. */
@@ -286,7 +353,9 @@ export function iniFields(text: string, game: IniGame): Field[] {
                 const eq = content.indexOf('=');
                 if (eq > 0 && inSection) {
                     const value = content.slice(eq + 1).trim();
-                    list.add(field(content.slice(0, eq).trim(), l.at, length, glimpse(value), guide?.line ?? 'A setting: its name, and what it’s set to.'), () => settingParts(l, guide));
+                    const name = content.slice(0, eq).trim();
+                    const mine = guide?.lineOf?.(name, value) ?? guide;
+                    list.add(field(name, l.at, length, glimpse(value), mine?.line ?? 'A setting: its name, and what it’s set to.'), () => settingParts(l, mine));
                 } else
                     list.add(
                         field(
@@ -347,7 +416,7 @@ export function iniFields(text: string, game: IniGame): Field[] {
         const name = headerOf(l)!;
         const to = starts[s + 1] ?? lines.length;
         const end = to < lines.length ? lines[to].at : text.length;
-        const guide = known[name.toUpperCase()];
+        const guide = known[name.toUpperCase()] ?? (sequences.has(name.toUpperCase()) ? SEQUENCE : undefined);
         const settings = lines.slice(start + 1, to).filter((x) => x.text.slice(0, commentAt(x.text)).trim().indexOf('=') > 0).length;
         const stop = commentAt(l.text);
         const whole = field(`[${name}]`, l.at, end - l.at, plural(settings, 'entry'), guide?.note ?? 'A section: the settings under its name.');
