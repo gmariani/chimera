@@ -1416,8 +1416,32 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     at.expName = at.eot + 2;
     at.fnName = at.expName + 11;
     at.dbg = up(at.fnName + 6, 4);
-    at.cv = at.dbg + 28;
-    const rdata = new Uint8Array(at.cv + 4 + 16 + 4 + 11);
+    // A 64-bit one has more debug information: Visual C++'s counts of its features, the linker's pieces, more DLL flags,
+    // and (for ARM64) that it's a reproducible build, and the hash of its PDB.
+    const piece = (rva: number, size: number, name: string) => [...u32(rva), ...u32(size), ...text(name), ...new Array(4 - (name.length % 4)).fill(0)];
+    const hash = Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 255);
+    const extra: [number, number[]][] = !wide
+        ? []
+        : [
+              [12, [0, 3, 2, 1, 2].flatMap(u32)],
+              [13, [...text('GCTL'), ...piece(0x1000, 3, '.text$mn'), ...piece(0x1010, 0x20, '.text$x'), ...piece(RD, 40, '.idata$2'), ...piece(0x4000, 0x18, '.pdata')]],
+              [20, u32(1)],
+              ...(arm64
+                  ? ([
+                        [16, [...u32(32), ...hash]],
+                        [19, [...text('SHA256'), 0, ...hash]],
+                    ] as [number, number[]][])
+                  : []),
+          ];
+    at.cv = at.dbg + 28 * (1 + extra.length);
+    const cvSize = 4 + 16 + 4 + 11;
+    const extraAt: number[] = [];
+    let rdataSize = at.cv + cvSize;
+    for (const [, bytes] of extra) {
+        extraAt.push((rdataSize = up(rdataSize, 4)));
+        rdataSize += bytes.length;
+    }
+    const rdata = new Uint8Array(rdataSize);
     const rv = new DataView(rdata.buffer);
     rv.setUint32(at.desc, RD + at.ilt, true);
     rv.setUint32(at.desc + 12, RD + at.dll, true);
@@ -1443,12 +1467,17 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     rv.setUint32(at.enpt, RD + at.fnName, true);
     rdata.set([...text('sample.exe'), 0, ...text('Hello'), 0], at.expName);
     // The debug entry: CodeView (2), its size, where it is in memory and in the file; then "RSDS", a GUID, the age, the path.
-    const cvSize = rdata.length - at.cv;
     rv.setUint32(at.dbg + 12, 2, true);
     rv.setUint32(at.dbg + 16, cvSize, true);
     rv.setUint32(at.dbg + 20, RD + at.cv, true);
     rv.setUint32(at.dbg + 24, headers + FA + at.cv, true);
     rdata.set([...text('RSDS'), ...Array.from({ length: 16 }, (_, i) => i * 17), ...u32(1), ...text('sample.pdb'), 0], at.cv);
+    extra.forEach(([type, bytes], i) => {
+        const entry = at.dbg + 28 * (i + 1);
+        [type, bytes.length, RD + extraAt[i], headers + FA + extraAt[i]].forEach((x, k) => rv.setUint32(entry + 12 + k * 4, x, true));
+        if (type === 19) rv.setUint16(entry + 8, 1, true);
+        rdata.set(bytes, extraAt[i]);
+    });
 
     // .rsrc, from RVA 0x3000: the types (icon, icon group, version), a name and a language (English, US) under each, the
     // three leaves, then the icon, the group and the version information.
@@ -1566,7 +1595,7 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
         [1, RD + at.desc, 40],
         [2, RS, rsrc.length],
         ...(unwind ? [[3, 0x4000, unwind.table]] : []),
-        [6, RD + at.dbg, 28],
+        [6, RD + at.dbg, 28 * (1 + extra.length)],
         [12, RD + at.iat, list],
     ]) {
         v.setUint32(dirs + i * 8, rva, true);

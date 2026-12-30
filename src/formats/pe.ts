@@ -40,6 +40,7 @@ import {
     tlsDirectory,
     u64,
 } from './pe-fields';
+import { debugData } from './pe-debug';
 import { exceptionTable } from './pe-unwind';
 import { notBrokenDown } from '../core/field-reader';
 
@@ -509,6 +510,11 @@ const parser: FormatParser = {
         const importAddresses = dir(12);
         if (importAddresses && !libraries.length && fileOf(importAddresses.rva)) part('Import addresses', fileOf(importAddresses.rva)!.at, importAddresses.size, bytesLabel(importAddresses.size));
 
+        // A debug entry of type 16 says it's a reproducible build, whose times are all part of a hash.
+        const debugList = dir(6) ? fileOf(dir(6)!.rva) : null;
+        let reproducible = false;
+        if (debugList) for (let p = debugList.at; p + 28 <= debugList.at + Math.min(dir(6)!.size, debugList.room); p += 28) reproducible ||= b.u32(p + 12) === 16;
+
         // Exports: a 40-byte directory, then the functions' addresses, their names and which address each name is. An address
         // inside the export table is a forwarder: the name of a function in another library to use instead.
         const exportsDir = dir(0);
@@ -528,7 +534,7 @@ const parser: FormatParser = {
                 const fnAt = fileOf(b.u32(e + 28));
                 const namesAt = fileOf(b.u32(e + 32));
                 const ordsAt = fileOf(b.u32(e + 36));
-                place(exportDirectory(b, e, exportName));
+                place(exportDirectory(b, e, exportName, reproducible));
                 if (fnCount && !fnAt) missing('list of exported functions', b.u32(e + 28));
                 if (nameCount && (!namesAt || !ordsAt)) missing(namesAt ? 'list of exported names’ ordinals' : 'list of exported names', b.u32(namesAt ? e + 36 : e + 32));
                 if (fnAt) {
@@ -855,6 +861,9 @@ const parser: FormatParser = {
         const debugDir = dir(6);
         const appended: Field[] = [];
         let pdb = '';
+        // Entries may point to the same bytes over and over: together, no more are read than the file has.
+        let debugLeft = data.length;
+        const debugRoom = { fields: 10_000, files: 3_000 };
         if (debugDir && fileOf(debugDir.rva)) {
             const f = fileOf(debugDir.rva)!;
             const count = Math.floor(Math.min(debugDir.size, f.room) / 28);
@@ -865,7 +874,7 @@ const parser: FormatParser = {
                 const size = b.u32(e + 16);
                 const at = b.u32(e + 24);
                 const kind = debugKind(type);
-                children.push(debugEntry(b, e, bytesLabel(size)));
+                children.push(debugEntry(b, e, bytesLabel(size), reproducible));
                 if (!size || !at) continue;
                 // Signing appends the signatures where the linker's debug data was, and leaves the entry pointing there
                 // (Tiberian Sun's Game.exe, as Steam has it): what it points to now is the signature.
@@ -881,7 +890,13 @@ const parser: FormatParser = {
                 // CodeView: "RSDS", the PDB's GUID and age, then its path; or (older) "NB10", an offset, a date and age, then the path.
                 const cv = type === 2 ? codeView(b, at, size) : null;
                 if (cv) pdb = cv.path;
-                const debugField = cv?.field ?? field(`Debug info (${kind})`, at, size, bytesLabel(size), debugNote(type));
+                let debugField = cv?.field ?? field(`Debug info (${kind})`, at, size, bytesLabel(size), debugNote(type));
+                if (!cv && (debugLeft -= size) >= 0) {
+                    const read = debugData(b, type, at, size, debugRoom);
+                    debugField = read.field;
+                    read.problems.forEach((t) => repeat(`debug ${type}`, t));
+                }
+                if (debugField.value && debugField.value !== bytesLabel(size)) children[children.length - 1].value = debugField.value;
                 // Data no section holds is after them, where a linker can append it.
                 if (sections.some((s) => s.fileAt !== null && at >= s.fileAt && at < s.fileAt + s.fileLength) || at < sizeOfHeaders) place(debugField);
                 else appended.push(debugField);
@@ -1237,7 +1252,14 @@ const parser: FormatParser = {
         if (stubEnd > 64)
             fields.push({ ...field('DOS stub', 64, stubEnd - 64, bytesLabel(stubEnd - 64), 'What runs under DOS: usually a message that the program needs Windows.'), ...dosStub(data, 64, stubEnd) });
 
-        fields.push(fileHeader(b, pe, symbolsAt ? 'Where the COFF symbol table is in the file. Deprecated for programs, but MinGW’s linker still writes one.' : 'None: the spec has 0 for a program.'));
+        fields.push(
+            fileHeader(
+                b,
+                pe,
+                symbolsAt ? 'Where the COFF symbol table is in the file. Deprecated for programs, but MinGW’s linker still writes one.' : 'None: the spec has 0 for a program.',
+                reproducible
+            )
+        );
         const entrySection = sectionOf(entry);
         fields.push(
             optionalHeader(b, {
@@ -1366,7 +1388,10 @@ const parser: FormatParser = {
                 ...said('OriginalFilename', 'Original name'),
                 ...(exportName ? [['Linked as', exportName] as [string, string]] : []),
                 ['For', `${machineName(machine)}, ${subsystemName(subsystem)}, Windows ${b.u16(opt + 48)}.${b.u16(opt + 50)} or later`],
-                ['Linked', `${date(stamp)}, linker ${data[opt + 2]}.${data[opt + 3]}${rich ? ' (Microsoft’s: it left a Rich header)' : ''}`],
+                [
+                    'Linked',
+                    `${reproducible ? 'No date: a reproducible build has a hash in its place' : date(stamp)}, linker ${data[opt + 2]}.${data[opt + 3]}${rich ? ' (Microsoft’s: it left a Rich header)' : ''}`,
+                ],
                 ['Starts', entryNote],
                 ...(callbacks ? [['Runs first', `${plural(callbacks, 'TLS callback')}, before the entry point`] as [string, string]] : []),
                 ...(dotnet ? [['.NET', `runtime ${dotnet}`] as [string, string]] : []),

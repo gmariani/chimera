@@ -165,6 +165,7 @@ export const DEBUG_TYPES: Record<number, [string, string]> = {
     15: ['Intel MPX', 'IMAGE_DEBUG_TYPE_MPX'],
     16: ['reproducible build', 'IMAGE_DEBUG_TYPE_REPRO'],
     17: ['embedded portable PDB', 'IMAGE_DEBUG_TYPE_EMBEDDED_PORTABLE_PDB'],
+    18: ['sampled profile', 'IMAGE_DEBUG_TYPE_SPGO'],
     19: ['PDB checksum', 'IMAGE_DEBUG_TYPE_PDBCHECKSUM'],
     20: ['more DLL flags', 'IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS'],
 };
@@ -174,8 +175,12 @@ const DEBUG_NOTES: Record<number, string> = {
     2: 'Where the debugger finds the program’s symbols.',
     3: 'Frame pointer omission: how to find the stack frame in functions that don’t keep a pointer to it.',
     4: 'The name of the file the debug information was moved to.',
+    7: 'Where each address of a program rearranged after linking was before: for finding it in the source.',
+    8: 'Where each address of the program as linked went, when it was rearranged afterwards.',
+    10: 'Microsoft calls this kind reserved, and doesn’t say what’s in it.',
     12: 'Counts of how many of its object files were built with each of Visual C++’s protections, such as /GS.',
     13: 'The parts the linker put the program together from, by name, with where each is and how long.',
+    14: 'Says the program was linked with incremental link-time code generation. It has no data.',
     16: 'A hash of what went into the program. The same source gives the same program, and the headers’ times are taken from this hash.',
     17: 'A whole portable PDB, compressed: .NET’s own debug information, inside the program.',
     19: 'A hash of the PDB, so a debugger can tell it has the right one.',
@@ -232,8 +237,24 @@ function version(b: Bytes, at: number, size: 1 | 2, name: string, note: string, 
     };
 }
 
+/** A TimeDateStamp: a time, or, in a reproducible build, part of a hash. */
+const stampField = (b: Bytes, at: number, name: string, note: string, reproducible: boolean): Field => {
+    const v = b.u32(at);
+    return reproducible && v
+        ? field(
+              name,
+              at,
+              4,
+              `Not a date (${h(v, 8)})`,
+              'Part of a hash, not a time: its debug directory says it’s a reproducible build, which the same source always gives byte for byte.',
+              'TimeDateStamp',
+              v
+          )
+        : field(name, at, 4, date(v), note, 'TimeDateStamp', v);
+};
+
 /** IMAGE_FILE_HEADER, after the "PE" signature. */
-export function fileHeader(b: Bytes, pe: number, symbolsNote: string): Field {
+export function fileHeader(b: Bytes, pe: number, symbolsNote: string, reproducible: boolean): Field {
     const machine = b.u16(pe + 4);
     const symbolsAt = b.u32(pe + 12);
     const characteristics = b.u16(pe + 22);
@@ -243,7 +264,7 @@ export function fileHeader(b: Bytes, pe: number, symbolsNote: string): Field {
             field('Signature', pe, 4, '"PE\\0\\0"', 'Marks a Windows program, where e_lfanew says it is.', 'Signature', '0x00004550'),
             field('Machine', pe + 4, 2, machineName(machine), 'The processor it’s for.', 'Machine', MACHINES[machine]?.[1] ?? h(machine, 4)),
             field('Sections', pe + 6, 2, b.u16(pe + 6), 'How many sections are in the section table, after the optional header.', 'NumberOfSections'),
-            field('Linked', pe + 8, 4, date(b.u32(pe + 8)), 'When the linker made it, in seconds since 1970. Some linkers write something else, or nothing.', 'TimeDateStamp', b.u32(pe + 8)),
+            stampField(b, pe + 8, 'Linked', 'When the linker made it, in seconds since 1970. Some linkers write something else, or nothing.', reproducible),
             field('Symbols at', pe + 12, 4, symbolsAt ? symbolsAt.toLocaleString('en-US') : 'None', symbolsNote, 'PointerToSymbolTable', h(symbolsAt, 8)),
             field('Symbols', pe + 16, 4, b.u32(pe + 16), 'How many 18-byte records the COFF symbol table has.', 'NumberOfSymbols'),
             field(
@@ -562,13 +583,13 @@ export function delayDescriptor(b: Bytes, p: number, dll: string, functions: num
 }
 
 /** IMAGE_EXPORT_DIRECTORY. */
-export function exportDirectory(b: Bytes, e: number, name: string): Field {
+export function exportDirectory(b: Bytes, e: number, name: string, reproducible: boolean): Field {
     const rva = (k: number) => rvaText(b.u32(e + k));
     return {
         ...field('Export directory', e, 40, name || 'no name', 'What the functions it offers are called, and where they are.', 'IMAGE_EXPORT_DIRECTORY'),
         children: [
             field('Flags', e, 4, b.u32(e), 'Reserved: 0.', 'Characteristics'),
-            field('Made', e + 4, 4, date(b.u32(e + 4)), 'When the table was made, in seconds since 1970.', 'TimeDateStamp', b.u32(e + 4)),
+            stampField(b, e + 4, 'Made', 'When the table was made, in seconds since 1970.', reproducible),
             version(b, e + 8, 2, 'Version', 'A version the maker can set. Few do.', 'MajorVersion', 'MinorVersion'),
             field('Name at', e + 12, 4, rva(12), 'Where the name the library was linked as is.', 'Name', h(b.u32(e + 12), 8)),
             field('First ordinal', e + 16, 4, b.u32(e + 16), 'The number of the first function in the address table: a function’s ordinal is its place there plus this. Usually 1.', 'Base'),
@@ -698,14 +719,18 @@ export function relocationKind(type: number, machine: number): [string, string] 
 }
 
 /** IMAGE_DEBUG_DIRECTORY: a 28-byte entry saying where a kind of debug information is. */
-export function debugEntry(b: Bytes, e: number, value: string, note?: string): Field {
+export function debugEntry(b: Bytes, e: number, value: string, reproducible: boolean): Field {
     const type = b.u32(e + 12);
     return {
-        ...field(debugKind(type)[0].toUpperCase() + debugKind(type).slice(1), e, 28, value, note ?? debugNote(type), 'IMAGE_DEBUG_DIRECTORY'),
+        ...field(debugKind(type)[0].toUpperCase() + debugKind(type).slice(1), e, 28, value, debugNote(type), 'IMAGE_DEBUG_DIRECTORY'),
         children: [
             field('Flags', e, 4, b.u32(e), 'Reserved: 0.', 'Characteristics'),
-            field('Made', e + 4, 4, date(b.u32(e + 4)), 'When the debug information was made, in seconds since 1970; in a reproducible build, a hash instead.', 'TimeDateStamp', b.u32(e + 4)),
-            version(b, e + 8, 2, 'Version', 'The version of the debug information’s format.', 'MajorVersion', 'MinorVersion'),
+            stampField(b, e + 4, 'Made', 'When the debug information was made, in seconds since 1970.', reproducible),
+            {
+                ...version(b, e + 8, 2, 'Version', 'The version of the debug information’s format.', 'MajorVersion', 'MinorVersion'),
+                // .NET marks a CodeView entry whose PDB is a portable one with "PM", back to front, for its minor version.
+                ...(type === 2 && b.u16(e + 10) === 0x504d ? { value: 'A portable PDB', note: '.NET’s own kind of PDB, which works outside Windows: the minor version, 0x504D, says so.' } : {}),
+            },
             field('Type', e + 12, 4, debugKind(type), 'What kind of debug information it is.', 'Type', DEBUG_TYPES[type]?.[1] ?? type),
             field('Size', e + 16, 4, bytesLabel(b.u32(e + 16)), 'How many bytes it takes.', 'SizeOfData', b.u32(e + 16)),
             field('Address', e + 20, 4, b.u32(e + 20) ? rvaText(b.u32(e + 20)) : 'Not loaded', 'Where it is once loaded, or 0 when it isn’t loaded.', 'AddressOfRawData', h(b.u32(e + 20), 8)),
