@@ -2,6 +2,7 @@ import { bytesLabel } from '../../core/bytes';
 import { n } from '../../core/field-reader';
 import type { Entry, ParseContext, Preview, TableRow } from '../../core/types';
 import cfb from '../cfb';
+import { readExcel } from './excel';
 import { Package, properties, type Relationship } from './package';
 import { readWord } from './word';
 
@@ -97,6 +98,9 @@ const ROLES: Record<string, string> = {
     commentsIds: 'numbers that stay with the comments',
     commentsExtensible: 'more about the comments',
     people: 'who wrote the comments',
+    person: 'who wrote the comments',
+    threadedComment: 'comments and their answers',
+    sheetMetadata: 'more about some cells’ values: arrays that spill, pictures in cells',
     header: 'a header',
     footer: 'a footer',
     theme: 'the theme: its colors and fonts',
@@ -298,6 +302,14 @@ export function readOffice(entries: readonly Entry[], context: ParseContext): Of
         view.items.push(...word.items);
         view.warnings.push(...word.warnings);
         view.alerts.push(...word.alerts);
+    }
+    // The binary kind's parts aren't XML.
+    if (kind?.program === 'Excel' && kind.ext !== 'xlsb') {
+        const excel = readExcel(pkg, main!.part!.name);
+        view.summary.push(...excel.summary);
+        view.items.push(...excel.items);
+        view.warnings.push(...excel.warnings);
+        view.alerts.push(...excel.alerts);
     }
     view.summary.push(...reaches(all, program, view.warnings, view.alerts));
 

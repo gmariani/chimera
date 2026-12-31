@@ -64,7 +64,7 @@ const CLEAR = new Set([BOF, FILE_PASS, 225, 312, 404, 405]);
 const DEEPEST = 40;
 /** Cells kept to show, in all the sheets. */
 const MOST_CELLS = 200_000;
-const MOST_SHEETS = 40;
+export const MOST_SHEETS = 40;
 const MOST_ROWS = 2000;
 const MOST_COLUMNS = 60;
 
@@ -131,17 +131,21 @@ export function readWorkbook(data: Uint8Array, budget: Budget): Workbook | null 
     };
 }
 
+/** What to say of Excel 4.0 macros, in either kind of workbook. */
+export function macroSheets(sheets: readonly Pick<Sheet, 'name' | 'kind' | 'hidden'>[], names: readonly { name: string }[]): string[] {
+    const macros = sheets.filter((s) => s.kind === 1);
+    if (!macros.length) return [];
+    const runs = names.filter((x) => /^auto_(open|close|activate|deactivate)/i.test(x.name)).map((x) => x.name);
+    return [
+        `It has Excel 4.0 macros, on ${macros.map((s) => `${quoted(s.name)}${s.hidden ? ' (hidden)' : ''}`).join(', ')}: macros kept as a sheet of formulas, from before Visual Basic. ${
+            runs.length ? `Its name ${runs.map(quoted).join(', ')} makes them run by themselves, if Excel is allowed to. ` : ''
+        }Malware uses them because fewer security tools look at them.`,
+    ];
+}
+
 function warn(book: Book, problems: string[]): void {
     if (book.encrypted) problems.push('The workbook is encrypted: its sheets’ names and cells can’t be read without the password.');
-    const macros = book.sheets.filter((s) => s.kind === 1);
-    if (macros.length) {
-        const runs = book.names.filter((x) => /^auto_(open|close|activate|deactivate)/i.test(x.name)).map((x) => x.name);
-        problems.push(
-            `It has Excel 4.0 macros, on ${macros.map((s) => `${quoted(s.name)}${s.hidden ? ' (hidden)' : ''}`).join(', ')}: macros kept as a sheet of formulas, from before Visual Basic. ${
-                runs.length ? `Its name ${runs.map(quoted).join(', ')} makes them run by themselves, if Excel is allowed to. ` : ''
-            }Malware uses them because fewer security tools look at them.`
-        );
-    }
+    problems.push(...macroSheets(book.sheets, book.names));
     const live = book.books.filter((s) => s.startsWith('Live data from '));
     if (live.length)
         problems.push(
@@ -696,20 +700,23 @@ class Walk {
     }
 }
 
+/** The sheets by name, with what's unusual about each. */
+export function sheetList(sheets: readonly Pick<Sheet, 'name' | 'kind' | 'hidden'>[]): string {
+    const say = (s: Pick<Sheet, 'name' | 'kind' | 'hidden'>) => {
+        const about = [
+            s.kind ? (SHEET_KINDS[s.kind] ?? 'unknown kind').replace(/^[A-DF-Z]/, (c) => c.toLowerCase()) : '',
+            s.hidden === 2 ? 'hidden so only a macro can show it' : s.hidden ? 'hidden' : '',
+        ].filter(Boolean);
+        return `${s.name}${about.length ? ` (${about.join(', ')})` : ''}`;
+    };
+    return `${n(sheets.length)}: ${sheets.slice(0, 20).map(say).join(', ')}${sheets.length > 20 ? ` and ${n(sheets.length - 20)} more` : ''}`;
+}
+
 /** What a workbook's summary says. */
 export function workbookSummary({ version, book }: Workbook): [string, string][] {
     const summary: [string, string][] = [['Excel', version]];
     const { sheets } = book;
-    if (sheets.length) {
-        const say = (s: Sheet) => {
-            const about = [
-                s.kind ? (SHEET_KINDS[s.kind] ?? 'unknown kind').replace(/^[A-DF-Z]/, (c) => c.toLowerCase()) : '',
-                s.hidden === 2 ? 'hidden so only a macro can show it' : s.hidden ? 'hidden' : '',
-            ].filter(Boolean);
-            return `${s.name}${about.length ? ` (${about.join(', ')})` : ''}`;
-        };
-        summary.push(['Sheets', `${n(sheets.length)}: ${sheets.slice(0, 20).map(say).join(', ')}${sheets.length > 20 ? ` and ${n(sheets.length - 20)} more` : ''}`]);
-    }
+    if (sheets.length) summary.push(['Sheets', sheetList(sheets)]);
     if (book.user) summary.push(['Last user', book.user]);
     const others = book.books.filter((s) => !['This workbook', 'Add-ins’ functions', 'Not used'].includes(s) && !s.startsWith('Live data'));
     if (others.length) summary.push(['Uses', others.slice(0, 10).join(', ')]);
@@ -722,30 +729,53 @@ export function workbookPreviews({ book }: Workbook): { title: string; preview: 
         .filter((s) => s.cells.length)
         .slice(0, MOST_SHEETS)
         .map((s) => {
-            const rows = new Map<number, Record<string, string>>();
-            let last = 0;
-            let left = 0;
-            for (const c of s.cells) {
-                if (c.col >= MOST_COLUMNS || (rows.size >= MOST_ROWS && !rows.has(c.row))) {
-                    left++;
-                    continue;
-                }
-                const row = rows.get(c.row) ?? { row: n(c.row + 1) };
-                row[`c${c.col}`] = glimpse(valueText(book, c.value, c.format), 200);
-                rows.set(c.row, row);
-                last = Math.max(last, c.col);
-            }
-            const about = `${s.kind === 1 ? ' (Excel 4.0 macros)' : ''}${s.hidden ? ' (hidden)' : ''}${left ? `, without ${plural(left, 'cell')} past its first ${n(MOST_ROWS)} rows and ${n(MOST_COLUMNS)} columns` : ''}`;
-            return {
-                title: `Sheet: ${s.name}${about}`,
-                preview: {
-                    kind: 'table',
-                    columns: [{ key: 'row', label: 'Row', numeric: true }, ...Array.from({ length: last + 1 }, (_, i) => ({ key: `c${i}`, label: columnName(i) }))],
-                    groups: [s.name],
-                    rows: [...rows].sort((a, b) => a[0] - b[0]).map(([, cells]) => ({ group: s.name, cells })),
-                },
-            };
+            const table = new SheetTable();
+            for (const c of s.cells) table.add(c.row, c.col, valueText(book, c.value, c.format));
+            return table.preview(s);
         });
+}
+
+/** A sheet's cells as a table, as far as is worth showing: its rows' numbers, and its columns' letters. */
+export class SheetTable {
+    private readonly rows = new Map<number, Record<string, string>>();
+    private last = -1;
+    /** Cells past what's shown. */
+    private left = 0;
+
+    /** Whether it has a cell. */
+    get any(): boolean {
+        return this.last >= 0 || this.left > 0;
+    }
+
+    /** False when the cell is past what's shown. */
+    fits(row: number, col: number): boolean {
+        return col < MOST_COLUMNS && (this.rows.size < MOST_ROWS || this.rows.has(row));
+    }
+
+    add(row: number, col: number, text: string): void {
+        if (!this.fits(row, col)) {
+            this.left++;
+            return;
+        }
+        const cells = this.rows.get(row) ?? { row: n(row + 1) };
+        cells[`c${col}`] = glimpse(text, 200);
+        this.rows.set(row, cells);
+        this.last = Math.max(this.last, col);
+    }
+
+    preview(sheet: Pick<Sheet, 'name' | 'kind' | 'hidden'>, more = ''): { title: string; preview: Preview } {
+        const past = this.left ? `, without ${plural(this.left, 'cell')} past its first ${n(MOST_ROWS)} rows and ${n(MOST_COLUMNS)} columns` : '';
+        return {
+            title: `Sheet: ${sheet.name}${sheet.kind === 1 ? ' (Excel 4.0 macros)' : ''}${sheet.hidden ? ' (hidden)' : ''}${more}${past}`,
+            preview: {
+                kind: 'table',
+                sheet: true,
+                columns: [{ key: 'row', label: 'Row', numeric: true }, ...Array.from({ length: this.last + 1 }, (_, i) => ({ key: `c${i}`, label: columnName(i) }))],
+                groups: [sheet.name],
+                rows: [...this.rows].sort((a, b) => a[0] - b[0]).map(([, cells]) => ({ group: sheet.name, cells })),
+            },
+        };
+    }
 }
 
 export const workbookEntries = (w: Workbook, offset: (at: number) => number, prefix: string): Entry[] =>

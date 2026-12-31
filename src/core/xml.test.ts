@@ -51,4 +51,17 @@ describe('XML', () => {
     it('keeps what came before the mistake', () => {
         expect(textIn(read('<a><b>kept</b><c></a>').root)).toBe('kept');
     });
+
+    it('hands over one kind of element as each ends, and keeps the rest', () => {
+        const got: string[] = [];
+        const read = (xml: string) => parseXml(new TextEncoder().encode(xml), {}, { name: 'row', use: (e) => got.push(textIn(e)) });
+        expect(read('<a><b/><row>1</row><row/><c><row>2</row></c></a>').root?.children.map((c) => (typeof c === 'string' ? c : c.name))).toEqual(['b', 'c']);
+        expect(got).toEqual(['1', '', '2']);
+        // The one that's cut short too, as far as it goes.
+        got.length = 0;
+        const cut = read('<a><row>1</row><row>2<x>3</a>');
+        expect(got).toEqual(['1', '23']);
+        expect(cut.problem).toContain('“x” is ended by “a”');
+        expect(cut.root?.children).toEqual([]);
+    });
 });

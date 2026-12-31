@@ -95,7 +95,7 @@ export function PreviewTab({
         case 'flash':
             return <FlashPreview width={preview.width} height={preview.height} data={data} />;
         case 'table':
-            return <TablePreview columns={preview.columns} groups={preview.groups} rows={preview.rows} onOpenName={onOpenName} onShowPlace={onShowPlace} />;
+            return <TablePreview columns={preview.columns} groups={preview.groups} rows={preview.rows} sheet={preview.sheet} onOpenName={onOpenName} onShowPlace={onShowPlace} />;
         case 'dialog':
             return <DialogPreview preview={preview} />;
         case 'document':

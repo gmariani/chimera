@@ -1,13 +1,14 @@
 import { bytesLabel } from '../../core/bytes';
 import { n, plural } from '../../core/field-reader';
-import type { DocumentBlock, DocumentLink, DocumentParagraph, DocumentPicture, DocumentPreview, DocumentRun, DocumentStyle, DocumentTable, DrawingPreview, Preview, TableRow } from '../../core/types';
+import type { DocumentBlock, DocumentLink, DocumentParagraph, DocumentPicture, DocumentPreview, DocumentRun, DocumentStyle, DocumentTable, Preview, TableRow } from '../../core/types';
 import { child, descendants, elements, textIn, type XmlNode } from '../../core/xml';
 import { MetafileDrawer } from '../metafile/inside';
 import { isSymbolFont, symbolText } from '../metafile/symbols';
-import { decodePicture, unpackedMetafile } from '../pictures';
+import { type DrawnPicture, drawPicture } from '../pictures';
+import { embedded, type EmbeddedObject } from './embedded';
 import { Counter, Lists, numberText } from './numbering';
 import { BoundData } from './bound-data';
-import { dateText, type Package, type Relationship } from './package';
+import { dateText, type Package } from './package';
 import { type CellPlace, type CharProps, hasLines, isDark, on, over, type ParaProps, points, shading, Styles, tableLook, type TableLook } from './styles';
 
 /**
@@ -50,12 +51,6 @@ interface FieldState {
     link?: DocumentLink;
     /** A form's checkbox or list, and what it shows. */
     form?: string;
-}
-
-interface EmbeddedObject {
-    program: string;
-    linked: boolean;
-    target?: Relationship;
 }
 
 interface Change {
@@ -123,7 +118,7 @@ class WordReader {
     private readonly look: Styles;
     readonly lists: Lists;
     private readonly drawer = new MetafileDrawer();
-    private readonly decoded = new Map<string, { width: number; height: number; rgba?: Uint8Array; drawing?: DrawingPreview } | null>();
+    private readonly decoded = new Map<string, DrawnPicture | null>();
 
     constructor(
         private readonly pkg: Package,
@@ -526,9 +521,7 @@ class WordReader {
         }
         let drawn = this.decoded.get(r.part.name);
         if (drawn === undefined) {
-            const data = unpackedMetafile(r.part.data);
-            const drawing = this.drawer.draw(data);
-            drawn = drawing ? { width: drawing.width, height: drawing.height, drawing } : decodePicture(data, this.drawer);
+            drawn = drawPicture(r.part.data, this.drawer);
             this.decoded.set(r.part.name, drawn);
         }
         const about = r.part.name.slice(r.part.name.lastIndexOf('/') + 1);
@@ -860,34 +853,11 @@ export function readWord(pkg: Package, main: string, title = 'Document'): WordVi
     const protection = child(settings, 'w:documentProtection')?.attributes;
     if (protection && /^(1|true|on)$/.test(protection['w:enforcement'] ?? ''))
         summary.push(['Protected', `${PROTECTION[protection['w:edit'] ?? ''] ?? 'Its formatting can’t be changed'}. Only Word holds to that: nothing is encrypted`]);
-    if (reader.objects.length) {
-        const kinds = new Map<string, number>();
-        for (const o of reader.objects) kinds.set(o.program || '(no program)', (kinds.get(o.program || '(no program)') ?? 0) + 1);
-        const list = [...kinds].slice(0, 8).map(([k, c]) => (c > 1 ? `${k} × ${n(c)}` : k));
-        summary.push(['Embedded objects', `${n(reader.objects.length)} (${list.join(', ')}${kinds.size > 8 ? '…' : ''})`]);
-    }
+    const held = embedded(reader.objects, reader.controls, 'Word');
+    summary.push(...held.summary);
 
     // What Word does with it, that the person looking at the text wouldn't see.
-    for (const [kind, what] of [
-        [
-            /^Equation\.3$/i,
-            'an Equation Editor 3.0 equation, which Word started when it was opened: the editor had flaws (CVE-2017-11882, CVE-2018-0802) that exploit documents use to run code, and Microsoft took it out of Office in 2018',
-        ],
-        [/^Package$/i, 'a file of any kind, put in the document as an icon: Windows opens it, or runs it, when the icon is opened. Open it under Contents to see what it is'],
-    ] as const) {
-        const list = reader.objects.filter((o) => kind.test(o.program));
-        if (list.length)
-            warnings.push(
-                `${list.length === 1 ? 'An embedded object' : `${n(list.length)} embedded objects`} (${list
-                    .slice(0, 3)
-                    .map((o) => o.target?.part?.name ?? o.target?.target ?? 'not in the file')
-                    .join(', ')}) ${list.length === 1 ? 'is' : 'are each'} ${what}.`
-            );
-    }
-    if (reader.controls.length)
-        warnings.push(
-            `It has ${plural(reader.controls.length, 'ActiveX control')}${reader.controls.some(Boolean) ? ` (${reader.controls.filter(Boolean).slice(0, 5).join(', ')})` : ''}: small programs Word starts when it shows them, after asking.`
-        );
+    warnings.push(...held.warnings);
     for (const { target } of reader.merged.slice(0, 5)) {
         const data = pkg.part(target)?.data;
         warnings.push(

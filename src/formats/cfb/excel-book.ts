@@ -124,7 +124,7 @@ export function formatNumber(v: number, format: string, from1904: boolean): stri
     const sections = format.split(';');
     const pattern = bare(sections[v < 0 && sections.length > 1 ? 1 : 0]);
     if (!pattern || pattern === 'general' || pattern === '@' || !Number.isFinite(v)) return plain();
-    if (/[dmyhs]/.test(pattern) && !/[0#?]{2}|[#?]/.test(pattern.replace(/s\.0+/, 's'))) return dateText(v, pattern, from1904) ?? plain();
+    if (/[dmyhs]/.test(pattern) && !/[0#?]{2}|[#?]/.test(pattern.replace(/s\]?\.0+/, 's'))) return dateText(v, pattern, from1904) ?? plain();
     const m = /[0#?][0#?,]*(?:\.([0#?]*))?(,*)(%?)/.exec(pattern);
     if (!m || /e[+-]|\//.test(pattern)) return plain();
     const places = m[1] ?? '';
@@ -149,8 +149,11 @@ function dateText(v: number, pattern: string, from1904: boolean): string | null 
     const seconds = Math.round((v - Math.floor(v)) * 86400);
     if (!day) {
         const total = Math.round(v * 86400);
+        // Counted up, rather than turning over at 60: [s] seconds, [mm]:ss minutes.
+        if (pattern.includes('[s')) return n(total);
         const hours = pattern.includes('[h') ? Math.floor(total / 3600) : Math.floor(seconds / 3600) % 24;
         const two = (x: number) => String(x).padStart(2, '0');
+        if (pattern.includes('[m')) return `${two(Math.floor(total / 60))}${/s/.test(pattern) ? `:${two(total % 60)}` : ''}`;
         return `${two(hours)}:${two(Math.floor(seconds / 60) % 60)}${/s/.test(pattern) ? `:${two(seconds % 60)}` : ''}`;
     }
     // Excel counts February 29, 1900, which never was, as Lotus 1-2-3 did: day 60. Days before it are one off.

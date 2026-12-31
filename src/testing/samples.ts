@@ -3231,6 +3231,124 @@ export function wordMacroSample(): Uint8Array {
     });
 }
 
+const EXCEL_TYPES = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+export interface ExcelSample {
+    sheets: { name: string; /** What's in the sheet's part. */ body: string; state?: string; macros?: boolean; uses?: { type: string; target: string; external?: boolean }[] }[];
+    strings?: string[];
+    /** Number formats and cell formats: what's in the styles' part. */
+    styles?: string;
+    /** What the workbook's part has after its sheets. */
+    book?: string;
+    /** Parts the workbook uses, after its sheets, strings and styles. */
+    parts?: { rel: string; name: string; data: string | Uint8Array; type?: string; uses?: { type: string; target: string; external?: boolean }[] }[];
+    /** Parts only a sheet uses. */
+    others?: { name: string; data: string | Uint8Array; uses?: { type: string; target: string; external?: boolean }[] }[];
+    type?: string;
+}
+/** An Excel workbook: its sheets are rId1 on, in order, then its text, its styles, and `parts`. */
+export function excelPackage({ sheets, strings = [], styles = '', book = '', parts = [], others = [], type = `${EXCEL_TYPES}sheet.main+xml` }: ExcelSample): Uint8Array {
+    const spaces = `xmlns="${OOXML}/spreadsheetml/2006/main" xmlns:r="${OOXML}/officeDocument/2006/relationships"`;
+    const spaced = (data: string | Uint8Array) => (typeof data === 'string' ? data.replace(/^<[\w:]+/, (tag) => `${tag} ${spaces}`) : data);
+    const sheetFile = (i: number) => (sheets[i].macros ? `macrosheets/sheet${i + 1}.xml` : `worksheets/sheet${i + 1}.xml`);
+    return officePackage(
+        [
+            {
+                name: 'xl/workbook.xml',
+                type,
+                data: `<workbook ${spaces}>${book.startsWith('<workbookPr') ? book.slice(0, book.indexOf('/>') + 2) : ''}<sheets>${sheets
+                    .map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="rId${i + 1}"/>`)
+                    .join('')}</sheets>${book.startsWith('<workbookPr') ? book.slice(book.indexOf('/>') + 2) : book}</workbook>`,
+            },
+            ...sheets.map((s, i) => ({
+                name: `xl/${sheetFile(i)}`,
+                type: s.macros ? 'application/vnd.ms-excel.macrosheet+xml' : `${EXCEL_TYPES}worksheet+xml`,
+                data: s.macros ? `<xm:macrosheet xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" ${spaces}>${s.body}</xm:macrosheet>` : `<worksheet ${spaces}>${s.body}</worksheet>`,
+            })),
+            { name: 'xl/sharedStrings.xml', type: `${EXCEL_TYPES}sharedStrings+xml`, data: `<sst ${spaces}>${strings.map((s) => `<si>${s.startsWith('<') ? s : `<t>${s}</t>`}</si>`).join('')}</sst>` },
+            { name: 'xl/styles.xml', type: `${EXCEL_TYPES}styles+xml`, data: `<styleSheet ${spaces}>${styles}</styleSheet>` },
+            ...parts.map((p) => ({ name: `xl/${p.name}`, type: p.type, data: spaced(p.data) })),
+            ...others.map((p) => ({ name: `xl/${p.name}`, data: spaced(p.data) })),
+        ],
+        {
+            '': [{ type: 'officeDocument', target: 'xl/workbook.xml' }],
+            'xl/workbook.xml': [
+                ...sheets.map((s, i) => ({ type: s.macros ? 'http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet' : 'worksheet', target: sheetFile(i) })),
+                { type: 'sharedStrings', target: 'sharedStrings.xml' },
+                { type: 'styles', target: 'styles.xml' },
+                ...parts.map((p) => ({ type: p.rel, target: p.name })),
+            ],
+            ...Object.fromEntries(sheets.flatMap((s, i) => (s.uses ? [[`xl/${sheetFile(i)}`, s.uses]] : []))),
+            ...Object.fromEntries([...parts, ...others].flatMap((p) => (p.uses ? [[`xl/${p.name}`, p.uses]] : []))),
+        }
+    );
+}
+
+/** The sample's styles: as it is, a date, money, a percentage. */
+const EXCEL_LOOKS =
+    '<numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>';
+
+/** The sample Excel workbook: text, numbers, dates and money, a formula shared down a column, one with no result saved, a name, a link, a comment, a picture, and a hidden sheet. */
+export function excelSample(): Uint8Array {
+    const text = (cell: string, i: number) => `<c r="${cell}" t="s"><v>${i}</v></c>`;
+    const line = (row: number, name: number, day: number, count: number, price: number, formula: string) =>
+        `<row r="${row}">${text(`A${row}`, name)}<c r="B${row}" s="1"><v>${day}</v></c><c r="C${row}"><v>${count}</v></c><c r="D${row}" s="2"><v>${price}</v></c><c r="E${row}" s="2">${formula}<v>${count * price}</v></c></row>`;
+    return excelPackage({
+        strings: ['Item', 'Day', 'Count', 'Price', 'Total', '<r><t>Blue</t></r><r><rPr><b/></rPr><t xml:space="preserve"> paper</t></r>', 'Ink', 'Pens', 'Tax', 'Hidden from the list of sheets'],
+        styles: EXCEL_LOOKS,
+        sheets: [
+            {
+                name: 'Orders',
+                body: `<cols><col min="6" max="6" width="9" hidden="1"/></cols><sheetData><row r="1">${['A1', 'B1', 'C1', 'D1', 'E1'].map(text).join('')}</row>${line(2, 5, 46386, 3, 12.5, '<f t="shared" ref="E2:E4" si="0">C2*$D2</f>')}${line(3, 6, 46387, 2, 8.25, '<f t="shared" si="0"/>')}${line(4, 7, 46388, 10, 1.5, '<f t="shared" si="0"/>')}<row r="6">${text('A6', 8)}<c r="D6" s="3"><f>Rates!B1</f><v>0.2</v></c><c r="E6" s="2"><f>SUM(E2:E4)*Tax</f><v>13.8</v></c><c r="F6"><f>E6&gt;10</f></c></row></sheetData><hyperlinks><hyperlink ref="A2" r:id="rId1"/></hyperlinks><drawing r:id="rId2"/>`,
+                uses: [
+                    { type: 'hyperlink', target: 'https://example.com/paper', external: true },
+                    { type: 'drawing', target: '../drawings/drawing1.xml' },
+                    { type: 'comments', target: '../comments1.xml' },
+                ],
+            },
+            { name: 'Rates', state: 'hidden', body: `<sheetData><row r="1">${text('A1', 9)}<c r="B1" s="3"><v>0.2</v></c></row></sheetData>` },
+        ],
+        book: '<definedNames><definedName name="Tax">Rates!$B$1</definedName></definedNames>',
+        others: [
+            {
+                name: 'comments1.xml',
+                data: '<comments><authors><author>Chimera</author></authors><commentList><comment ref="C4" authorId="0"><text><r><t>Enough for the year?</t></r></text></comment></commentList></comments>',
+            },
+            {
+                name: 'drawings/drawing1.xml',
+                data: `<xdr:wsDr xmlns:xdr="${OOXML}/drawingml/2006/spreadsheetDrawing" xmlns:a="${OOXML}/drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>6</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="609600" cy="609600"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1" descr="Colors blending"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`,
+                uses: [{ type: 'image', target: '../media/image1.png' }],
+            },
+            { name: 'media/image1.png', data: png(64, 64, (x, y) => [x * 4, y * 4, 255 - (x + y) * 2]) },
+        ],
+    });
+}
+
+/** A workbook made as ones to attack are: a sheet of Excel 4.0 macros only a macro can show, that runs when it's opened, and data asked of another program. */
+export function excelMacroSample(): Uint8Array {
+    return excelPackage({
+        type: 'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
+        strings: ['Enable content to see this workbook.'],
+        sheets: [
+            { name: 'Sheet1', body: '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2"><f>[1]!A0</f><v>0</v></c></row></sheetData>' },
+            {
+                name: 'Macro1',
+                state: 'veryHidden',
+                macros: true,
+                body: '<sheetData><row r="1"><c r="A1" t="b"><f>ALERT("This would have been a program")</f><v>0</v></c></row><row r="2"><c r="A2" t="b"><f>HALT()</f><v>0</v></c></row></sheetData>',
+            },
+        ],
+        book: '<externalReferences><externalReference r:id="rId5"/></externalReferences><definedNames><definedName name="_xlnm.Auto_Open" hidden="1">Macro1!$A$1</definedName></definedNames>',
+        parts: [
+            {
+                rel: 'externalLink',
+                name: 'externalLinks/externalLink1.xml',
+                type: `${EXCEL_TYPES}externalLink+xml`,
+                data: '<externalLink><ddeLink ddeService="example" ddeTopic="nothing"><ddeItems><ddeItem name="A0"/></ddeItems></ddeLink></externalLink>',
+            },
+        ],
+    });
+}
+
 /** A ZIP with the extra fields programs write: Info-ZIP's times and owners on Unix, Windows' times, a name in UTF-8, Android's alignment; and a symbolic link. */
 export function zipExtrasSample(): Uint8Array {
     // 1997-04-23 14:02:10 UTC, in seconds from 1970 and in 100-nanosecond steps from 1601.
@@ -6760,6 +6878,22 @@ export function samples(): Sample[] {
                 'Its template is on another computer (http://example.com/template.dotm), and Word fetches it when the document opens: a way to bring in macros that aren’t in the file (template injection).',
                 'An object in it is kept on another computer (http://example.com/page.html!), and Word fetches it when it’s shown or updated. An address like that, ending in “!” or starting with “mhtml:”, is how documents made Windows run a web page’s code (CVE-2021-40444, CVE-2022-30190).',
             ],
+        },
+        {
+            name: 'workbook.xlsx',
+            format: 'zip',
+            about: 'Excel workbook: text, dates, money, a formula shared by three cells, one with no result saved, a name, a link, a comment, a picture, a hidden sheet and a hidden column',
+            data: excelSample(),
+        },
+        {
+            name: 'macros.xlsm',
+            format: 'zip',
+            about: 'Excel workbook with a hidden sheet of Excel 4.0 macros that shows a message on opening, and a formula that asks another program for data (one that doesn’t exist)',
+            data: excelMacroSample(),
+            warnings: [
+                'It has Excel 4.0 macros, on “Macro1” (hidden): macros kept as a sheet of formulas, from before Visual Basic. Its name “Auto_Open” makes them run by themselves, if Excel is allowed to. Malware uses them because fewer security tools look at them.',
+            ],
+            alerts: ['Its formulas ask another program for data (DDE: “example|nothing”): Excel starts the program it names, after asking, and workbooks have used it to run commands.'],
         },
         { name: 'drawing.shg', format: 'shg', about: 'Windows Help picture: a metafile, with a hotspot that opens a popup', data: helpDrawing() },
         {

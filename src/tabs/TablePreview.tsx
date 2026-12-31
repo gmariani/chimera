@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Button, ButtonGroup, Form, Table } from 'react-bootstrap';
 import type { TableColumn, TableRow } from '../core/types';
+import { ScrollArea } from '../components/ScrollArea';
 import { Muted } from '../components/ui';
 
 const PAGE = 500;
@@ -13,12 +14,15 @@ export function TablePreview({
     columns,
     groups,
     rows,
+    sheet,
     onOpenName,
     onShowPlace,
 }: {
     columns: TableColumn[];
     groups: string[];
     rows: TableRow[];
+    /** A spreadsheet's cells. */
+    sheet?: boolean;
     onOpenName?: (names: string[]) => Promise<boolean>;
     /** Shows these bytes in the Structure view: what a cell with a place does when it's picked. */
     onShowPlace?: (place: { offset: number; length: number }) => void;
@@ -66,7 +70,7 @@ export function TablePreview({
                 <Form.Control size='sm' className='ms-auto' style={{ maxWidth: '16rem' }} placeholder='Filter' value={filter} onChange={(e) => setFilter(e.target.value)} />
             </div>
             {missing && <div className='small text-warning mb-2'>{missing} isn't in the files in use. Add the archive that has it (Files in use, top right) and try again.</div>}
-            <div className='table-responsive'>
+            <ScrollArea label={sheet ? `Cells of ${groups[0]}` : (groups[0] ?? 'Table')} sheet={sheet}>
                 <Table size='sm' hover className='small contents-table'>
                     <thead>
                         <tr>
@@ -117,9 +121,9 @@ export function TablePreview({
                         ))}
                     </tbody>
                 </Table>
-            </div>
+            </ScrollArea>
             {visible.length > shown && (
-                <Button size='sm' variant='outline-light' onClick={() => setShown((n) => n + PAGE)}>
+                <Button size='sm' variant='outline-light' className='mt-2' onClick={() => setShown((n) => n + PAGE)}>
                     Show {Math.min(PAGE, visible.length - shown)} more of {visible.length - shown}
                 </Button>
             )}

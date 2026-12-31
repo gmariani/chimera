@@ -69,11 +69,17 @@ function decoded(data: Uint8Array): string {
     }
 }
 
-export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, string>> = {}): XmlDocument {
+/** Elements to hand over one at a time as each ends, rather than keep: a big sheet's rows. */
+export interface EachXml {
+    name: string;
+    use(node: XmlNode): void;
+}
+
+export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, string>> = {}, each?: EachXml): XmlDocument {
     const text = decoded(data);
     const result: XmlDocument = { root: null, problem: null, doctype: false };
     /** The elements open here, with the name each was opened by and the namespaces in force in it. */
-    const open: { node: XmlNode; tag: string; spaces: Map<string, string> }[] = [];
+    const open: { node: XmlNode; tag: string; spaces: Map<string, string>; before: number }[] = [];
     let nodes = 0;
     let at = 0;
 
@@ -81,6 +87,13 @@ export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, str
         let count = 1;
         for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) count++;
         return count.toLocaleString('en-US');
+    };
+    /** An element has ended: one that's to be handed over is, and what it took is free again. */
+    const ended = (node: XmlNode, before: number) => {
+        if (!each || node.name !== each.name) return;
+        open[open.length - 1]?.node.children.pop();
+        nodes = before;
+        each.use(node);
     };
     const until = (end: string, from: number, what: string) => {
         const i = text.indexOf(end, from);
@@ -158,6 +171,7 @@ export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, str
                 const last = open.pop();
                 if (last?.tag !== closed) throw new Malformed(last ? `“${last.tag.slice(0, 80)}” is ended by “${closed.slice(0, 80)}”` : `“${closed.slice(0, 80)}” ends without having started`);
                 at++;
+                ended(last.node, last.before);
             } else {
                 at++;
                 const started = name();
@@ -195,6 +209,7 @@ export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, str
                     for (const [key, value] of raw) list[named(key, spaces, true)] = value;
                     attributes = list;
                 }
+                const before = nodes;
                 count();
                 const node: XmlNode = { name: named(started, spaces), attributes, children: [] };
                 const inside = open[open.length - 1];
@@ -204,10 +219,11 @@ export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, str
                 if (text[at] === '/') {
                     if (text[at + 1] !== '>') throw new Malformed(`the tag “${started.slice(0, 80)}” isn’t closed`);
                     at += 2;
+                    ended(node, before);
                 } else {
                     at++;
                     if (open.length >= MOST_NESTED) throw new Malformed(`its elements are nested more than ${MOST_NESTED.toLocaleString('en-US')} deep`);
-                    open.push({ node, tag: started, spaces });
+                    open.push({ node, tag: started, spaces, before });
                 }
             }
         }
@@ -216,6 +232,13 @@ export function parseXml(data: Uint8Array, prefixes: Readonly<Record<string, str
     } catch (e) {
         if (!(e instanceof Malformed)) throw e;
         result.problem = `${e.message} (line ${line()})`;
+        // The one it stopped in the middle of, as far as it goes.
+        const cut = each && open.find((o) => o.node.name === each.name);
+        if (cut) {
+            const inside = open[open.indexOf(cut) - 1]?.node.children;
+            if (inside?.[inside.length - 1] === cut.node) inside.pop();
+            each.use(cut.node);
+        }
     }
     return result;
 }

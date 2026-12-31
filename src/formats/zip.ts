@@ -423,7 +423,8 @@ const parser: FormatParser = {
             try {
                 budget.take(item.size);
                 const limit = Math.min(item.size, MAX_BYTES);
-                out = unpack(item, packed, limit);
+                // Nothing at all, though Deflate has an end even for nothing: how some programs write folders.
+                out = item.packed === 0 && item.size === 0 ? new Uint8Array(0) : unpack(item, packed, limit);
             } catch (e) {
                 if (e instanceof TooBig && e.message.includes('Its files, unpacked')) {
                     overBudget = true;

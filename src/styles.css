@@ -1205,6 +1205,113 @@ html {
     white-space: nowrap;
 }
 
+/* Tables that can be wider than the page: a scrollbar that's always seen, and a fade at an edge with more past it. */
+.scroll-area-frame {
+    position: relative;
+}
+.scroll-area-box {
+    overflow: auto;
+}
+.scroll-area-box > .table {
+    margin-bottom: 0;
+}
+.scroll-area-box::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+}
+.scroll-area-box::-webkit-scrollbar-track,
+.scroll-area-box::-webkit-scrollbar-corner {
+    background: var(--bp-deep);
+}
+.scroll-area-box::-webkit-scrollbar-thumb {
+    background: rgba(var(--bp-line-rgb), 0.55);
+    border: 3px solid var(--bp-deep);
+}
+.scroll-area-box::-webkit-scrollbar-thumb:hover {
+    background: var(--bp-accent);
+}
+/* Firefox. Chromium takes these too, and then hides the bar where the system does. */
+@supports not selector(::-webkit-scrollbar) {
+    .scroll-area-box {
+        scrollbar-color: rgba(var(--bp-line-rgb), 0.55) var(--bp-deep);
+    }
+}
+.scroll-area-frame::before,
+.scroll-area-frame::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: var(--bar-bottom, 0);
+    width: 2.5rem;
+    z-index: 3;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--bp-ease);
+}
+.scroll-area-frame::before {
+    left: 0;
+    background: linear-gradient(to right, var(--bp-deep), transparent);
+}
+.scroll-area-frame::after {
+    right: var(--bar-right, 0);
+    background: linear-gradient(to left, var(--bp-deep), transparent);
+}
+.has-left > .scroll-area-frame::before,
+.has-right > .scroll-area-frame::after {
+    opacity: 0.85;
+}
+
+/* A spreadsheet's cells: a sheet of their own, raised a little from the page, its headings and row numbers staying put. */
+.scroll-area--sheet .scroll-area-frame {
+    border: 1px solid var(--bp-rule-strong);
+}
+.scroll-area--sheet .scroll-area-box {
+    max-height: 75vh;
+    background: var(--bp-panel);
+}
+.scroll-area--sheet .table {
+    --bs-table-bg: transparent;
+    /* Borders that belong to one cell each, so they go along with the ones that stay put. */
+    border-collapse: separate;
+    border-spacing: 0;
+    width: max-content;
+    min-width: 100%;
+}
+.scroll-area--sheet .table > :not(caption) > * > * {
+    padding: 0.3rem 0.6rem;
+    border-width: 0 1px 1px 0;
+    border-style: solid;
+    border-color: rgba(var(--bp-line-rgb), 0.14);
+}
+.scroll-area--sheet td {
+    min-width: 4rem;
+    max-width: 24rem;
+    /* Only what's longer than the cell can be is broken: a number in two pieces reads as two. */
+    overflow-wrap: break-word;
+}
+.scroll-area--sheet thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bp-deep);
+}
+.scroll-area--sheet :is(th, td):first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    width: 1%;
+    min-width: 0;
+    background: var(--bp-deep);
+    color: var(--bs-secondary-color);
+}
+.scroll-area--sheet thead th:first-child {
+    z-index: 4;
+}
+/* The row numbers stay put at the left: what's out of view goes under them, so the fade starts there too. */
+.scroll-area--sheet > .scroll-area-frame::before {
+    display: none;
+}
+
 .entry-name {
     font-weight: 500;
     text-align: start;

@@ -97,6 +97,10 @@ describe('Excel’s values', () => {
         expect(formatNumber(60, 'm/d/yy', false)).toBe('1900-02-29');
         expect(formatNumber(61, 'm/d/yy', false)).toBe('1900-03-01');
         expect(formatNumber(0.5625, 'h:mm', false)).toBe('13:30');
+        // Counted up past a day, an hour, a minute: as LibreOffice shows them.
+        expect(formatNumber(1.5, '[h]:mm:ss', false)).toBe('36:00:00');
+        expect(formatNumber(0.0625, '[mm]:ss', false)).toBe('90:00');
+        expect(formatNumber(3.1415927, '[ss].00', false)).toBe('271,434');
         expect(formatNumber(0.1234, '0.0%', false)).toBe('12.3%');
         expect(formatNumber(-1234567.891, '#,##0.00', false)).toBe('-1,234,567.89');
     });

@@ -1,4 +1,4 @@
-import type { FormatParser, Preview } from '../core/types';
+import type { DrawingPreview, FormatParser, Preview } from '../core/types';
 import bmp from './bmp';
 import gif from './gif';
 import gzip from './gzip';
@@ -48,4 +48,18 @@ export function unpackedMetafile(data: Uint8Array): Uint8Array {
     } catch {
         return data;
     }
+}
+
+/** A picture of any kind that's drawn here: its pixels, or a metafile's drawing. */
+export interface DrawnPicture {
+    width: number;
+    height: number;
+    rgba?: Uint8Array;
+    drawing?: DrawingPreview;
+}
+
+export function drawPicture(data: Uint8Array, drawer: MetafileDrawer): DrawnPicture | null {
+    const bytes = unpackedMetafile(data);
+    const drawing = drawer.draw(bytes);
+    return drawing ? { width: drawing.width, height: drawing.height, drawing } : decodePicture(bytes, drawer);
 }

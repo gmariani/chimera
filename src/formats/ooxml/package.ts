@@ -1,4 +1,4 @@
-import { child, elements, parseXml, textIn, type XmlNode } from '../../core/xml';
+import { child, type EachXml, elements, parseXml, textIn, type XmlNode } from '../../core/xml';
 
 /**
  * The package a new Office file is: a ZIP of parts, each with a type ([Content_Types].xml says which) and with
@@ -24,6 +24,15 @@ const NAMESPACES: Record<string, string> = {
     'http://purl.oclc.org/ooxml/officeDocument/relationships': 'r',
     'http://schemas.openxmlformats.org/wordprocessingml/2006/main': 'w',
     'http://purl.oclc.org/ooxml/wordprocessingml/main': 'w',
+    'http://schemas.openxmlformats.org/spreadsheetml/2006/main': 'x',
+    'http://purl.oclc.org/ooxml/spreadsheetml/main': 'x',
+    // Office 2007's beta.
+    'http://schemas.microsoft.com/office/excel/2006/2': 'x',
+    'http://schemas.microsoft.com/office/excel/2006/main': 'xm',
+    'http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac': 'x15ac',
+    'http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments': 'tc',
+    'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing': 'xdr',
+    'http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing': 'xdr',
     'http://schemas.openxmlformats.org/drawingml/2006/main': 'a',
     'http://purl.oclc.org/ooxml/drawingml/main': 'a',
     'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing': 'wp',
@@ -117,13 +126,26 @@ export class Package {
         if (!file) return null;
         const kept = this.trees.get(file.name);
         if (kept !== undefined) return kept;
-        const { root, problem, doctype } = parseXml(file.data, NAMESPACES);
+        const root = this.read(file);
+        this.trees.set(file.name, root);
+        return root;
+    }
+
+    /**
+     * A part's XML without its elements of one kind, which are handed over one at a time instead, however many there are.
+     * Nothing is kept: what's wrong with the part is said each time it's read.
+     */
+    each(file: PackageFile, name: string, use: EachXml['use']): XmlNode | null {
+        return this.read(file, { name, use });
+    }
+
+    private read(file: PackageFile, each?: EachXml): XmlNode | null {
+        const { root, problem, doctype } = parseXml(file.data, NAMESPACES, each);
         if (doctype)
             this.problems.push(
                 `${file.name} has a document type declaration, which these files can’t have: Office refuses them, because one can make a program fetch other files, or run out of memory. It’s passed over here.`
             );
         if (problem) this.problems.push(`${file.name} isn’t well-formed XML: ${problem}. Office would call the file damaged; what comes before that is read here.`);
-        this.trees.set(file.name, root);
         return root;
     }
 
