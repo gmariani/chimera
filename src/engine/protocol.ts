@@ -36,6 +36,8 @@ export type Request =
           name: string | null;
           shownName: string;
           as?: string;
+          /** The password the user gave for it. */
+          password?: string;
           hint?: string;
           near?: string;
           /** The files beside it in the archive it came from, looked in first for the files it uses. */
@@ -84,6 +86,7 @@ export interface WireInspection {
     wanted?: string;
     links?: Link[];
     warnings: string[];
+    locked?: { why: string; wrong?: boolean };
     checks: Check[];
     alternatives: string[];
 }

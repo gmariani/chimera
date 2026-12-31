@@ -132,6 +132,9 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `macros.xlsm` | Excel workbook with a hidden sheet of Excel 4.0 macros that shows a message on opening, and a formula that asks another program for data (one that doesn’t exist) | 5,499 bytes |
 | `presentation.pptx` | PowerPoint presentation: text in lists, shapes and a group of them, a table, a picture cut round and turned, a link, a jump, notes, a comment, sections and a hidden slide | 39,100 bytes |
 | `charts.pptx` | PowerPoint presentation with charts: columns with a line on an axis of its own, a pie, points with a trend, and a waterfall (Office 2016 on) | 27,268 bytes |
+| `binary.xlsb` | Excel binary workbook: the same orders as workbook.xlsx, kept as records rather than XML, with its formulas, a name, a link, a comment and a hidden sheet | 5,943 bytes |
+| `locked.docx` | Word document encrypted with a password, “chimera”, the way Office 2010 and later do it (agile encryption) | 7,680 bytes |
+| `velvet.xlsx` | Excel workbook encrypted with the password built into Excel, the way Office 2007 does it (standard encryption): it opens without asking | 26,624 bytes |
 | `charts.xlsx` | Excel workbook with a chart that has no copy of its values, only the cells they’re in | 7,945 bytes |
 | `hover.ppsx` | PowerPoint show that starts a program (Notepad) when the mouse passes over its text | 12,121 bytes |
 | `drawing.shg` | Windows Help picture: a metafile, with a hotspot that opens a popup | 728 bytes |

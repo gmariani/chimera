@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { aesCbcDecrypt, aesCbcEncrypt, aesEncryptBlock } from './aes';
+import { aesCbcDecrypt, aesCbcEncrypt, aesEcbDecrypt, aesEncryptBlock } from './aes';
+import { hmac } from './hmac';
 import { md5 } from './md5';
 import { rc4 } from './rc4';
 import { sha256, sha384, sha512 } from './sha2';
@@ -91,5 +92,31 @@ describe('SHA-2', () => {
             ] as const)
                 expect(hex(fn(data)), `${name} of ${length} bytes`).toBe(createHash(name).update(data).digest('hex'));
         }
+    });
+});
+
+describe('AES, each block by itself (ECB)', () => {
+    // NIST SP 800-38A, F.1.2 and F.1.6.
+    const plain = '6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710';
+    it.each([
+        ['2b7e151628aed2a6abf7158809cf4f3c', '3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4'],
+        [
+            '603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4',
+            'f3eed1bdb5d2a03c064b5a7e3db181f8591ccb10d410ed26dc5ba74a31362870b6ed21b99ca6f4f9f153e7b1beafed1d23304b7a39f9f3ff067d8d8f9e24ecc7',
+        ],
+    ])('decrypts SP 800-38A’s example with the key %s, and leaves out part of a block', (key, cipher) => {
+        expect(hex(aesEcbDecrypt(unhex(key), unhex(`${cipher}00112233`)))).toBe(plain);
+    });
+});
+
+describe('HMAC', () => {
+    // RFC 2202 and RFC 4231, test cases 2, and 6: a key longer than a block.
+    it('gives what RFC 2202 and RFC 4231 do', () => {
+        const what = ascii('what do ya want for nothing?');
+        expect(hex(hmac(md5, 64, ascii('Jefe'), what))).toBe('750c783e6ab0b503eaa86e310a5db738');
+        expect(hex(hmac(sha256, 64, ascii('Jefe'), what))).toBe('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+        expect(hex(hmac(sha512, 128, ascii('Jefe'), what))).toBe('164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737');
+        const long = ascii('Test Using Larger Than Block-Size Key - Hash Key First');
+        expect(hex(hmac(sha256, 64, new Uint8Array(131).fill(0xaa), long))).toBe('60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54');
     });
 });

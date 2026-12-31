@@ -120,7 +120,7 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
                 const find = (name: string) => [...beside.filter((b) => b.name === name.toLowerCase()).map((b) => ({ data: resolve(b.data), source: besideSource })), ...library.find(name, r.near)];
                 const found = await inspect(
                     data,
-                    { name: r.name, names: library.names, find, inside: r.inside && { ...r.inside, data: resolve(r.inside.data) } },
+                    { name: r.name, names: library.names, password: r.password, find, inside: r.inside && { ...r.inside, data: resolve(r.inside.data) } },
                     { as: r.as, hint: r.hint, shownName: r.shownName }
                 );
                 const { entries, preview, ...parsed } = found.parsed;

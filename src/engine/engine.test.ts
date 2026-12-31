@@ -61,6 +61,19 @@ describe('the parsing engine', () => {
         expect('rgba' in f && [...f.rgba]).toEqual([255, 255, 255, 255]);
     });
 
+    it('passes a password on to the worker, and brings back whether it’s needed or wrong', async () => {
+        const { compoundFile, wordDocument } = await import('../testing/samples');
+        const { encryptAgile } = await import('../formats/cfb/office-crypt.test-util');
+        const data = compoundFile(encryptAgile(wordDocument({ body: '<w:p><w:r><w:t>Inside.</w:t></w:r></w:p>' }), 'right', { spins: 10 }));
+        const engine = new Engine(local());
+        const open = async (password?: string) => (await engine.inspect(data, { name: 'a.docx', shownName: 'a.docx', password })).parsed;
+        expect((await open()).locked).toEqual({ why: expect.stringContaining('encrypted') });
+        expect((await open('wrong')).locked).toMatchObject({ wrong: true });
+        const opened = await open('right');
+        expect(opened.locked).toBeUndefined();
+        expect(opened.title).toBe('Word document (.docx), encrypted');
+    });
+
     it('sends bytes once, and files inside as places in them', async () => {
         const log: FromPage[] = [];
         const engine = new Engine(local(log));

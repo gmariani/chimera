@@ -145,3 +145,11 @@ export function aesCbcEncrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array)
 export function aesEncryptBlock(key: Uint8Array, data: Uint8Array): Uint8Array {
     return aesCbcEncrypt(key, new Uint8Array(16), data.subarray(0, 16));
 }
+
+/** Decrypts whole 16-byte blocks each by itself (ECB mode), as Office 2007 encrypts its files: what's left of a last partial block is ignored. */
+export function aesEcbDecrypt(key: Uint8Array, data: Uint8Array): Uint8Array {
+    const { rounds, decrypt } = schedule(key);
+    const out = new Uint8Array(data.length - (data.length % 16));
+    for (let at = 0; at < out.length; at += 16) block(decrypt, rounds, TD, INV_SBOX, true, data, at, out, at);
+    return out;
+}

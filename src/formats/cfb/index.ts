@@ -5,6 +5,7 @@ import type { Entry, Field, FormatParser, ParseContext, Parsed, Preview } from '
 import { detect } from '../index';
 import { MetafileDrawer } from '../metafile/inside';
 import { readWorkbook, type Workbook, workbookEntries, workbookPreviews, workbookSummary } from './excel';
+import { ENCRYPTED_NAMES, type Encrypted, isEncryptedOffice, readEncrypted } from './encrypted';
 import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
 import { isOleStream, readOleStream } from './ole-fields';
 import { type Piece, place } from './place';
@@ -31,6 +32,9 @@ import { readWordStructure } from './word-layout';
  *
  * Every chain is followed only as far as the file goes, and a sector claimed twice ends the chain that comes second:
  * a file can loop its chains, or point two streams at one place, to hide one.
+ *
+ * A Word, Excel or PowerPoint document from 2007 on is a ZIP, but one with a password is encrypted whole into a compound
+ * file: see encrypted.ts.
  *
  * See [MS-CFB], "Compound File Binary File Format" (https://learn.microsoft.com/openspecs/windows_protocols/ms-cfb).
  */
@@ -459,6 +463,17 @@ const parser = {
                 shows.set(e.path, { items: drawings, entries: o.files.map((f) => ({ name: f.name, label: f.name ?? 'object', offset: f.at, size: f.data.length, data: f.data, format: f.format })) });
         }
 
+        // A newer Office document, encrypted whole. Opening one of its streams by itself needs only what the streams are.
+        let encrypted: Encrypted | null = null;
+        if (!inside && isEncryptedOffice(byPath)) {
+            encrypted = readEncrypted(byPath, context, !!views);
+            for (const [path, layout] of encrypted.layouts) layouts.set(path, layout);
+            summary.push(...encrypted.summary);
+            warnings.push(...encrypted.warnings);
+            const from = byName.get(encrypted.from);
+            readable.push(...encrypted.entries.map((x) => ({ ...x, offset: from ? placeOf(from, 0) : 0 })));
+        }
+
         const ext = context.name?.includes('.') ? context.name.split('.').pop()!.toLowerCase() : '';
         const wordStream = byPath.get('WordDocument');
         let word: WordText | null = null;
@@ -523,7 +538,7 @@ const parser = {
 
         // Presentations: the file's own, and any embedded in it.
         let deck: Presentation | null = null;
-        const alerts: string[] = [];
+        const alerts: string[] = [...(encrypted?.alerts ?? [])];
         const deckMacros: Preview[] = [];
         for (const [e, s] of streams) {
             if (!e.reached || !isRead(e) || e.name !== 'PowerPoint Document') continue;
@@ -879,7 +894,8 @@ const parser = {
             ? `Word ${word.template ? 'template' : 'document'} (${word.version})`
             : save
               ? 'Saved game (Tiberian Sun, Red Alert 2)'
-              : (CLASSES[root.clsid] ??
+              : (encrypted?.title ??
+                CLASSES[root.clsid] ??
                 (byPath.has('Workbook') || byPath.has('Book')
                     ? 'Excel workbook'
                     : byPath.has('PowerPoint Document')
@@ -905,6 +921,7 @@ const parser = {
         };
         const items: { title: string; preview: Preview }[] = [];
         if (word && word.text !== null) items.push({ title: 'Text', preview: { kind: 'text', text: word.text } });
+        if (encrypted) items.push(...encrypted.items);
         if (workbook) items.push(...workbookPreviews(workbook));
         if (deck?.text) items.push({ title: 'Slides’ text', preview: { kind: 'text', text: deck.text } });
         for (const p of deckMacros) if (p.kind === 'stack') items.push(...p.items);
@@ -912,7 +929,18 @@ const parser = {
         for (const s of withCode) items.push({ title: `Macros: ${s.module.name}`, preview: { kind: 'text', text: s.text.replace(/\r\n?/g, '\n') } });
         items.push({ title: 'Streams', preview: table });
         const preview: Preview = items.length > 1 ? { kind: 'stack', items } : table;
-        return { title, summary, fields, preview, entries: [...readable, ...list], end, warnings, alerts };
+        return {
+            title,
+            summary,
+            fields,
+            preview,
+            entries: [...readable, ...list],
+            end,
+            warnings,
+            alerts,
+            ...(encrypted ? { alsoNamed: ENCRYPTED_NAMES } : {}),
+            ...(encrypted?.locked ? { locked: encrypted.locked } : {}),
+        };
     },
 } satisfies FormatParser;
 

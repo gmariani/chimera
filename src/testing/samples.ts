@@ -20,6 +20,8 @@ import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { vorbisSetupPacket } from '../formats/ogg/setup.test-util.ts';
+import { cell, formula, part as binaryPart, ptg, rec, shared, shares, w16, w32, w8, wf64, wide } from '../formats/ooxml/excel-binary.test-util.ts';
+import { encryptAgile, encryptStandard } from '../formats/cfb/office-crypt.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
 export interface Sample {
@@ -3344,6 +3346,138 @@ export function excelMacroSample(): Uint8Array {
                 name: 'externalLinks/externalLink1.xml',
                 type: `${EXCEL_TYPES}externalLink+xml`,
                 data: '<externalLink><ddeLink ddeService="example" ddeTopic="nothing"><ddeItems><ddeItem name="A0"/></ddeItems></ddeLink></externalLink>',
+            },
+        ],
+    });
+}
+
+export interface BinarySample {
+    /** Each sheet's records, between those that start and end it. */
+    sheets: { name: string; state?: 0 | 1 | 2; records: number[][]; uses?: { type: string; target: string; external?: boolean }[] }[];
+    /** The workbook's records after its sheets. */
+    book?: number[][];
+    /** The shared text, plain or a record's values. */
+    strings?: (string | number[])[];
+    styles?: number[][];
+    parts?: { rel: string; name: string; data: Uint8Array; type: string; uses?: { type: string; target: string; external?: boolean }[] }[];
+    /** Parts only a sheet uses. */
+    others?: { name: string; data: Uint8Array; type: string }[];
+}
+/** An Excel binary workbook: as excelPackage's, its sheets are rId1 on, then its text, its styles, and `parts`. */
+export function binaryPackage({ sheets, book = [], strings = [], styles = [], parts = [], others = [] }: BinarySample): Uint8Array {
+    const type = (kind: string) => `application/vnd.ms-excel.${kind}`;
+    return officePackage(
+        [
+            {
+                name: 'xl/workbook.bin',
+                type: type('sheet.binary.macroEnabled.main'),
+                data: binaryPart(rec(131), rec(143), ...sheets.map((s, i) => rec(156, w32(s.state ?? 0, i + 1), wide(`rId${i + 1}`), wide(s.name))), rec(144), ...book, rec(132)),
+            },
+            ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.bin`, type: type('worksheet'), data: binaryPart(rec(129), ...s.records, rec(130)) })),
+            {
+                name: 'xl/sharedStrings.bin',
+                type: type('sharedStrings'),
+                data: binaryPart(rec(159, w32(strings.length, strings.length)), ...strings.map((s) => rec(19, typeof s === 'string' ? [0, ...wide(s)] : s)), rec(160)),
+            },
+            { name: 'xl/styles.bin', type: type('styles'), data: binaryPart(rec(278), ...styles, rec(279)) },
+            ...parts.map((p) => ({ name: `xl/${p.name}`, type: p.type, data: p.data })),
+            ...others.map((p) => ({ name: `xl/${p.name}`, type: p.type, data: p.data })),
+        ],
+        {
+            '': [{ type: 'officeDocument', target: 'xl/workbook.bin' }],
+            'xl/workbook.bin': [
+                ...sheets.map((_, i) => ({ type: 'worksheet', target: `worksheets/sheet${i + 1}.bin` })),
+                { type: 'sharedStrings', target: 'sharedStrings.bin' },
+                { type: 'styles', target: 'styles.bin' },
+                ...parts.map((p) => ({ type: p.rel, target: p.name })),
+            ],
+            ...Object.fromEntries(sheets.flatMap((s, i) => (s.uses ? [[`xl/worksheets/sheet${i + 1}.bin`, s.uses]] : []))),
+            ...Object.fromEntries(parts.flatMap((p) => (p.uses ? [[`xl/${p.name}`, p.uses]] : []))),
+        }
+    );
+}
+
+/** The sample's styles, as EXCEL_LOOKS has them: as it is, a date, money, a percentage. */
+export const BINARY_LOOKS = (() => {
+    const font = (weight: number) => rec(43, w16(220, 0, weight, 0), w8(0, 2, 0, 0), w8(1, 0x40, 0, 0, 0, 0, 0, 0), w8(0), wide('Calibri'));
+    const fill = (pattern: number) => rec(45, w32(pattern), w8(3, 0x40, 0, 0, 0, 0, 0, 0xff), w8(3, 0x41, 0, 0, 0xff, 0xff, 0xff, 0xff), new Array<number>(48).fill(0));
+    const format = (parent: number, number: number) => rec(47, w16(parent, number, 0, 0, 0), w8(0, 0), w16(0x1010, number ? 1 : 0));
+    const side = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    return [
+        ...[rec(615, w32(1)), rec(44, w16(164), wide('"$"#,##0.00')), rec(616)],
+        ...[rec(611, w32(2)), font(400), font(700), rec(612)],
+        ...[rec(603, w32(2)), fill(0), fill(17), rec(604)],
+        ...[rec(613, w32(1)), rec(46, [0], side, side, side, side, side), rec(614)],
+        ...[rec(626, w32(1)), format(0xffff, 0), rec(627)],
+        ...[rec(617, w32(4)), ...[0, 14, 164, 9].map((f) => format(0, f)), rec(618)],
+        ...[rec(619, w32(1)), rec(48, w32(0), w16(1), w8(0, 0xff), wide('Normal')), rec(620)],
+    ];
+})();
+
+/** The sample Excel binary workbook: what's in excelSample's sheets, as records. */
+export function excelBinarySample(): Uint8Array {
+    const line = (row: number, name: number, day: number, count: number, price: number) => [
+        cell.row(row),
+        cell.text(0, name),
+        cell.whole(1, day, 1),
+        cell.whole(2, count),
+        cell.number(3, price, 2),
+        cell.formula(4, count * price, shares(1, 4), 2),
+    ];
+    const [first, ...others] = [line(1, 5, 46386, 3, 12.5), line(2, 6, 46387, 2, 8.25), line(3, 7, 46388, 10, 1.5)];
+    // The sheet, a cell, and what's new about it: that it's on another sheet from the one before, for each formula.
+    const chain = (sheet: number, row: number, col: number) => rec(63, w32(sheet, row, col), w8(0));
+    return binaryPackage({
+        strings: ['Item', 'Day', 'Count', 'Price', 'Total', [1, ...wide('Blue paper'), ...w32(1), ...w16(4, 1)], 'Ink', 'Pens', 'Tax', 'Hidden from the list of sheets'],
+        styles: BINARY_LOOKS,
+        sheets: [
+            {
+                name: 'Orders',
+                records: [
+                    rec(148, w32(0, 5, 0, 5)),
+                    rec(390),
+                    rec(60, w32(5, 5, 9 * 256, 0), w16(1)),
+                    rec(391),
+                    rec(145),
+                    cell.row(0),
+                    ...[0, 1, 2, 3, 4].map((i) => cell.text(i, i)),
+                    ...first,
+                    shared(1, 3, 4, 4, [...ptg.off(0, -2), 0x4c, ...w32(0), ...w16(3 | 0x8000), ...ptg.times]),
+                    ...others.flat(),
+                    cell.row(5),
+                    cell.text(0, 8),
+                    cell.formula(3, 0.2, formula(ptg.sheet(0, 0, 1)), 3),
+                    cell.formula(4, 13.8, formula([...ptg.range(1, 3, 4, 4), ...ptg.funcOf(1, 4), ...ptg.name(1), ...ptg.times]), 2),
+                    cell.formulaTrue(5, formula([...ptg.cell(5, 4), ...ptg.int(10), ...ptg.more])),
+                    rec(146),
+                    rec(494, w32(1, 1, 0, 0), wide('rId1'), wide(''), wide('Where it’s from'), wide('')),
+                    rec(476, ...[0.7, 0.7, 0.75, 0.75, 0.3, 0.3].map(wf64)),
+                ],
+                uses: [
+                    { type: 'hyperlink', target: 'https://example.com/paper', external: true },
+                    { type: 'comments', target: '../comments1.bin' },
+                ],
+            },
+            { name: 'Rates', state: 1, records: [rec(148, w32(0, 0, 0, 1)), rec(145), cell.row(0), cell.text(0, 9), cell.number(1, 0.2, 3), rec(146)] },
+        ],
+        book: [...[rec(353), rec(357), rec(362, w32(1, 0, 1, 1)), rec(354)], rec(39, w32(0), w8(0), w32(0xffffffff), wide('Tax'), formula([0x3a, ...w16(0), ...w32(0), ...w16(1)]), w32(0xffffffff))],
+        parts: [
+            {
+                rel: 'calcChain',
+                name: 'calcChain.bin',
+                type: 'application/vnd.ms-excel.calcChain',
+                data: binaryPart(rec(528), ...[1, 2, 3].map((row) => chain(1, row, 4)), chain(1, 5, 3), chain(1, 5, 4), chain(1, 5, 5), rec(529)),
+            },
+        ],
+        others: [
+            {
+                name: 'comments1.bin',
+                type: 'application/vnd.ms-excel.comments',
+                data: binaryPart(
+                    ...[rec(628), rec(630), rec(632, wide('Chimera')), rec(631), rec(633)],
+                    ...[rec(635, w32(0, 3, 3, 2, 2), new Array<number>(16).fill(0)), rec(637, [0], wide('Enough for the year?')), rec(636)],
+                    ...[rec(634), rec(629)]
+                ),
             },
         ],
     });
@@ -7261,6 +7395,27 @@ export function samples(): Sample[] {
             format: 'zip',
             about: 'PowerPoint presentation with charts: columns with a line on an axis of its own, a pie, points with a trend, and a waterfall (Office 2016 on)',
             data: chartDeckSample(),
+        },
+        {
+            name: 'binary.xlsb',
+            format: 'zip',
+            about: 'Excel binary workbook: the same orders as workbook.xlsx, kept as records rather than XML, with its formulas, a name, a link, a comment and a hidden sheet',
+            data: excelBinarySample(),
+        },
+        {
+            name: 'locked.docx',
+            format: 'cfb',
+            about: 'Word document encrypted with a password, “chimera”, the way Office 2010 and later do it (agile encryption)',
+            data: compoundFile(encryptAgile(wordDocument({ body: '<w:p><w:r><w:t>You found the password.</w:t></w:r></w:p>' }), 'chimera', { spins: 10_000 })),
+        },
+        {
+            name: 'velvet.xlsx',
+            format: 'cfb',
+            about: 'Excel workbook encrypted with the password built into Excel, the way Office 2007 does it (standard encryption): it opens without asking',
+            data: compoundFile(encryptStandard(excelSample(), 'VelvetSweatshop')),
+            alerts: [
+                'It’s encrypted with the password built into Excel, “VelvetSweatshop”: Excel opens it without asking for one, but a scanner that doesn’t try it sees only encrypted bytes. Malware is hidden this way. What’s inside is shown here, decrypted.',
+            ],
         },
         { name: 'charts.xlsx', format: 'zip', about: 'Excel workbook with a chart that has no copy of its values, only the cells they’re in', data: chartBookSample() },
         {

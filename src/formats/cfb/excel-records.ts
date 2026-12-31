@@ -15,18 +15,18 @@ import { columnName } from './office-art';
  * how is as OpenOffice.org's documentation of the format has it (facts only), checked against the xlrd library.
  */
 
-const ALIGN: Record<number, string> = { 0: 'As usual', 1: 'Left', 2: 'Center', 3: 'Right', 4: 'Filled', 5: 'Justified', 6: 'Centered across the selection', 7: 'Distributed' };
-const ALIGN_DOWN: Record<number, string> = { 0: 'Top', 1: 'Center', 2: 'Bottom', 3: 'Justified', 4: 'Distributed' };
+export const ALIGN: Record<number, string> = { 0: 'As usual', 1: 'Left', 2: 'Center', 3: 'Right', 4: 'Filled', 5: 'Justified', 6: 'Centered across the selection', 7: 'Distributed' };
+export const ALIGN_DOWN: Record<number, string> = { 0: 'Top', 1: 'Center', 2: 'Bottom', 3: 'Justified', 4: 'Distributed' };
 // prettier-ignore
-const BORDERS: Record<number, string> = {
+export const BORDERS: Record<number, string> = {
     0: 'None', 1: 'Thin', 2: 'Medium', 3: 'Dashed', 4: 'Dotted', 5: 'Thick', 6: 'Double', 7: 'Hairline', 8: 'Medium dashed', 9: 'Dash-dot', 10: 'Medium dash-dot', 11: 'Dash-dot-dot',
     12: 'Medium dash-dot-dot', 13: 'Slanted dash-dot',
 };
 const EXCELS: Record<number, string> = { 0: 'Excel 97', 1: 'Excel 2000', 2: 'Excel 2002', 3: 'Excel 2003', 4: 'Excel 2007', 6: 'Excel 2010', 7: 'Excel 2013 or later' };
 const PARTS: Record<number, string> = { 5: 'The workbook’s settings', 6: 'Visual Basic module', 16: 'Sheet', 32: 'Chart', 64: 'Macro sheet', 256: 'Workspace' };
 export const SHEET_KINDS: Record<number, string> = { 0: 'Worksheet', 1: 'Excel 4.0 macro sheet', 2: 'Chart', 6: 'Visual Basic module' };
-const HIDDEN: Record<number, string> = { 0: 'Shown', 1: 'Hidden', 2: 'Hidden, and only a macro can show it' };
-const PANES: Record<number, string> = { 0: 'Bottom right', 1: 'Top right', 2: 'Bottom left', 3: 'Top left, or the only one' };
+export const HIDDEN: Record<number, string> = { 0: 'Shown', 1: 'Hidden', 2: 'Hidden, and only a macro can show it' };
+export const PANES: Record<number, string> = { 0: 'Bottom right', 1: 'Top right', 2: 'Bottom left', 3: 'Top left, or the only one' };
 // prettier-ignore
 /** Names Excel gives a meaning, kept as one character: its place here. */
 // prettier-ignore
@@ -36,7 +36,7 @@ export const BUILT_IN_NAMES = [
 ];
 const STYLES = ['Normal', 'Row outline', 'Column outline', 'Comma', 'Currency', 'Percent', 'Comma, no decimals', 'Currency, no decimals', 'Link', 'Followed link'];
 // prettier-ignore
-const PAPERS: Record<number, string> = {
+export const PAPERS: Record<number, string> = {
     0: 'The printer’s own', 1: 'US Letter', 3: 'US Tabloid', 4: 'US Ledger', 5: 'US Legal', 6: 'US Statement', 7: 'US Executive', 8: 'A3', 9: 'A4', 11: 'A5', 12: 'B4 (JIS)', 13: 'B5 (JIS)', 14: 'Folio',
     15: 'Quarto', 16: '10 × 14 in', 17: '11 × 17 in', 18: 'US Note', 20: 'US Envelope #10', 27: 'Envelope DL', 28: 'Envelope C5', 42: 'B4 (ISO)', 70: 'A6',
 };
@@ -48,7 +48,7 @@ const COUNTRIES: Record<number, string> = {
     82: 'South Korea', 84: 'Vietnam', 86: 'China', 90: 'Turkey', 213: 'Algeria', 351: 'Portugal', 354: 'Iceland', 358: 'Finland', 420: 'Czechia', 886: 'Taiwan', 966: 'Saudi Arabia', 972: 'Israel',
     981: 'Iran',
 };
-const COMPARED: Record<number, string> = {
+export const COMPARED: Record<number, string> = {
     1: 'Between',
     2: 'Not between',
     3: 'Equal to',
@@ -58,8 +58,8 @@ const COMPARED: Record<number, string> = {
     7: 'Greater than or equal to',
     8: 'Less than or equal to',
 };
-const RK_NOTE = 'A number in 4 bytes: 2 bits say whether it’s a whole number and whether it was multiplied by 100, and 30 hold it.';
-const HEADER_NOTE = 'Codes: &L, &C and &R start the left, center and right parts; &P is the page number, &D the date, &F the file’s name.';
+export const RK_NOTE = 'A number in 4 bytes: 2 bits say whether it’s a whole number and whether it was multiplied by 100, and 30 hold it.';
+export const HEADER_NOTE = 'Codes: &L, &C and &R start the left, center and right parts; &P is the page number, &D the date, &F the file’s name.';
 const lower = (s: string) => s.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase());
 
 /** One cell: its place, its format, and what `read` finds in it. */
@@ -472,10 +472,10 @@ const object: RecordFields = (r, book) => {
     return says;
 };
 
-const COLOR_KINDS: Record<number, string> = { 0: 'Automatic', 1: 'From the palette', 2: 'A color', 3: 'From the theme', 4: 'Not set' };
+export const COLOR_KINDS: Record<number, string> = { 0: 'Automatic', 1: 'From the palette', 2: 'A color', 3: 'From the theme', 4: 'Not set' };
 // In the order of [MS-XLS] 2.5.49 ColorTheme.
-const THEME_COLORS = ['Dark 1', 'Light 1', 'Dark 2', 'Light 2', 'Accent 1', 'Accent 2', 'Accent 3', 'Accent 4', 'Accent 5', 'Accent 6', 'Link', 'Followed link'];
-const FONT_SCHEMES = { 0: 'None', 1: 'Headings', 2: 'Body' };
+export const THEME_COLORS = ['Dark 1', 'Light 1', 'Dark 2', 'Light 2', 'Accent 1', 'Accent 2', 'Accent 3', 'Accent 4', 'Accent 5', 'Accent 6', 'Link', 'Followed link'];
+export const FONT_SCHEMES = { 0: 'None', 1: 'Headings', 2: 'Body' };
 // prettier-ignore
 const FORMAT_ADDITIONS: Record<number, string> = {
     4: 'Fill color', 5: 'Second fill color', 6: 'Gradient', 7: 'Top border’s color', 8: 'Bottom border’s color', 9: 'Left border’s color', 10: 'Right border’s color', 11: 'Diagonals’ color',
@@ -488,7 +488,7 @@ const STYLE_ADDITIONS: Record<number, string> = {
 };
 
 /** What later versions add to a cell format, or to a style: each a kind, a size, then a value. */
-function additions(r: RecordReader, book: Book, count: number, style: boolean): string {
+export function additions(r: RecordReader, book: Book, count: number, style: boolean): string {
     const names: string[] = [];
     for (let i = 0; i < count && r.room >= 4; i++) {
         const type = r.u16At(r.at);
@@ -550,8 +550,8 @@ function additions(r: RecordReader, book: Book, count: number, style: boolean): 
     return names.length ? glimpse(names.join(', ')) : 'None';
 }
 
-const CALCULATION: Record<number, string> = { 0: 'When asked', 1: 'As cells change', 2: 'As cells change, except data tables' };
-const INPUTS: Record<number, string> = { 0: 'Anything', 1: 'Whole numbers', 2: 'Numbers', 3: 'A list', 4: 'Dates', 5: 'Times', 6: 'Text of some length', 7: 'What a formula allows' };
+export const CALCULATION: Record<number, string> = { 0: 'When asked', 1: 'As cells change', 2: 'As cells change, except data tables' };
+export const INPUTS: Record<number, string> = { 0: 'Anything', 1: 'Whole numbers', 2: 'Numbers', 3: 'A list', 4: 'Dates', 5: 'Times', 6: 'Text of some length', 7: 'What a formula allows' };
 const FEATURES: Record<number, string> = { 2: 'Protection options', 3: 'Errors to ignore', 4: 'Smart tags', 5: 'Tables' };
 // prettier-ignore
 const STILL_ALLOWED: BitPart[] = [

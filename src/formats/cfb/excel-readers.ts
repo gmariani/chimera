@@ -34,7 +34,7 @@ export const passwordCheck =
         return v ? h(v, 4) : 'None';
     };
 
-export const inches = (v: number) => `${v.toLocaleString('en-US', { maximumFractionDigits: 3 })} in`;
+export const inches = (v: number) => (Number.isFinite(v) ? `${v.toLocaleString('en-US', { maximumFractionDigits: 3 })} in` : 'Not a number');
 /** A number with at most `places` decimals. */
 export const rounded = (v: number, places: number) => numberText(Number(v.toFixed(places)));
 export const points = (twips: number) => `${numberText(twips / 20)} points`;

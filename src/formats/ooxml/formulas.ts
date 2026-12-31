@@ -15,7 +15,7 @@ export const LONGEST = 8_192;
 const PIECES =
     /"(?:[^"]|"")*"|'(?:[^']|'')*'|\[(?:'.|[^'[\]]|\[(?:'.|[^'[\]])*\])*\]|[\p{L}\p{N}_.]+:[\p{L}\p{N}_.]+!|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}(?![\p{L}\p{N}_.(!$])|\$?\d{1,7}:\$?\d{1,7}(?![\p{L}\p{N}_.(!$])|[\p{L}\p{N}_.\\?$]+/gu;
 const CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})$/;
-const NEWER = /^(?:_xlfn\.|_xlws\.|_xlpm\.|_xleta\.|_xludf\.|_xll\.)+/;
+const NEWER = /^(?:_xlfn\.|_xlws\.|_xlpm\.|_xleta\.|_xludf\.|_xll\.|_xlbgnm\.)+/;
 
 export const columnNumber = (letters: string) => [...letters.toUpperCase()].reduce((v, c) => v * 26 + c.charCodeAt(0) - 64, 0) - 1;
 

@@ -1127,6 +1127,12 @@ html {
     margin-bottom: 0;
 }
 
+/* An encrypted file's password: beside why it's asked for, or under it when there's no room. */
+.password-box {
+    width: 20rem;
+    max-width: 100%;
+}
+
 /* The view switch, in the right of its section's bar. */
 .bar-tabs {
     flex-wrap: wrap;

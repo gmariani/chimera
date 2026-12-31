@@ -1,11 +1,12 @@
 /**
  * SHA-256, SHA-384 and SHA-512 (FIPS 180-4), synchronous, unlike the browser's crypto.subtle, so a parser can use them.
- * PDF's AES-256 encryption hashes its passwords with them (revision 5 with SHA-256, revision 6 with all three).
+ * PDF's AES-256 encryption hashes its passwords with them (revision 5 with SHA-256, revision 6 with all three), and so
+ * does Office's (SHA-512, 100,000 times over).
  * SHA-512's 64-bit words are kept as pairs of 32-bit halves.
  */
 
 /** The first 32 bits of the fractional parts of the cube roots of the first 64 primes (section 4.2.2). */
-const K256 = Uint32Array.from([
+const K256 = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
     0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
@@ -13,7 +14,7 @@ const K256 = Uint32Array.from([
 ]); // prettier-ignore
 
 /** SHA-512's: the first 64 bits of the cube roots of the first 80 primes (section 4.2.3), high half then low. */
-const K512 = Uint32Array.from([
+const K512 = new Uint32Array([
     0x428a2f98, 0xd728ae22, 0x71374491, 0x23ef65cd, 0xb5c0fbcf, 0xec4d3b2f, 0xe9b5dba5, 0x8189dbbc, 0x3956c25b, 0xf348b538, 0x59f111f1, 0xb605d019, 0x923f82a4, 0xaf194f9b, 0xab1c5ed5, 0xda6d8118,
     0xd807aa98, 0xa3030242, 0x12835b01, 0x45706fbe, 0x243185be, 0x4ee4b28c, 0x550c7dc3, 0xd5ffb4e2, 0x72be5d74, 0xf27b896f, 0x80deb1fe, 0x3b1696b1, 0x9bdc06a7, 0x25c71235, 0xc19bf174, 0xcf692694,
     0xe49b69c1, 0x9ef14ad2, 0xefbe4786, 0x384f25e3, 0x0fc19dc6, 0x8b8cd5b5, 0x240ca1cc, 0x77ac9c65, 0x2de92c6f, 0x592b0275, 0x4a7484aa, 0x6ea6e483, 0x5cb0a9dc, 0xbd41fbd4, 0x76f988da, 0x831153b5,
@@ -51,7 +52,7 @@ function pad(data: Uint8Array, block: number): Uint8Array {
 export function sha256(data: Uint8Array): Uint8Array {
     const m = pad(data, 64);
     const view = new DataView(m.buffer);
-    const h = Uint32Array.from(H256);
+    const h = new Uint32Array(H256);
     const w = new Uint32Array(64);
     const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
     for (let at = 0; at < m.length; at += 64) {
@@ -61,7 +62,14 @@ export function sha256(data: Uint8Array): Uint8Array {
             const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
         }
-        let [a, b, c, d, e, f, g, hh] = h;
+        let a = h[0];
+        let b = h[1];
+        let c = h[2];
+        let d = h[3];
+        let e = h[4];
+        let f = h[5];
+        let g = h[6];
+        let hh = h[7];
         for (let i = 0; i < 64; i++) {
             const t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i]) | 0;
             const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
@@ -89,76 +97,93 @@ export function sha256(data: Uint8Array): Uint8Array {
     return out;
 }
 
+/** SHA-512's schedule, as high and low halves: filled anew for each block. */
+const w = new Int32Array(160);
+
 function sha512Of(data: Uint8Array, initial: number[], bytes: number): Uint8Array {
     const m = pad(data, 128);
     const view = new DataView(m.buffer);
-    const h = Uint32Array.from(initial);
-    // The schedule, as high and low halves.
-    const w = new Uint32Array(160);
-    // A 64-bit value turned right by n, as its high and low halves.
-    const rotrHi = (hi: number, lo: number, n: number) => (n < 32 ? (hi >>> n) | (lo << (32 - n)) : (lo >>> (n - 32)) | (hi << (64 - n)));
-    const rotrLo = (hi: number, lo: number, n: number) => (n < 32 ? (lo >>> n) | (hi << (32 - n)) : (hi >>> (n - 32)) | (lo << (64 - n)));
-    const shrHi = (hi: number, n: number) => hi >>> n;
-    const shrLo = (hi: number, lo: number, n: number) => (lo >>> n) | (hi << (32 - n));
-    const s = new Uint32Array(16);
+    const h = new Int32Array(initial);
+    // Written out, with each word in a variable of its own: Office hashes a password 100,000 times over to open a file.
     for (let at = 0; at < m.length; at += 128) {
-        for (let i = 0; i < 32; i++) w[i] = view.getUint32(at + i * 4);
-        for (let i = 16; i < 80; i++) {
-            const [xh, xl] = [w[2 * (i - 15)], w[2 * (i - 15) + 1]];
-            const [yh, yl] = [w[2 * (i - 2)], w[2 * (i - 2) + 1]];
-            const s0h = rotrHi(xh, xl, 1) ^ rotrHi(xh, xl, 8) ^ shrHi(xh, 7);
-            const s0l = rotrLo(xh, xl, 1) ^ rotrLo(xh, xl, 8) ^ shrLo(xh, xl, 7);
-            const s1h = rotrHi(yh, yl, 19) ^ rotrHi(yh, yl, 61) ^ shrHi(yh, 6);
-            const s1l = rotrLo(yh, yl, 19) ^ rotrLo(yh, yl, 61) ^ shrLo(yh, yl, 6);
-            const lo = (w[2 * (i - 16) + 1] >>> 0) + (s0l >>> 0) + (w[2 * (i - 7) + 1] >>> 0) + (s1l >>> 0);
-            const hi = w[2 * (i - 16)] + s0h + w[2 * (i - 7)] + s1h + Math.floor(lo / 2 ** 32);
-            w[2 * i] = hi;
-            w[2 * i + 1] = lo;
+        for (let i = 0; i < 32; i++) w[i] = view.getInt32(at + i * 4);
+        for (let i = 32; i < 160; i += 2) {
+            const xh = w[i - 30];
+            const xl = w[i - 29];
+            const yh = w[i - 4];
+            const yl = w[i - 3];
+            // Turned right by 1, by 8, and shifted by 7; turned by 19, by 61, and shifted by 6.
+            const s0h = ((xh >>> 1) | (xl << 31)) ^ ((xh >>> 8) | (xl << 24)) ^ (xh >>> 7);
+            const s0l = ((xl >>> 1) | (xh << 31)) ^ ((xl >>> 8) | (xh << 24)) ^ ((xl >>> 7) | (xh << 25));
+            const s1h = ((yh >>> 19) | (yl << 13)) ^ ((yl >>> 29) | (yh << 3)) ^ (yh >>> 6);
+            const s1l = ((yl >>> 19) | (yh << 13)) ^ ((yh >>> 29) | (yl << 3)) ^ ((yl >>> 6) | (yh << 26));
+            const lo = (w[i - 31] >>> 0) + (s0l >>> 0) + (w[i - 13] >>> 0) + (s1l >>> 0);
+            w[i] = (w[i - 32] + s0h + w[i - 14] + s1h + ((lo / 4294967296) | 0)) | 0;
+            w[i + 1] = lo | 0;
         }
-        s.set(h);
-        for (let i = 0; i < 80; i++) {
-            const [ah, al, bh, bl, ch, cl, dh, dl, eh, el, fh, fl, gh, gl, hh, hl] = s;
-            const sigma1h = rotrHi(eh, el, 14) ^ rotrHi(eh, el, 18) ^ rotrHi(eh, el, 41);
-            const sigma1l = rotrLo(eh, el, 14) ^ rotrLo(eh, el, 18) ^ rotrLo(eh, el, 41);
-            const chh = (eh & fh) ^ (~eh & gh);
-            const chl = (el & fl) ^ (~el & gl);
-            const t1l = hl + (sigma1l >>> 0) + (chl >>> 0) + K512[2 * i + 1] + w[2 * i + 1];
-            const t1h = hh + sigma1h + chh + K512[2 * i] + w[2 * i] + Math.floor(t1l / 2 ** 32);
-            const sigma0h = rotrHi(ah, al, 28) ^ rotrHi(ah, al, 34) ^ rotrHi(ah, al, 39);
-            const sigma0l = rotrLo(ah, al, 28) ^ rotrLo(ah, al, 34) ^ rotrLo(ah, al, 39);
-            const majh = (ah & bh) ^ (ah & ch) ^ (bh & ch);
-            const majl = (al & bl) ^ (al & cl) ^ (bl & cl);
-            const t2l = (sigma0l >>> 0) + (majl >>> 0);
-            const t2h = sigma0h + majh + Math.floor(t2l / 2 ** 32);
-            const el2 = dl + (t1l >>> 0);
-            const al2 = (t1l >>> 0) + (t2l >>> 0);
-            s[15] = gl;
-            s[14] = gh;
-            s[13] = fl;
-            s[12] = fh;
-            s[11] = el;
-            s[10] = eh;
-            s[9] = el2;
-            s[8] = dh + t1h + Math.floor(el2 / 2 ** 32);
-            s[7] = cl;
-            s[6] = ch;
-            s[5] = bl;
-            s[4] = bh;
-            s[3] = al;
-            s[2] = ah;
-            s[1] = al2;
-            s[0] = t1h + t2h + Math.floor(al2 / 2 ** 32);
+        let ah = h[0];
+        let al = h[1];
+        let bh = h[2];
+        let bl = h[3];
+        let ch = h[4];
+        let cl = h[5];
+        let dh = h[6];
+        let dl = h[7];
+        let eh = h[8];
+        let el = h[9];
+        let fh = h[10];
+        let fl = h[11];
+        let gh = h[12];
+        let gl = h[13];
+        let hh = h[14];
+        let hl = h[15];
+        for (let i = 0; i < 160; i += 2) {
+            // Turned right by 14, 18 and 41; by 28, 34 and 39.
+            const sigma1h = ((eh >>> 14) | (el << 18)) ^ ((eh >>> 18) | (el << 14)) ^ ((el >>> 9) | (eh << 23));
+            const sigma1l = ((el >>> 14) | (eh << 18)) ^ ((el >>> 18) | (eh << 14)) ^ ((eh >>> 9) | (el << 23));
+            const t1l = (hl >>> 0) + (sigma1l >>> 0) + (((el & fl) ^ (~el & gl)) >>> 0) + K512[i + 1] + (w[i + 1] >>> 0);
+            const t1h = (hh + sigma1h + ((eh & fh) ^ (~eh & gh)) + K512[i] + w[i] + ((t1l / 4294967296) | 0)) | 0;
+            const sigma0h = ((ah >>> 28) | (al << 4)) ^ ((al >>> 2) | (ah << 30)) ^ ((al >>> 7) | (ah << 25));
+            const sigma0l = ((al >>> 28) | (ah << 4)) ^ ((ah >>> 2) | (al << 30)) ^ ((ah >>> 7) | (al << 25));
+            const t2l = (sigma0l >>> 0) + (((al & bl) ^ (al & cl) ^ (bl & cl)) >>> 0);
+            const t2h = (sigma0h + ((ah & bh) ^ (ah & ch) ^ (bh & ch)) + ((t2l / 4294967296) | 0)) | 0;
+            hh = gh;
+            hl = gl;
+            gh = fh;
+            gl = fl;
+            fh = eh;
+            fl = el;
+            const e = (dl >>> 0) + (t1l >>> 0);
+            eh = (dh + t1h + ((e / 4294967296) | 0)) | 0;
+            el = e | 0;
+            dh = ch;
+            dl = cl;
+            ch = bh;
+            cl = bl;
+            bh = ah;
+            bl = al;
+            const a = (t1l >>> 0) + (t2l >>> 0);
+            ah = (t1h + t2h + ((a / 4294967296) | 0)) | 0;
+            al = a | 0;
         }
-        for (let i = 0; i < 8; i++) {
-            const lo = h[2 * i + 1] + s[2 * i + 1];
-            h[2 * i + 1] = lo;
-            h[2 * i] = h[2 * i] + s[2 * i] + Math.floor(lo / 2 ** 32);
-        }
+        const add = (i: number, hi: number, lo: number) => {
+            const sum = (h[i + 1] >>> 0) + (lo >>> 0);
+            h[i + 1] = sum;
+            h[i] = h[i] + hi + ((sum / 4294967296) | 0);
+        };
+        add(0, ah, al);
+        add(2, bh, bl);
+        add(4, ch, cl);
+        add(6, dh, dl);
+        add(8, eh, el);
+        add(10, fh, fl);
+        add(12, gh, gl);
+        add(14, hh, hl);
     }
     const out = new Uint8Array(64);
     const outView = new DataView(out.buffer);
-    h.forEach((v, i) => outView.setUint32(i * 4, v));
-    return out.slice(0, bytes);
+    for (let i = 0; i < 16; i++) outView.setInt32(i * 4, h[i]);
+    return bytes < 64 ? out.slice(0, bytes) : out;
 }
 
 export const sha512 = (data: Uint8Array): Uint8Array => sha512Of(data, H512, 64);

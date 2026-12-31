@@ -3,7 +3,8 @@ import { type BitPart, type FieldReader, h, n, plural, quoted } from '../../core
 
 /**
  * How a Word, Excel or PowerPoint file up to 2003 is encrypted ([MS-OFFCRYPTO] 2.3.5.1, the Windows CryptoAPI's RC4, and
- * 2.3.6.1, the older RC4 with a 40-bit key): the method, and what checks a password. The header isn't encrypted.
+ * 2.3.6.1, the older RC4 with a 40-bit key), and one of Office 2007's (2.3.4.5, AES): the method, and what checks a password.
+ * The header isn't encrypted.
  */
 
 const FLAGS: BitPart[] = [

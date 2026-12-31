@@ -300,6 +300,7 @@ export class Engine {
             name,
             shownName,
             as,
+            password,
             hint,
             near,
             beside,
@@ -308,6 +309,7 @@ export class Engine {
             name: string | null;
             shownName: string;
             as?: string;
+            password?: string;
             hint?: string;
             near?: string;
             beside?: { name: string; data: Uint8Array }[];
@@ -323,6 +325,7 @@ export class Engine {
                 name,
                 shownName,
                 as,
+                password,
                 hint,
                 near,
                 beside: beside?.map((b) => ({ name: b.name, data: this.ref(b.data) })),

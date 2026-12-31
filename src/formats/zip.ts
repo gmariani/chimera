@@ -593,6 +593,7 @@ const parser: FormatParser = {
             rows,
         };
         if (office) {
+            for (const e of entries) if (e.name !== null && office.binary.has(e.name)) e.format = 'xlsb-part';
             warnings.push(...office.warnings);
             for (const r of rows) r.cells.note ||= office.notes.get(r.cells.name) ?? '';
             for (const f of fileFields.fields) if (office.notes.has(f.name)) f.note = `One file: ${office.notes.get(f.name)}. Its header, then its data.`;

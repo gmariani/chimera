@@ -126,7 +126,9 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
     const claimed = named.filter((f) => f.byNameAlone !== false || namedByFile(f, context.name ?? shownName ?? null));
     // A file packed whole goes by the name of what it holds.
     const wrapped = format.wraps && parsed?.entries?.length === 1 ? detect(parsed.entries[0].data, context.name ?? shownName ?? null) : null;
-    const nameHolds = !ext || !claimed.length || fits.includes(format) || (!!wrapped && fits.includes(wrapped)) || (textual && claimed.some((f) => f.id === 'text'));
+    // (An encrypted .docx is a compound file, not the ZIP its name says; a program that holds what its name says is told apart below.)
+    const heldName = !!ext && !sig?.runs && !sig?.codeless && !!parsed?.alsoNamed?.includes(ext);
+    const nameHolds = !ext || !claimed.length || heldName || fits.includes(format) || (!!wrapped && fits.includes(wrapped)) || (textual && claimed.some((f) => f.id === 'text'));
     const signatureHolds = !signed || signed === format;
     const readsAlso: FormatDescriptor[] = [];
     if (!forced) {

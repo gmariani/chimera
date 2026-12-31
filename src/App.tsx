@@ -271,6 +271,7 @@ export function App() {
                                 onShowFiles={() => setShowFiles(true)}
                                 onOpen={(file) => setTrail((t) => [...t, file])}
                                 onOpenAs={(as) => setTrail((t) => [...t.slice(0, -1), { ...t[t.length - 1], as }])}
+                                onPassword={(password) => setTrail((t) => [...t.slice(0, -1), { ...t[t.length - 1], password }])}
                                 onNames={updateNames}
                                 onMissing={noteMissing}
                             />

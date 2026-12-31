@@ -584,6 +584,8 @@ export interface Parsed {
      * JavaScript, a program it starts), or what it hides. Shown with the other alerts, and the file is called suspicious.
      */
     alerts?: string[];
+    /** It's encrypted, and its password would open it: what to tell the person asked for it, and whether the one they gave is wrong. */
+    locked?: { why: string; wrong?: boolean };
 }
 
 export interface ParseContext {
@@ -593,6 +595,8 @@ export interface ParseContext {
     label?: string;
     /** Extra file names the user supplied, for archives that store hashes instead of names. */
     names: readonly string[];
+    /** The password the user gave for it, when it's encrypted. */
+    password?: string;
     /**
      * Files the user has opened (and those inside them) under this name, the
      * nearest to this file first. For formats that need a companion file: a

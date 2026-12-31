@@ -163,7 +163,7 @@ export class Package {
         return this.read(file, { name, use });
     }
 
-    private read(file: PackageFile, each?: EachXml): XmlNode | null {
+    protected read(file: PackageFile, each?: EachXml): XmlNode | null {
         const { root, problem, doctype } = parseXml(file.data, NAMESPACES, each);
         if (doctype)
             this.problems.push(

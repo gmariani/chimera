@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Nav, Spinner, Tab } from 'react-bootstrap';
+import { Alert, Button, Form, InputGroup, Nav, Spinner, Tab } from 'react-bootstrap';
 import type { FormatDescriptor } from '../core/types';
 import type { Check } from '../formats/inspect';
 import { formatSize } from '../core/bytes';
@@ -28,6 +28,7 @@ export function Inspector({
     memory,
     onOpen,
     onOpenAs,
+    onPassword,
     onNames,
     onShowFiles,
     onMissing,
@@ -43,6 +44,8 @@ export function Inspector({
     onOpen: (file: OpenFile) => void;
     /** Shows this file as another format instead (or, with no format, as detected). */
     onOpenAs: (format: string | undefined) => void;
+    /** Reads this file again with a password for it. */
+    onPassword: (password: string) => void;
     onNames: (names: string[]) => void;
     /** Opens the list of files in use this session. */
     onShowFiles: () => void;
@@ -139,14 +142,15 @@ export function Inspector({
     const warnings = parsed?.warnings ?? [];
     // The sections are numbered as on the landing page; this file's is 01 (the bar above, with where it came from).
     const hasChecks =
-        parsed !== null && (checks.length > 0 || warnings.length > 0 || !!parsed.wanted || missing > 0 || !!file.as || (alternatives.length > 0 && checks.some((c) => c.level !== 'info')));
+        parsed !== null &&
+        (checks.length > 0 || warnings.length > 0 || !!parsed.wanted || !!parsed.locked || missing > 0 || !!file.as || (alternatives.length > 0 && checks.some((c) => c.level !== 'info')));
     const checksIndex = '02';
     const viewIndex = hasChecks ? '03' : '02';
     const count = (n: number, one: string) => (n ? `${n} ${one}${n === 1 ? '' : 's'}` : null);
     const checkCounts = [
         count(checks.filter((c) => c.level === 'danger').length, 'alert'),
         count(checks.filter((c) => c.level === 'warning').length + warnings.length, 'warning'),
-        count(checks.filter((c) => c.level === 'info').length + (parsed?.wanted || missing ? 1 : 0), 'note'),
+        count(checks.filter((c) => c.level === 'info').length + (parsed?.wanted || missing ? 1 : 0) + (parsed?.locked ? 1 : 0), 'note'),
     ]
         .filter(Boolean)
         .join(' · ');
@@ -192,6 +196,7 @@ export function Inspector({
                         {checkCounts}
                     </SectionBar>
                     <div className='frame-pad checks'>
+                        {parsed.locked && <Locked {...parsed.locked} onPassword={onPassword} />}
                         <Checks checks={checks} alternatives={alternatives} openedAs={file.as} onOpenAs={onOpenAs} />
                         {warnings.slice(0, 5).map((w) => (
                             <Alert key={w} variant='warning' className='py-2 small'>
@@ -346,6 +351,47 @@ function Checks({ checks, alternatives, openedAs, onOpenAs }: { checks: Check[];
                 </div>
             )}
         </>
+    );
+}
+
+/** An encrypted file's password, asked for. It goes to the reader with the file, and is kept nowhere. */
+function Locked({ why, wrong, onPassword }: { why: string; wrong?: boolean; onPassword: (password: string) => void }) {
+    const [password, setPassword] = useState('');
+    const [shown, setShown] = useState(false);
+    return (
+        <Alert variant={wrong ? 'warning' : 'info'} className='py-2 small'>
+            <Form
+                className='d-flex flex-wrap align-items-center gap-2'
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    if (password) onPassword(password);
+                }}>
+                <span className='me-auto' id='password-why'>
+                    <i className={`bi ${wrong ? 'bi-exclamation-triangle' : 'bi-lock'} me-1`} />
+                    {wrong ? 'That isn’t its password. Capital letters count.' : why}
+                </span>
+                <InputGroup size='sm' className='password-box'>
+                    <Form.Control
+                        type={shown ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder='Password'
+                        aria-label='Password'
+                        aria-describedby='password-why'
+                        aria-invalid={wrong}
+                        autoComplete='off'
+                        autoCapitalize='none'
+                        spellCheck={false}
+                    />
+                    <Button variant='outline-light' aria-label={shown ? 'Hide the password' : 'Show the password'} aria-pressed={shown} onClick={() => setShown((s) => !s)}>
+                        <i className={`bi ${shown ? 'bi-eye-slash' : 'bi-eye'}`} />
+                    </Button>
+                    <Button type='submit' variant='primary' disabled={!password}>
+                        Open
+                    </Button>
+                </InputGroup>
+            </Form>
+        </Alert>
     );
 }
 

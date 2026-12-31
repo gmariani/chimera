@@ -3,6 +3,7 @@ import { n } from '../../core/field-reader';
 import type { Entry, ParseContext, Preview, TableRow } from '../../core/types';
 import cfb from '../cfb';
 import { readExcel } from './excel';
+import { BinaryPackage, isBinaryPart } from './excel-binary';
 import { Package, properties, type Relationship } from './package';
 import { readPowerPoint } from './powerpoint';
 import { readWord } from './word';
@@ -25,6 +26,8 @@ export interface OfficeView {
     entries: Entry[];
     /** What each file in it is for, by its name in the ZIP. */
     notes: Map<string, string>;
+    /** The files that are parts of an Excel binary workbook: records, not XML. */
+    binary: Set<string>;
     warnings: string[];
     alerts: string[];
 }
@@ -158,6 +161,7 @@ const ROLES: Record<string, string> = {
     pivotCacheRecords: 'the data behind a pivot table, row by row',
     connections: 'where it gets data from',
     queryTable: 'a query that fills cells',
+    xlBinaryIndex: 'where a sheet’s rows are, so Excel can go to one without reading the rest',
     externalLink: 'another workbook its formulas use',
     externalLinkPath: 'where the other workbook is',
     externalLinkMissing: 'where the other workbook was',
@@ -264,7 +268,9 @@ function otherKind(pkg: Package): string {
 }
 
 export function readOffice(entries: readonly Entry[], context: ParseContext): OfficeView {
-    const pkg = new Package(entries.flatMap((e) => (e.name === null ? [] : [{ name: e.name, data: e.data }])));
+    const files = entries.flatMap((e) => (e.name === null ? [] : [{ name: e.name, data: e.data }]));
+    // The binary kind's parts say what an .xlsx file's do, only not in XML.
+    const pkg = files.some((f) => /\.bin$/i.test(f.name)) ? new BinaryPackage(files) : new Package(files);
     const main = pkg.relationships('').find((r) => r.type === 'officeDocument');
     const type = main?.part
         ? pkg
@@ -274,7 +280,17 @@ export function readOffice(entries: readonly Entry[], context: ParseContext): Of
         : '';
     // Strict files have the same types; an unknown one is told by where its main part's kind of thing is kept.
     const kind = KINDS.get(type);
-    const view: OfficeView = { title: kind ? `${kind.title} (.${kind.ext})` : 'ZIP archive', kind: '', summary: [], items: [], entries: [], notes: new Map(), warnings: [], alerts: [] };
+    const view: OfficeView = {
+        title: kind ? `${kind.title} (.${kind.ext})` : 'ZIP archive',
+        kind: '',
+        summary: [],
+        items: [],
+        entries: [],
+        notes: new Map(),
+        binary: new Set(),
+        warnings: [],
+        alerts: [],
+    };
     if (!kind) {
         if (!main) {
             view.kind = otherKind(pkg);
@@ -305,8 +321,9 @@ export function readOffice(entries: readonly Entry[], context: ParseContext): Of
         view.warnings.push(...word.warnings);
         view.alerts.push(...word.alerts);
     }
-    // The binary kind's parts aren't XML.
-    if (kind?.program === 'Excel' && kind.ext !== 'xlsb') {
+    if (kind?.program === 'Excel') {
+        // Printers' settings and macros are .bin files too, but of other types.
+        for (const f of files) if (/\.bin$/i.test(f.name) && /^application\/vnd\.ms-excel\.(?!attachedtoolbars)/i.test(pkg.typeOf(f.name)) && isBinaryPart(f.data)) view.binary.add(f.name);
         const excel = readExcel(pkg, main!.part!.name);
         view.summary.push(...excel.summary);
         view.items.push(...excel.items);
