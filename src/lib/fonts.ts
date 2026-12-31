@@ -1,6 +1,6 @@
 import type { DocumentStyle } from '../core/types';
 
-/** Fonts old programs asked Windows for, and ones a browser is likely to have that look like them. */
+/** Fonts programs asked Windows for, and ones a browser is likely to have that look like them. */
 const SUBSTITUTES: Record<string, string> = {
     helv: 'Arial, Helvetica',
     helvetica: 'Helvetica, Arial',
@@ -10,6 +10,11 @@ const SUBSTITUTES: Record<string, string> = {
     times: "'Times New Roman', Times",
     courier: "'Courier New', Courier",
     system: 'Tahoma, Arial',
+    calibri: 'Carlito, Arial',
+    'calibri light': 'Carlito, Arial',
+    aptos: 'Carlito, Arial',
+    'aptos display': 'Carlito, Arial',
+    cambria: 'Caladea, Georgia',
     'ms shell dlg': "'Microsoft Sans Serif', Tahoma, Arial",
     'ms shell dlg 2': 'Tahoma, Arial',
 };

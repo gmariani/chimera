@@ -78,6 +78,10 @@ export function serve(post: (message: FromWorker, transfer?: Transferable[]) => 
                 const { frame, ...rest } = p;
                 return { ...rest, frame: handle((i) => frame(i)) };
             }
+            case 'slides': {
+                const { draw, ...rest } = p;
+                return { ...rest, draw: handle((i) => draw(i)) };
+            }
             case 'stack':
                 return { kind: 'stack', items: p.items.map((item) => ({ title: item.title, preview: wirePreview(item.preview) })) };
             default:

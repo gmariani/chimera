@@ -1,4 +1,4 @@
-import type { Entry, Field, IndexedImage, Link, Overlay, Preview, VideoFrame } from '../core/types';
+import type { DrawingPreview, Entry, Field, IndexedImage, Link, Overlay, Preview, VideoFrame } from '../core/types';
 import type { Check } from '../formats/inspect';
 import type { NamedPalette } from '../lib/palettes';
 import type { SessionFile } from './library';
@@ -64,10 +64,11 @@ export type WireEntry = Omit<Entry, 'data'> & { data: { offset: number; length: 
 
 /** A preview, with each function it has replaced by a handle. */
 export type WirePreview =
-    | Exclude<Preview, { kind: 'images' | 'picture' | 'video' | 'stack' }>
+    | Exclude<Preview, { kind: 'images' | 'picture' | 'video' | 'slides' | 'stack' }>
     | (Omit<Extract<Preview, { kind: 'images' }>, 'toggle'> & { toggle?: { label: string; off: number; startsOff?: boolean; legend?: { label: string; index: number }[] } })
     | (Omit<Extract<Preview, { kind: 'picture' }>, 'toggle'> & { toggle?: { label: string; off: number } })
     | (Omit<Extract<Preview, { kind: 'video' }>, 'frame'> & { frame: number })
+    | (Omit<Extract<Preview, { kind: 'slides' }>, 'draw'> & { draw: number })
     | { kind: 'stack'; items: { title: string; preview: WirePreview }[] };
 
 export interface WireInspection {
@@ -92,7 +93,7 @@ export interface Results {
     add: { file: SessionFile | null; existing?: string; brought: number; learned: string[] };
     remove: { learned: string[] };
     inspect: WireInspection;
-    call: VideoFrame | IndexedImage[] | Uint8Array;
+    call: VideoFrame | IndexedImage[] | Uint8Array | DrawingPreview;
     palettes: NamedPalette[];
     find: { name: string; data: { key: number; bytes: Uint8Array } } | null;
     readNames: string[];

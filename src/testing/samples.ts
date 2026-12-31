@@ -3349,6 +3349,231 @@ export function excelMacroSample(): Uint8Array {
     });
 }
 
+const DECK_TYPES = 'application/vnd.openxmlformats-officedocument.presentationml.';
+const DECK_SPACES = `xmlns:p="${OOXML}/presentationml/2006/main" xmlns:a="${OOXML}/drawingml/2006/main" xmlns:r="${OOXML}/officeDocument/2006/relationships" xmlns:mc="${OOXML}/markup-compatibility/2006" xmlns:c="${OOXML}/drawingml/2006/chart" xmlns:dgm="${OOXML}/drawingml/2006/diagram" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"`;
+export interface DeckSlide {
+    /** What's in its shape tree. */
+    shapes: string;
+    /** Attributes of p:sld. */
+    attributes?: string;
+    background?: string;
+    /** After its p:cSld. */
+    after?: string;
+    /** What the speaker's notes say, a paragraph each. */
+    notes?: string[];
+    /** What it uses, from rId2 on. */
+    uses?: { rel: string; target: string; external?: boolean }[];
+}
+export interface DeckSample {
+    slides: DeckSlide[];
+    /** In p:presentation, after the slides' size. */
+    deck?: string;
+    /** The layout's shapes and the master's, in place of the usual placeholders. */
+    layout?: string;
+    master?: string;
+    masterBackground?: string;
+    fills?: string;
+    parts?: { name: string; data: string | Uint8Array; type?: string }[];
+    /** What the presentation's own part uses besides, from rId3 on. */
+    uses?: { rel: string; target: string }[];
+    more?: Parameters<typeof officePackage>[1];
+    type?: string;
+}
+/** A shape's place, in points. */
+export const deckAt = (x: number, y: number, w: number, h: number, more = '') => `<a:xfrm${more}><a:off x="${x * 12700}" y="${y * 12700}"/><a:ext cx="${w * 12700}" cy="${h * 12700}"/></a:xfrm>`;
+export const deckShape = (name: string, properties: string, paragraphs = '', { ph = '', body = '<a:bodyPr/>', about = '' } = {}) =>
+    `<p:sp><p:nvSpPr><p:cNvPr id="2" name="${name}">${about}</p:cNvPr><p:cNvSpPr/><p:nvPr>${ph}</p:nvPr></p:nvSpPr><p:spPr>${properties}</p:spPr>${paragraphs ? `<p:txBody>${body}<a:lstStyle/>${paragraphs}</p:txBody>` : ''}</p:sp>`;
+export const deckText = (text: string, run = '', paragraph = '') => `<a:p>${paragraph}<a:r><a:rPr lang="en-US"${run ? `>${run}</a:rPr>` : '/>'}<a:t>${text}</a:t></a:r></a:p>`;
+
+/** A presentation 720 by 405 points (16:9), its colors and styles its own. */
+export function deckPackage({
+    slides,
+    deck = '',
+    layout,
+    master,
+    masterBackground = '<a:solidFill><a:schemeClr val="bg1"/></a:solidFill>',
+    fills,
+    parts = [],
+    uses = [],
+    more = {},
+    type = `${DECK_TYPES}presentation.main+xml`,
+}: DeckSample): Uint8Array {
+    const tree = (shapes: string, background = '') =>
+        `<p:cSld>${background ? `<p:bg><p:bgPr>${background}<a:effectLst/></p:bgPr></p:bg>` : ''}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes}</p:spTree></p:cSld>`;
+    const map = 'bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"';
+    const colors = Object.entries({
+        dk1: '10233C',
+        lt1: 'FFFFFF',
+        dk2: '1F4E79',
+        lt2: 'E8F0F8',
+        accent1: '1F6FB2',
+        accent2: '9DF042',
+        accent3: 'F2A33A',
+        accent4: 'C8455A',
+        accent5: '6B3D98',
+        accent6: '2B9C8A',
+        hlink: '1F6FB2',
+        folHlink: '6B3D98',
+    });
+    const phClr = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>';
+    const font = '<a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/>';
+    const theme = `<a:theme xmlns:a="${OOXML}/drawingml/2006/main" name="Sample"><a:themeElements><a:clrScheme name="Sample">${colors.map(([k, v]) => `<a:${k}><a:srgbClr val="${v}"/></a:${k}>`).join('')}</a:clrScheme><a:fontScheme name="Sample"><a:majorFont>${font}</a:majorFont><a:minorFont>${font}</a:minorFont></a:fontScheme><a:fmtScheme name="Sample"><a:fillStyleLst>${fills ?? phClr.repeat(3)}</a:fillStyleLst><a:lnStyleLst>${[1, 2, 3].map((w) => `<a:ln w="${w * 12700}">${phClr}</a:ln>`).join('')}</a:lnStyleLst><a:effectStyleLst>${'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${phClr.repeat(3)}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
+    const level = (n: number, size: number, bullet: string) =>
+        `<a:lvl${n}pPr marL="${n * 285750}" indent="-285750"><a:spcBef><a:spcPts val="600"/></a:spcBef>${bullet}<a:defRPr sz="${size}"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl${n}pPr>`;
+    const styles = `<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="3200" b="1"><a:solidFill><a:schemeClr val="tx2"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle>${level(1, 2000, '<a:buFont typeface="Arial"/><a:buChar char="•"/>')}${level(2, 1600, '<a:buFont typeface="Arial"/><a:buChar char="–"/>')}</p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles>`;
+    const usual =
+        deckShape('Title', deckAt(40, 24, 640, 56), deckText('Click to edit the title'), { ph: '<p:ph type="title"/>', body: '<a:bodyPr anchor="ctr"/>' }) +
+        deckShape('Body', deckAt(40, 96, 640, 250), deckText('Click to edit the text'), { ph: '<p:ph type="body" idx="1"/>' });
+    const all: Parameters<typeof officePackage>[0] = [
+        {
+            name: 'ppt/presentation.xml',
+            type,
+            data: `<p:presentation ${DECK_SPACES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${3 + uses.length + i}"/>`).join('')}</p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/>${deck}</p:presentation>`,
+        },
+        { name: 'ppt/theme/theme1.xml', type: 'application/vnd.openxmlformats-officedocument.theme+xml', data: theme },
+        {
+            name: 'ppt/slideMasters/slideMaster1.xml',
+            type: `${DECK_TYPES}slideMaster+xml`,
+            data: `<p:sldMaster ${DECK_SPACES}>${tree(master ?? usual, masterBackground)}<p:clrMap ${map}/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>${styles}</p:sldMaster>`,
+        },
+        {
+            name: 'ppt/slideLayouts/slideLayout1.xml',
+            type: `${DECK_TYPES}slideLayout+xml`,
+            data: `<p:sldLayout ${DECK_SPACES}>${tree(layout ?? usual.replaceAll(/<a:xfrm>.*?<\/a:xfrm>/g, ''))}</p:sldLayout>`,
+        },
+        ...parts,
+    ];
+    const related: Parameters<typeof officePackage>[1] = {
+        '': [{ type: 'officeDocument', target: 'ppt/presentation.xml' }],
+        'ppt/presentation.xml': [
+            { type: 'slideMaster', target: 'slideMasters/slideMaster1.xml' },
+            { type: 'theme', target: 'theme/theme1.xml' },
+            ...uses.map((u) => ({ type: u.rel, target: u.target })),
+            ...slides.map((_, i) => ({ type: 'slide', target: `slides/slide${i + 1}.xml` })),
+        ],
+        'ppt/slideMasters/slideMaster1.xml': [
+            { type: 'slideLayout', target: '../slideLayouts/slideLayout1.xml' },
+            { type: 'theme', target: '../theme/theme1.xml' },
+        ],
+        'ppt/slideLayouts/slideLayout1.xml': [{ type: 'slideMaster', target: '../slideMasters/slideMaster1.xml' }],
+        ...more,
+    };
+    slides.forEach((s, i) => {
+        const name = `ppt/slides/slide${i + 1}.xml`;
+        all.push({
+            name,
+            type: `${DECK_TYPES}slide+xml`,
+            data: `<p:sld ${DECK_SPACES}${s.attributes ? ` ${s.attributes}` : ''}>${tree(s.shapes, s.background)}<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>${s.after ?? ''}</p:sld>`,
+        });
+        related[name] = [{ type: 'slideLayout', target: '../slideLayouts/slideLayout1.xml' }, ...(s.uses ?? []).map((u) => ({ type: u.rel, target: u.target, external: u.external }))];
+        if (!s.notes) return;
+        related[name].push({ type: 'notesSlide', target: `../notesSlides/notesSlide${i + 1}.xml` });
+        related[`ppt/notesSlides/notesSlide${i + 1}.xml`] = [{ type: 'slide', target: `../slides/slide${i + 1}.xml` }];
+        all.push({
+            name: `ppt/notesSlides/notesSlide${i + 1}.xml`,
+            type: `${DECK_TYPES}notesSlide+xml`,
+            data: `<p:notes ${DECK_SPACES}>${tree(deckShape('Notes', '', s.notes.map((t) => deckText(t)).join(''), { ph: '<p:ph type="body" idx="1"/>' }))}</p:notes>`,
+        });
+    });
+    return officePackage(all, related);
+}
+
+/** A presentation with what slides are made of: text in lists, shapes, a table, a picture, notes, a comment, links, a hidden slide. */
+export function deckSample(): Uint8Array {
+    const title = (text: string) => deckShape('Title', '', deckText(text), { ph: '<p:ph type="title"/>' });
+    const fill = (color: string, inside = '') => `<a:solidFill><a:schemeClr val="${color}">${inside}</a:schemeClr></a:solidFill>`;
+    const preset = (name: string, adjust = '') => `<a:prstGeom prst="${name}"><a:avLst>${adjust}</a:avLst></a:prstGeom>`;
+    const cell = (text: string, more = '') => `<a:tc${more}><a:txBody><a:bodyPr/><a:lstStyle/>${deckText(text)}</a:txBody><a:tcPr anchor="ctr"/></a:tc>`;
+    const row = (...cells: string[]) => `<a:tr h="381000">${cells.join('')}</a:tr>`;
+    const table = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="508000" y="3302000"/><a:ext cx="4572000" cy="1143000"/></p:xfrm><a:graphic><a:graphicData uri="${OOXML}/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid>${'<a:gridCol w="1524000"/>'.repeat(3)}</a:tblGrid>${row(cell('Shape'), cell('Corners'), cell('Sides'))}${row(cell('Triangle'), cell('3'), cell('3'))}${row(cell('Both agree, for every polygon', ' gridSpan="3"'), '<a:tc hMerge="1"><a:txBody><a:bodyPr/><a:p/></a:txBody></a:tc>'.repeat(2))}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+    const line = `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="9" name="Arrow"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>${deckAt(200, 160, 70, 0)}${preset('straightConnector1')}<a:ln w="28575">${fill('accent4')}<a:tailEnd type="triangle"/></a:ln></p:spPr></p:cxnSp>`;
+    const group = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="6" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${290 * 12700}" y="${110 * 12700}"/><a:ext cx="${200 * 12700}" cy="${100 * 12700}"/><a:chOff x="0" y="0"/><a:chExt cx="400" cy="200"/></a:xfrm></p:grpSpPr>${[
+        ['star5', 0, 'accent3'],
+        ['heart', 200, 'accent4'],
+    ]
+        .map(
+            ([shape, x, color]) =>
+                `<p:sp><p:nvSpPr><p:cNvPr id="7" name="${shape}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${x}" y="0"/><a:ext cx="200" cy="200"/></a:xfrm>${preset(String(shape))}${fill(String(color))}</p:spPr></p:sp>`
+        )
+        .join('')}</p:grpSp>`;
+    const picture = `<p:pic><p:nvPicPr><p:cNvPr id="8" name="Picture" descr="Colors blending"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${deckAt(520, 100, 150, 150, ' rot="600000"')}${preset('ellipse')}<a:ln w="38100">${fill('accent1')}</a:ln></p:spPr></p:pic>`;
+    return deckPackage({
+        deck: `<p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst><p14:section name="Shapes" id="{00000000-0000-4000-8000-000000000001}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section><p14:section name="Spare" id="{00000000-0000-4000-8000-000000000002}"><p14:sldIdLst><p14:sldId id="258"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>`,
+        masterBackground:
+            '<a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="bg1"/></a:gs><a:gs pos="100000"><a:schemeClr val="bg2"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>',
+        slides: [
+            {
+                shapes:
+                    title('How a slide is made') +
+                    deckShape(
+                        'Body',
+                        '',
+                        deckText('A slide is a list of shapes, each drawn over the one before') +
+                            deckText('Its text can be in lists inside lists', '', '<a:pPr lvl="1"/>') +
+                            deckText('First', '', '<a:pPr><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/></a:pPr>') +
+                            deckText('Second', '', '<a:pPr><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/></a:pPr>') +
+                            `<a:p><a:r><a:rPr lang="en-US"/><a:t>What it doesn’t say comes from </a:t></a:r><a:r><a:rPr lang="en-US" b="1"><a:solidFill><a:schemeClr val="accent4"/></a:solidFill></a:rPr><a:t>its layout</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t>, as </a:t></a:r><a:r><a:rPr lang="en-US"><a:hlinkClick r:id="rId2" tooltip="An example"/></a:rPr><a:t>the standard says</a:t></a:r></a:p>`,
+                        { ph: '<p:ph idx="1"/>' }
+                    ),
+                uses: [{ rel: 'hyperlink', target: 'https://example.com/slides', external: true }],
+                notes: ['Say hello.', 'Then ask who has seen inside one before.'],
+            },
+            {
+                shapes:
+                    title('Shapes, a table and a picture') +
+                    deckShape(
+                        'Rounded',
+                        `${deckAt(40, 110, 150, 100)}${preset('roundRect', '<a:gd name="adj" fmla="val 25000"/>')}${fill('accent1')}`,
+                        deckText('Go on', `${fill('bg1')}`, '<a:pPr algn="ctr"/>'),
+                        {
+                            body: '<a:bodyPr anchor="ctr"/>',
+                            about: '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>',
+                        }
+                    ) +
+                    line +
+                    group +
+                    picture +
+                    table,
+                uses: [
+                    { rel: 'image', target: '../media/image1.png' },
+                    { rel: 'comments', target: '../comments/comment1.xml' },
+                ],
+            },
+            {
+                attributes: 'show="0"',
+                shapes: title('Kept back') + deckShape('Body', '', deckText('The show passes over this one.'), { ph: '<p:ph idx="1"/>' }),
+            },
+        ],
+        uses: [{ rel: 'commentAuthors', target: 'commentAuthors.xml' }],
+        parts: [
+            { name: 'ppt/media/image1.png', data: png(64, 64, (x, y) => [x * 4, y * 4, 255 - (x + y) * 2]) },
+            {
+                name: 'ppt/commentAuthors.xml',
+                type: `${DECK_TYPES}commentAuthors+xml`,
+                data: `<p:cmAuthorLst ${DECK_SPACES}><p:cmAuthor id="0" name="Chimera" initials="C" lastIdx="1" clrIdx="0"/></p:cmAuthorLst>`,
+            },
+            {
+                name: 'ppt/comments/comment1.xml',
+                type: `${DECK_TYPES}comments+xml`,
+                data: `<p:cmLst ${DECK_SPACES}><p:cm authorId="0" dt="2026-12-30T09:30:00.000" idx="1"><p:pos x="10" y="10"/><p:text>Is a circle a polygon?</p:text></p:cm></p:cmLst>`,
+            },
+        ],
+    });
+}
+
+/** A show that starts a program when the mouse only passes over its text, as the ones that spread the Zusy downloader did. This one starts nothing worse than Notepad. */
+export function deckHoverSample(): Uint8Array {
+    return deckPackage({
+        type: `${DECK_TYPES}slideshow.main+xml`,
+        slides: [
+            {
+                shapes: deckShape('Title', '', deckText('Loading… please wait', '<a:hlinkMouseOver r:id="rId2" action="ppaction://program"/>'), { ph: '<p:ph type="title"/>' }),
+                uses: [{ rel: 'hyperlink', target: 'notepad.exe', external: true }],
+            },
+        ],
+    });
+}
+
 /** A ZIP with the extra fields programs write: Info-ZIP's times and owners on Unix, Windows' times, a name in UTF-8, Android's alignment; and a symbolic link. */
 export function zipExtrasSample(): Uint8Array {
     // 1997-04-23 14:02:10 UTC, in seconds from 1970 and in 100-nanosecond steps from 1601.
@@ -6894,6 +7119,19 @@ export function samples(): Sample[] {
                 'It has Excel 4.0 macros, on “Macro1” (hidden): macros kept as a sheet of formulas, from before Visual Basic. Its name “Auto_Open” makes them run by themselves, if Excel is allowed to. Malware uses them because fewer security tools look at them.',
             ],
             alerts: ['Its formulas ask another program for data (DDE: “example|nothing”): Excel starts the program it names, after asking, and workbooks have used it to run commands.'],
+        },
+        {
+            name: 'presentation.pptx',
+            format: 'zip',
+            about: 'PowerPoint presentation: text in lists, shapes and a group of them, a table, a picture cut round and turned, a link, a jump, notes, a comment, sections and a hidden slide',
+            data: deckSample(),
+        },
+        {
+            name: 'hover.ppsx',
+            format: 'zip',
+            about: 'PowerPoint show that starts a program (Notepad) when the mouse passes over its text',
+            data: deckHoverSample(),
+            alerts: ['Moving the mouse over something on slide 1 runs a program: “notepad.exe”. Nobody has to click: presentations have used this to run commands (the Zusy downloader did, in 2017).'],
         },
         { name: 'drawing.shg', format: 'shg', about: 'Windows Help picture: a metafile, with a hotspot that opens a popup', data: helpDrawing() },
         {

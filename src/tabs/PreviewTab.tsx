@@ -11,6 +11,7 @@ import { DialogPreview } from './DialogPreview';
 import { DocumentPreview } from './DocumentPreview';
 import { FlashPreview } from './FlashPreview';
 import { MapPreview } from './MapPreview';
+import { SlidesPreview } from './SlidesPreview';
 import { TablePreview } from './TablePreview';
 import { VoxelViewer } from './VoxelViewer';
 import { TeamColorSelect, useTeamColor } from '../components/TeamColor';
@@ -86,6 +87,8 @@ export function PreviewTab({
             return <PicturePreview width={preview.width} height={preview.height} rgba={preview.rgba} toggle={preview.toggle} fileName={fileName} />;
         case 'drawing':
             return <DrawingPreview drawing={preview} fileName={fileName} />;
+        case 'slides':
+            return <SlidesPreview preview={preview} fileName={fileName} />;
         case 'audio':
             return <AudioPreview clip={preview} fileName={fileName} />;
         case 'music':

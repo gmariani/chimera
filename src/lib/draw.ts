@@ -1,4 +1,5 @@
 import type { DrawingPaint, DrawingPreview, Matrix } from '../core/types';
+import { drawWords } from './draw-words';
 import { fontFamily } from './fonts';
 
 /**
@@ -8,6 +9,7 @@ import { fontFamily } from './fonts';
 
 type Item = DrawingPreview['items'][number];
 type TextItem = Extract<Item, { kind: 'text' }>;
+type WordsItem = Extract<Item, { kind: 'words' }>;
 type ShapeItem = Extract<Item, { kind: 'shape' }>;
 type InnerItem = Extract<Item, { kind: 'drawing' }>;
 type PictureItem = Extract<Item, { kind: 'picture' }>;
@@ -192,8 +194,8 @@ class Painter {
         }
         ctx.setTransform(...m);
         ctx.globalAlpha = item.opacity ?? 1;
-        // Smoothed when it's made smaller; its own pixels when it's made larger, as Windows shows them.
-        ctx.imageSmoothingEnabled = scaleOf(m) < Math.sqrt(w * h);
+        // Smoothed when it's made smaller; its own pixels when it's made larger, as Windows shows them, unless it says.
+        ctx.imageSmoothingEnabled = item.smooth || scaleOf(m) < Math.sqrt(w * h);
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(this.picture(item.picture), x, y, w, h, 0, 0, 1, 1);
         ctx.globalAlpha = 1;
@@ -214,6 +216,16 @@ class Painter {
         ctx.clip(p);
         new Painter(ctx, item.drawing, m, this.zoom, this.density).draw();
         ctx.restore();
+    }
+
+    /** Text is set at its size on the canvas, so its letters are as sharp as they can be. */
+    private words(item: WordsItem): void {
+        const m = times(this.base, item.matrix);
+        const scale = scaleOf(m);
+        if (!(scale > 0.001) || !Number.isFinite(scale)) return;
+        this.ctx.setTransform(m[0] / scale, m[1] / scale, m[2] / scale, m[3] / scale, m[4], m[5]);
+        drawWords(this.ctx, item, scale);
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
 
     private text(item: TextItem): void {
@@ -297,6 +309,7 @@ class Painter {
             if (item.kind === 'shape') this.shape(item);
             else if (item.kind === 'picture') this.image(item);
             else if (item.kind === 'drawing') this.inside(item);
+            else if (item.kind === 'words') this.words(item);
             else this.text(item);
         }
         ctx.restore();

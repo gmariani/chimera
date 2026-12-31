@@ -23,6 +23,7 @@ function pictureOf(preview: Preview | undefined, size: number): Thumbnail | null
     if (!preview) return null;
     if (preview.kind === 'picture') return preview;
     if (preview.kind === 'drawing') return drawn(preview, size);
+    if (preview.kind === 'slides' && preview.slides.length) return drawn(preview.draw(0), size);
     if (preview.kind === 'images' && preview.palette && preview.frames[0]) {
         const { width, height, pixels } = preview.frames[0];
         const rgba = new Uint8Array(width * height * 4);

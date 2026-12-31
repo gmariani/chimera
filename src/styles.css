@@ -1911,6 +1911,93 @@ html {
     image-rendering: pixelated;
 }
 
+/* A presentation: the slide on its stage, the speaker's notes beneath, the list of slides beside it. */
+.slide-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 1.5rem;
+    background-color: var(--bp-deep);
+}
+
+.slide-canvas {
+    display: block;
+    width: 100%;
+    outline: 1px solid var(--bp-rule);
+    transition: opacity 0.15s;
+}
+
+.slide-canvas.is-waiting {
+    opacity: 0.6;
+}
+
+.slide-notes {
+    padding: 1.25rem 1.5rem;
+    border-top: 1px solid var(--bp-rule);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.slide-notes-title {
+    margin-bottom: 0.5rem;
+    color: var(--bs-secondary-color);
+    font-size: 0.875em;
+}
+
+.slide-list {
+    max-height: 26rem;
+    margin: 0 0 1.25rem;
+    padding: 0;
+    overflow-y: auto;
+    border: 1px solid var(--bp-rule);
+    list-style: none;
+}
+
+.slide-list li + li {
+    border-top: 1px solid var(--bp-rule);
+}
+
+.slide-list button {
+    display: flex;
+    gap: 0.75rem;
+    align-items: baseline;
+    width: 100%;
+    padding: 0.4rem 0.75rem;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 0.875rem;
+    text-align: left;
+}
+
+.slide-list button:hover {
+    background: var(--bp-panel, rgba(255, 255, 255, 0.05));
+}
+
+.slide-list button.is-current {
+    box-shadow: inset 3px 0 0 var(--bp-accent);
+    background: rgba(255, 255, 255, 0.07);
+}
+
+.slide-list button:focus-visible {
+    outline: 1px solid var(--bp-accent);
+    outline-offset: -1px;
+}
+
+.slide-list-number {
+    min-width: 1.5rem;
+    color: var(--bs-secondary-color);
+    text-align: right;
+}
+
+.slide-list-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /*
  * Formatted pages (a help file's topics): a window drawn as a blueprint, as a dialog is, but the page in it in the
  * file's own colors and fonts, black on white unless it says otherwise, as the program showed it.

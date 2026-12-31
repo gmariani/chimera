@@ -19,6 +19,14 @@ export async function exercise(data: Uint8Array, name: string, depth = 0): Promi
                     // Frames the browser decodes (H.264, by WebCodecs) can't be in Node: that isn't a finding.
                     if (!(e instanceof Error && /has no WebCodecs/.test(e.message))) throw e;
                 }
+        if (p.kind === 'slides')
+            for (const i of new Set([0, 1, p.slides.length - 1]))
+                try {
+                    if (i >= 0 && i < p.slides.length) p.draw(i);
+                } catch (e) {
+                    // A slide that's listed but missing is said to be, in its place: that isn't a finding.
+                    if (!(e instanceof Error && e.message === 'This slide’s part isn’t in the file.')) throw e;
+                }
         if ((p.kind === 'picture' || p.kind === 'images') && p.toggle) p.toggle.off();
         if (p.kind === 'stack') for (const item of p.items) await preview(item.preview);
     };

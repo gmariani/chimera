@@ -1,4 +1,4 @@
-import type { Entry, FormatDescriptor, IndexedImage, Parsed, Preview, VideoFrame } from '../core/types';
+import type { DrawingPreview, Entry, FormatDescriptor, IndexedImage, Parsed, Preview, VideoFrame } from '../core/types';
 import { FORMATS, RAW } from '../formats';
 import type { Check } from '../formats/inspect';
 import type { NamedPalette } from '../lib/palettes';
@@ -35,10 +35,11 @@ export interface Transport {
 
 /** A preview, with what it decodes on demand coming from the worker (so it's asynchronous). */
 export type UiPreview =
-    | Exclude<Preview, { kind: 'images' | 'picture' | 'video' | 'stack' }>
+    | Exclude<Preview, { kind: 'images' | 'picture' | 'video' | 'slides' | 'stack' }>
     | (Omit<Extract<Preview, { kind: 'images' }>, 'toggle'> & { toggle?: { label: string; off(): Promise<IndexedImage[]>; startsOff?: boolean; legend?: { label: string; index: number }[] } })
     | (Omit<Extract<Preview, { kind: 'picture' }>, 'toggle'> & { toggle?: { label: string; off(): Promise<Uint8Array> } })
     | (Omit<Extract<Preview, { kind: 'video' }>, 'frame'> & { frame(index: number, playing?: boolean): Promise<VideoFrame> })
+    | (Omit<Extract<Preview, { kind: 'slides' }>, 'draw'> & { draw(index: number): Promise<DrawingPreview> })
     | { kind: 'stack'; items: { title: string; preview: UiPreview }[] };
 
 export type UiParsed = Omit<Parsed, 'preview'> & { preview?: UiPreview };
@@ -384,6 +385,11 @@ export class Engine {
                     const { frame, ...rest } = p;
                     handles.push(frame);
                     return { ...rest, frame: (i: number, playing?: boolean) => this.call<VideoFrame>(`Decoding frame ${i + 1}`, frame, generation, [i, playing]) };
+                }
+                case 'slides': {
+                    const { draw, ...rest } = p;
+                    handles.push(draw);
+                    return { ...rest, draw: (i: number) => this.call<DrawingPreview>(`Drawing slide ${i + 1}`, draw, generation, [i]) };
                 }
                 case 'stack':
                     return { kind: 'stack', items: p.items.map((item) => ({ title: item.title, preview: preview(item.preview) })) };

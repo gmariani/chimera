@@ -4,6 +4,7 @@ import type { Entry, ParseContext, Preview, TableRow } from '../../core/types';
 import cfb from '../cfb';
 import { readExcel } from './excel';
 import { Package, properties, type Relationship } from './package';
+import { readPowerPoint } from './powerpoint';
 import { readWord } from './word';
 
 /**
@@ -170,6 +171,7 @@ const ROLES: Record<string, string> = {
     viewProps: 'how it was last viewed',
     tableStyles: 'the styles tables can have',
     commentAuthors: 'who wrote the comments',
+    authors: 'who wrote the comments',
     tags: 'data an add-in keeps with it',
     audio: 'a sound',
     video: 'a video',
@@ -310,6 +312,13 @@ export function readOffice(entries: readonly Entry[], context: ParseContext): Of
         view.items.push(...excel.items);
         view.warnings.push(...excel.warnings);
         view.alerts.push(...excel.alerts);
+    }
+    if (kind?.program === 'PowerPoint') {
+        const deck = readPowerPoint(pkg, main!.part!.name);
+        view.summary.push(...deck.summary);
+        view.items.push(...deck.items);
+        view.warnings.push(...deck.warnings);
+        view.alerts.push(...deck.alerts);
     }
     view.summary.push(...reaches(all, program, view.warnings, view.alerts));
 

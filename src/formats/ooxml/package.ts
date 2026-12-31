@@ -43,6 +43,12 @@ const NAMESPACES: Record<string, string> = {
     'http://purl.oclc.org/ooxml/drawingml/chart': 'c',
     'http://schemas.openxmlformats.org/drawingml/2006/diagram': 'dgm',
     'http://purl.oclc.org/ooxml/drawingml/diagram': 'dgm',
+    'http://schemas.microsoft.com/office/drawing/2008/diagram': 'dsp',
+    'http://schemas.microsoft.com/office/drawing/2010/main': 'a14',
+    'http://schemas.openxmlformats.org/presentationml/2006/main': 'p',
+    'http://purl.oclc.org/ooxml/presentationml/main': 'p',
+    'http://schemas.microsoft.com/office/powerpoint/2010/main': 'p14',
+    'http://schemas.microsoft.com/office/powerpoint/2018/8/main': 'p188',
     'http://schemas.openxmlformats.org/officeDocument/2006/math': 'm',
     'http://purl.oclc.org/ooxml/officeDocument/math': 'm',
     'http://schemas.openxmlformats.org/markup-compatibility/2006': 'mc',
@@ -73,6 +79,8 @@ export interface Relationship {
     part?: PackageFile;
 }
 
+/** Bytes of XML kept read, for parts asked for more than once: past this, they're read again. */
+const MOST_KEPT = 1 << 24;
 /** Relationships read from one file; more than any real one has. */
 const MOST_RELATIONSHIPS = 50_000;
 
@@ -94,6 +102,8 @@ export class Package {
     private readonly related = new Map<string, Relationship[]>();
     private readonly byId = new Map<string, Map<string, Relationship>>();
     private count = 0;
+    private kept = 0;
+    private readonly told = new Set<string>();
 
     constructor(readonly files: readonly PackageFile[]) {
         for (const f of files) {
@@ -126,7 +136,16 @@ export class Package {
         if (!file) return null;
         const kept = this.trees.get(file.name);
         if (kept !== undefined) return kept;
+        const before = this.problems.length;
         const root = this.read(file);
+        // One read before said what's wrong with it then.
+        if (this.told.has(file.name)) this.problems.length = before;
+        this.told.add(file.name);
+        this.kept += file.data.length;
+        if (this.kept > MOST_KEPT) {
+            this.trees.clear();
+            this.kept = file.data.length;
+        }
         this.trees.set(file.name, root);
         return root;
     }

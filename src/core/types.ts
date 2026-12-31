@@ -250,6 +250,7 @@ export type Preview =
      */
     | { kind: 'map'; latitude: number; longitude: number; facts: [string, string][]; note?: string }
     | DrawingPreview
+    | SlidesPreview
     /** Several previews of the same file, e.g. a mission's map and its text. */
     | { kind: 'stack'; items: { title: string; preview: Preview }[] };
 
@@ -322,7 +323,10 @@ export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
           /** Where that part goes: a square of 1 by 1, its corner at 0, 0, placed by this. */
           matrix: Matrix;
           opacity?: number;
+          /** Smoothed when it's made larger too, as Office shows pictures; Windows shows a metafile's own pixels. */
+          smooth?: boolean;
       }
+    | DrawingWords
     /** Another drawing, its whole view placed as a picture is. */
     | { kind: 'drawing'; drawing: DrawingPreview; matrix: Matrix }
     | {
@@ -353,6 +357,70 @@ export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
           box?: { width: number; height: number; line: 'top' | 'middle' | 'bottom'; wrap: boolean };
       }
 );
+
+/** Paragraphs in a box, as a slide has them: their lines are broken when they're drawn, by the fonts there are. */
+export interface DrawingWords {
+    kind: 'words';
+    /** Places the box, its corner at 0, 0; every size here is in the units it's in. */
+    matrix: Matrix;
+    width: number;
+    height: number;
+    /** Where the text stands in it when there's room to spare, or too little. */
+    line: 'top' | 'middle' | 'bottom';
+    wrap: boolean;
+    /** Side by side, and the gap between them. */
+    columns?: { count: number; gap: number };
+    paragraphs: DrawingParagraph[];
+}
+export interface DrawingParagraph {
+    /** An empty paragraph has one with no text, for its height. */
+    runs: DrawingRun[];
+    align?: 'left' | 'center' | 'right' | 'justify';
+    rtl?: boolean;
+    /** Kept free on the side it starts from, and on the other. */
+    left?: number;
+    right?: number;
+    /** From there, for the first line: negative hangs it out. */
+    first?: number;
+    before?: number;
+    after?: number;
+    /** Between lines: as many times the font's own height, or exactly this. */
+    lines?: { times: number } | { exact: number };
+    /** Stands where the first line starts, before its text. */
+    bullet?: DrawingRun;
+    tabs?: { at: number; align: 'left' | 'center' | 'right' }[];
+    /** Between the stops after those. */
+    tabEvery?: number;
+}
+export interface DrawingRun {
+    /** A line break is \n, a tab \t. */
+    text: string;
+    size: number;
+    face?: string;
+    family?: DocumentStyle['family'];
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    strike?: boolean;
+    /** How far it stands above the line (below, when negative), in ems of the size it'd have there; it's smaller then. */
+    raise?: number;
+    /** More between its characters. */
+    space?: number;
+    /** CSS's. */
+    color: string;
+    back?: string;
+}
+
+/** A presentation: its slides, each drawn when it's asked for. */
+export interface SlidesPreview {
+    kind: 'slides';
+    /** In pixels, at 96 to the inch. */
+    width: number;
+    height: number;
+    slides: { title: string; hidden?: boolean; /** What the speaker sees. */ notes?: string }[];
+    draw(index: number): DrawingPreview;
+    note?: string;
+}
 
 export interface DocumentPreview {
     kind: 'document';

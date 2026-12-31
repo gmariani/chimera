@@ -130,6 +130,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `macros.docm` | Word document with macros, and a template, a DDE field and an object that reach outside it (to addresses that lead nowhere) | 8,748 bytes |
 | `workbook.xlsx` | Excel workbook: text, dates, money, a formula shared by three cells, one with no result saved, a name, a link, a comment, a picture, a hidden sheet and a hidden column | 22,349 bytes |
 | `macros.xlsm` | Excel workbook with a hidden sheet of Excel 4.0 macros that shows a message on opening, and a formula that asks another program for data (one that doesn’t exist) | 5,499 bytes |
+| `presentation.pptx` | PowerPoint presentation: text in lists, shapes and a group of them, a table, a picture cut round and turned, a link, a jump, notes, a comment, sections and a hidden slide | 39,100 bytes |
+| `hover.ppsx` | PowerPoint show that starts a program (Notepad) when the mouse passes over its text | 12,121 bytes |
 | `drawing.shg` | Windows Help picture: a metafile, with a hotspot that opens a popup | 728 bytes |
 | `help.hlp` | Windows Help file (Windows 3.1): two topics, one with a table in its non-scrolling band, two fonts, phrase-compressed and LZ77, indexes, a window, a picture with a hotspot | 5,147 bytes |
 | `patch.rtp` | RTPatch patch, laid out as Counterstrike’s: a file added, one deleted, and one changed by a program using every operation | 355 bytes |

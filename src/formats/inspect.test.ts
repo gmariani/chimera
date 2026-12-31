@@ -148,7 +148,7 @@ describe('checks every file gets', () => {
  */
 const SAMPLES = join(__dirname, '../../samples');
 /** Samples that must be called out as dangerous: files from a real piece of malware (a PHP kit) named and started like pictures that aren't, a file that isn't what its name says, and a document whose macros and template would run code. */
-const FLAGGED = [/generated\/macros\.(docm|xlsm)$/, /(^|\/)loginlock\/images\/.*\.(gif|png)$/, /-malicious\.(gif|png)$/, /(^|\/)jpeg-not-a-jpeg\.jpg$/];
+const FLAGGED = [/generated\/(macros\.(docm|xlsm)|hover\.ppsx)$/, /(^|\/)loginlock\/images\/.*\.(gif|png)$/, /-malicious\.(gif|png)$/, /(^|\/)jpeg-not-a-jpeg\.jpg$/];
 /**
  * Real programs under names of their own, which are called out as any program under another type's name is: Dune 2000's
  * CD carries DirectX's drivers named .acv, .nec, .x86 and .mpd, 3dfx microcode (ELF) named .uc, and MindSpring's setup
