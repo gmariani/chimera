@@ -43,10 +43,10 @@ describe('Excel workbooks', () => {
         for (const t of ['BOF', 'CodePage', 'Font', 'Format', 'XF', 'BoundSheet8', 'SST', 'EOF', 'Dimensions', 'Row', 'LabelSst', 'Number', 'RK', 'BoolErr', 'Formula']) expect(terms).toContain(t);
         const inBook = fields.filter((f) => /^(rw|col|ixfe|isst|num|RK|cce|rgce)$/.test(f.term ?? ''));
         expect(inBook.length).toBeGreaterThan(20);
-        expect(fields.filter((f) => f.term && !f.note).map((f) => `${f.name} <${f.term}>`)).toEqual([]);
+        // A formula's codes say what they are, and the formula they make up is above them.
+        expect(fields.filter((f) => f.term && !f.note && !f.term.startsWith('Ptg')).map((f) => `${f.name} <${f.term}>`)).toEqual([]);
         const rk = fields.find((f) => f.term === 'RK' && f.name === 'Number')!;
         expect(rk.value).toBe('42');
-        // The formula's codes are one field: they're shown, not listed.
         expect(fields.find((f) => f.term === 'rgce')!.length).toBe(7);
     });
 

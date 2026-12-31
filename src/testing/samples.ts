@@ -9,6 +9,7 @@
  * out every time. This runs in Node (the script, without a bundler, and the
  * tests), so it imports only the plain test encoders.
  */
+
 import { emfPicture, emfPlusPicture, wmfPicture } from './metafiles.ts';
 import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
@@ -20,6 +21,7 @@ import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { vorbisSetupPacket } from '../formats/ogg/setup.test-util.ts';
+import * as biff from '../formats/cfb/excel.test-util.ts';
 import { cell, formula, part as binaryPart, ptg, rec, shared, shares, w16, w32, w8, wf64, wide } from '../formats/ooxml/excel-binary.test-util.ts';
 import { encryptAgile, encryptStandard } from '../formats/cfb/office-crypt.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
@@ -2252,6 +2254,40 @@ export interface WorkbookOptions {
     cutShort?: boolean;
     /** The sheet's EOF record is left out. */
     noEnd?: boolean;
+    /** More records: in the workbook's settings, among the sheet's cells and the macro sheet's, and more sheets with theirs. */
+    settings?: readonly number[];
+    cells?: readonly number[];
+    macros?: readonly number[];
+    /** Rows the sheet says it has, when there are more than 3. */
+    rows?: number;
+    sheets?: { name: string; records: readonly number[] }[];
+}
+
+/**
+ * The sample workbook with formulas of each kind: one that three cells share, one that's an array, one that gives text,
+ * a list of values, a name, and a cell of another sheet.
+ */
+export function formulasWorkbook(): Uint8Array {
+    return excelWorkbook({
+        settings: [...biff.own(2), ...biff.references([0, 1, 1]), ...biff.name('Rate', [0x3a, ...biff.w16(0, 0, 0)])],
+        rows: 6,
+        cells: [
+            // =A4*Rate, for each row.
+            ...biff.cell.number(3, 0, 10),
+            ...biff.cell.shares(3, 1, 2.5, 3, 1),
+            ...biff.shared(3, 5, 1, 1, [...biff.ptg.off(0, 0xff), ...biff.ptg.name(1), ...biff.ptg.times]),
+            ...biff.cell.formula(3, 2, 60, biff.formula([...biff.ptg.range(3, 5, 0, 0), ...biff.ptg.sum])),
+            ...biff.cell.number(4, 0, 20),
+            ...biff.cell.shares(4, 1, 5, 3, 1),
+            ...biff.cell.formula(4, 2, 350, biff.shares(4, 2)),
+            ...biff.array(4, 4, 2, 2, [...biff.ptg.range(3, 5, 0, 0, 0x65), ...biff.ptg.range(3, 5, 1, 1, 0x65), ...biff.ptg.times, ...biff.ptg.funcOf(1, 4)]),
+            ...biff.cell.number(5, 0, 30),
+            ...biff.cell.shares(5, 1, 7.5, 3, 1),
+            ...biff.cell.formulaText(5, 2, '0.25 each', biff.formula([...biff.ptg.sheet(0, 0, 0), ...biff.ptg.text(' each'), ...biff.ptg.join])),
+            ...biff.cell.formula(5, 3, 10, biff.formula([...biff.ptg.array, ...biff.ptg.funcOf(1, 4)], [1, ...biff.w16(1), ...[1, 2, 3, 4].flatMap((v) => [1, ...biff.wf64(v)])])),
+        ],
+        sheets: [{ name: 'Rates', records: [...biff.rec(512, biff.w32(0, 1), biff.w16(0, 1, 0)), ...biff.cell.number(0, 0, 0.25)] }],
+    });
 }
 
 /**
@@ -2273,7 +2309,11 @@ export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
     const EOF = record(0x000a);
     const xf = (font: number, format: number, flags: number) => record(0x00e0, u16(font), u16(format), u16(flags), [0x20, 0, 0, 0], u32(0), u32(0), u16(0x20c0));
     const strings = ['Name', 'Chimera', 'Größe', 'Ω sample'];
-    const sheets = [{ name: 'Sheet1', hidden: 0, kind: 0 }, ...(options.macroSheet ? [{ name: 'Macro1', hidden: 1, kind: 1 }] : [])];
+    const sheets = [
+        { name: 'Sheet1', hidden: 0, kind: 0 },
+        ...(options.macroSheet ? [{ name: 'Macro1', hidden: 1, kind: 1 }] : []),
+        ...(options.sheets ?? []).map((s) => ({ name: s.name, hidden: 0, kind: 0 })),
+    ];
     const head = [
         ...bof(0x0005),
         ...(options.encrypted ? record(0x002f, u16(0), u16(0x1234), u16(0xabcd)) : []),
@@ -2287,6 +2327,7 @@ export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
     ];
     const tail = [
         ...(options.dde ? [...record(0x01ae, u16(0), u16(11), chars('cmd\x03/c calc')), ...record(0x0023, u16(0x0002), u32(0), short('calc'))] : []),
+        ...(options.settings ?? []),
         // Auto_Open is built-in name 1, kept as that one character.
         ...(options.macroSheet ? record(0x0018, u16(0x0020), [0, 1], u16(0), u16(0), u16(0), [0, 0, 0, 0], [0, 1]) : []),
         ...record(0x00fc, u32(strings.length), u32(strings.length), ...strings.map(long)),
@@ -2297,7 +2338,7 @@ export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
     const cell = (row: number, col: number, format: number) => [...u16(row), ...u16(col), ...u16(format)];
     const sheet = [
         ...bof(0x0010),
-        ...record(0x0200, u32(0), u32(3), u16(0), u16(4), u16(0)),
+        ...record(0x0200, u32(0), u32(options.rows ?? 3), u16(0), u16(4), u16(0)),
         ...[0, 1, 2].flatMap((r) => record(0x0208, u16(r), u16(0), u16(4), u16(0x00ff), u16(0), u16(0), u16(0x0100), u16(0x000f))),
         ...strings.flatMap((_, i) => record(0x00fd, cell(0, i, 1), u32(i))),
         ...record(0x0203, cell(1, 0, 1), f64(1.5)),
@@ -2307,10 +2348,12 @@ export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
         ...record(0x0205, cell(2, 1, 1), [0x07, 1]),
         // =1+2, worked out to 3: two whole numbers (PtgInt) and an addition (PtgAdd).
         ...record(0x0006, cell(2, 2, 1), f64(3), u16(0), u32(0), u16(7), [0x1e, ...u16(1), 0x1e, ...u16(2), 0x03]),
+        ...(options.cells ?? []),
         ...(options.noEnd ? [] : EOF),
     ];
-    const macro = options.macroSheet ? [...bof(0x0040), ...EOF] : [];
-    const stream = [...head, ...listed([globals, globals + sheet.length]), ...tail, ...sheet, ...macro];
+    const parts = [sheet, ...(options.macroSheet ? [[...bof(0x0040), ...(options.macros ?? []), ...EOF]] : []), ...(options.sheets ?? []).map((s) => [...bof(0x0010), ...s.records, ...EOF])];
+    const starts = parts.map((_, i) => globals + parts.slice(0, i).reduce((sum, p) => sum + p.length, 0));
+    const stream = [...head, ...listed(starts), ...tail, ...parts.flat()];
     // A record that says it's 16 bytes longer than it is.
     if (options.cutShort) stream.push(...u16(0x0203), ...u16(30), ...cell(3, 0, 1));
     return compoundFile([
@@ -7091,6 +7134,12 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Excel 97 workbook in a compound file: a font, a date format, cell formats, shared strings (two in UTF-16), a sheet with text, numbers, a date, TRUE, an error and a formula',
             data: excelWorkbook(),
+        },
+        {
+            name: 'formulas.xls',
+            format: 'cfb',
+            about: 'Excel 97 workbook with formulas: one that three cells share, an array formula, one that gives text, a list of values, a name, and a cell of another sheet',
+            data: formulasWorkbook(),
         },
         {
             name: 'macros.doc',

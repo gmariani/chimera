@@ -1,5 +1,5 @@
 import { CHARSET_NAMES } from '../charsets';
-import { bytesLabel } from '../../core/bytes';
+import { bytesLabel, hex } from '../../core/bytes';
 import { type BitPart, bitsOf, glimpse, h, n, numberText, plural, quoted } from '../../core/field-reader';
 import { type Book, booleanOrError, cellName, type Cell, colorText, ERRORS, fontName, formatName, type RecordReader, rkNumber, type Value, valueText } from './excel-book';
 import { CHART_READERS } from './excel-charts';
@@ -127,6 +127,9 @@ function formulaValue(r: RecordReader): Value {
     return value;
 }
 
+/** Records of a cell with a formula. Excel 3.0 and 4.0 gave it other numbers, which some programs write in newer workbooks too. */
+export const CELL_FORMULAS = new Set([6, 518, 1030]);
+
 /** The cells in a record, when it's one of those that hold cells. */
 export function cellsOf(type: number, r: RecordReader, book: Book): Cell[] {
     const at = r.at;
@@ -136,6 +139,8 @@ export function cellsOf(type: number, r: RecordReader, book: Book): Cell[] {
     const one = (value: Value): Cell[] => (r.room >= 6 || r.at > at ? [{ row, col, format, value }] : []);
     switch (type) {
         case 6:
+        case 518:
+        case 1030:
             r.at += 6;
             return one(formulaValue(r));
         case 253:
@@ -400,6 +405,8 @@ const OBJECT_PARTS: Record<number, [term: string, name: string, note: string]> =
     20: ['FtCblsFmla', 'Linked cell', 'The cell the control’s value goes to.'],
     21: ['FtCmo', 'What it is', 'What kind of object it is, its number, and whether it’s locked.'],
 };
+/** The parts that are a formula: a macro's name, or cells. */
+const FORMULAS = new Set([4, 14, 20]);
 const PICTURE_OPTIONS: BitPart[] = [
     [0, 1, 'Keeps its shape', 'fAutoPict', 'Its height and width keep their proportion.'],
     [1, 1, 'Live data', 'fDde', 'Its data comes from another program by DDE.'],
@@ -412,9 +419,71 @@ const PICTURE_OPTIONS: BitPart[] = [
     [9, 1, 'Loads itself', 'fAutoLoad', 'Its program is started when the file is opened.'],
 ];
 
+/** A formula of an object's, in `size` bytes up to `end`: its codes, and maybe a byte to make them even. */
+function objectFormula(r: RecordReader, size: number, end: number, note: string, term = 'fmla'): string {
+    const stop = Math.min(end, r.at + size);
+    if (stop - r.at < 6) return '';
+    const codes = r.u16('Formula’s size', `${term}.fmla.cce`, { note: 'How many bytes the formula’s codes take.', show: (v) => bytesLabel(v & 0x7fff) }) & 0x7fff;
+    r.bytes('Unused', `${term}.fmla.unused`, 4, 'Ignored.');
+    // Another program's object has a code here that only says so.
+    if (r.u8At(r.at) === 2 && codes && r.at < stop) {
+        r.bytesAs('Formula', `${term}.fmla.rgce`, Math.min(codes, stop - r.at), 'None', 'A code that stands for the object itself, in place of a formula.');
+        return '';
+    }
+    const text = r.tokens('Formula', `${term}.fmla.rgce`, Math.min(codes, stop - r.at), { note, extra: r.end - stop });
+    if (stop > r.at) r.bytes('Padding', `${term}.padding`, stop - r.at, 'Makes the size even.');
+    return text;
+}
+
+/** What a picture shows ([MS-XLS] 2.5.150 FtPictFmla): cells or another program's data, by a formula; or an object, by its program's name and where its data is. */
+function pictureSource(r: RecordReader, end: number, options: number): string | undefined {
+    if (end < r.at + 2) return undefined;
+    const size = r.u16('Source’s size', 'fmla.cbFmla', { note: 'How many bytes say what the picture shows.', show: bytesLabel });
+    const stop = Math.min(end, r.at + size);
+    const embedded = stop >= r.at + 7 && r.u8At(r.at + 6) === 2;
+    const formula = objectFormula(r, size, end, 'What the picture shows: cells, or another program’s data.');
+    if (!embedded) return formula || undefined;
+    let program = '';
+    if (stop >= r.at + 3) {
+        r.u8('Kind', 'fmla.embedInfo.ttb', { note: 'Always 3.' });
+        const count = r.u8('Program’s name, length', 'fmla.embedInfo.cbClass', { note: 'How many characters the name has.' });
+        r.u8('Reserved', 'fmla.embedInfo.reserved', { note: 'Always 0.' });
+        if (count && stop > r.at + 1)
+            program = r.chars(
+                'Program’s name',
+                'fmla.embedInfo.strClass',
+                Math.min(count, r.u8At(r.at) & 1 ? (stop - r.at - 1) >> 1 : stop - r.at - 1),
+                'What Windows calls the program or control that made the object: it’s started to edit it.'
+            );
+    }
+    if (stop > r.at) r.bytes('Padding', 'fmla.padding', stop - r.at, 'Makes the size even.');
+    const inStream = !!(options & 0x20);
+    if (end >= r.at + 4)
+        r.u32(inStream ? 'Starts at' : 'Storage', 'lPosInCtlStm', {
+            note: inStream ? 'Where the object’s data starts in the Ctls stream.' : 'The storage in this file with the object’s data: “MBD”, then this number.',
+            show: inStream ? n : (v) => `MBD${hex(v, 8)}`,
+        });
+    if (inStream && end >= r.at + 4) r.u32('Data’s size', 'cbBufInCtlStm', { note: 'How much of the Ctls stream is its data.', show: bytesLabel });
+    if (options & 0x10 && end >= r.at + 4) {
+        const key = r.u32('License key’s size', 'key.cbKey', { note: 'How many bytes the license key takes; 0 for none.', show: bytesLabel });
+        if (key && end > r.at) r.bytes('License key', 'key.keyBuf', Math.min(key, end - r.at), 'Shows the control that this file may use it.');
+        for (const [name, term, note] of LINKS) {
+            if (end < r.at + 2) break;
+            const room = r.u16(`${name}, size`, `${term}.cbFmla`, { note: 'How many bytes the formula takes; 0 for none.', show: bytesLabel });
+            objectFormula(r, room, end, note, term);
+        }
+    }
+    return program || undefined;
+}
+const LINKS = [
+    ['Linked cell', 'key.fmlaLinkedCell', 'The cell the control’s value goes to.'],
+    ['List’s cells', 'key.fmlaListFillRange', 'The cells with the control’s list.'],
+];
+
 const object: RecordFields = (r, book) => {
     if (!book.biff8) return undefined;
     let says = '';
+    let picture = 0;
     for (let i = 0; r.room >= 4 && i < 64; i++) {
         const type = r.u16At(r.at);
         const size = r.u16At(r.at + 2);
@@ -430,7 +499,7 @@ const object: RecordFields = (r, book) => {
             term,
             () => {
                 r.u16('Part', 'ft', { note: 'Which part of the object this is.' });
-                r.u16('Size', [4, 9, 14, 20].includes(type) ? 'fmla.cbFmla' : 'cb', { note: 'How many bytes of the part follow.', show: bytesLabel });
+                r.u16('Size', FORMULAS.has(type) ? 'fmla.cbFmla' : 'cb', { note: 'How many bytes of the part follow.', show: bytesLabel });
                 let value: string | undefined;
                 if (type === 21 && size >= 18) {
                     const kind = r.u16('Kind of object', 'ot', { note: 'What kind of object it is.', show: (v) => OBJECTS[v] ?? `Unknown (${n(v)})` });
@@ -460,8 +529,15 @@ const object: RecordFields = (r, book) => {
                     r.guid('ID', 'guid', 'The comment’s own ID.');
                     r.yes('Shared', 'fSharedNote', 2, 'Whether it’s among a shared workbook’s comments.');
                     r.bytes('Unused', 'unused', 4, 'Ignored.');
-                } else if (type === 8) r.bits('Options', 'fAutoPict to fAutoLoad', 2, PICTURE_OPTIONS, 'How the picture is shown and kept.');
+                } else if (type === 8) picture = r.bits('Options', 'fAutoPict to fAutoLoad', 2, PICTURE_OPTIONS, 'How the picture is shown and kept.');
                 else if (type === 7) r.pick('Format', 'cf', 2, { 2: 'Enhanced metafile', 9: 'Bitmap', 0xffff: 'Not said' }, 'The kind of picture.');
+                else if (FORMULAS.has(type) && size) {
+                    value = objectFormula(r, size, end, note) || undefined;
+                    if (type === 4 && value) says += `, runs ${value.slice(1)}`;
+                } else if (type === 9) {
+                    value = pictureSource(r, end, picture);
+                    if (value) says += `, ${value}`;
+                }
                 if (end > r.at) r.bytes('Contents', undefined, end - r.at, 'What this part of the object holds, as it is: this app doesn’t break it down.');
                 return value;
             },
@@ -561,27 +637,34 @@ const STILL_ALLOWED: BitPart[] = [
     [12, 1, 'Filtering', 'iprotAutoFilter', 'People may filter.'], [13, 1, 'Using PivotTables', 'iprotPivotTables', 'People may use PivotTables.'], [14, 1, 'Selecting unlocked cells', 'iprotSelUnlockedCells', 'People may select unlocked cells.'],
 ];
 
+const cellFormula: RecordFields = (r, book) => {
+    let said = '';
+    const what = cell(r, book, () => {
+        const v = formulaValue(r);
+        r.bits(
+            'Options',
+            'fAlwaysCalc to fClearErrors',
+            2,
+            [
+                [0, 1, 'Worked out next time', 'fAlwaysCalc', 'The formula is worked out again when the file is opened.'],
+                [2, 1, 'Fills across', 'fFill', 'The cell’s alignment fills or centers across others.'],
+                [3, 1, 'Shared', 'fShrFmla', 'It’s part of a formula that several cells share.'],
+                [5, 1, 'Errors not checked', 'fClearErrors', 'Excel doesn’t mark problems it sees in the formula.'],
+            ],
+            'How the formula is worked out and kept.'
+        );
+        r.u32('Calculation cache', 'chn', { note: 'For Excel’s own use while it works formulas out.', hex: true });
+        said = r.formula();
+        return v.kind === 'text' ? { kind: 'text', v: 'text' } : v;
+    });
+    return `${what}, from ${said}`;
+};
+
 export const READERS: Record<number, RecordFields> = {
     ...CHART_READERS,
-    6: (r, book) =>
-        cell(r, book, () => {
-            const v = formulaValue(r);
-            r.bits(
-                'Options',
-                'fAlwaysCalc to fClearErrors',
-                2,
-                [
-                    [0, 1, 'Worked out next time', 'fAlwaysCalc', 'The formula is worked out again when the file is opened.'],
-                    [2, 1, 'Fills across', 'fFill', 'The cell’s alignment fills or centers across others.'],
-                    [3, 1, 'Shared', 'fShrFmla', 'It’s part of a formula that several cells share.'],
-                    [5, 1, 'Errors not checked', 'fClearErrors', 'Excel doesn’t mark problems it sees in the formula.'],
-                ],
-                'How the formula is worked out and kept.'
-            );
-            r.u32('Calculation cache', 'chn', { note: 'For Excel’s own use while it works formulas out.', hex: true });
-            r.formula();
-            return v.kind === 'text' ? { kind: 'text', v: 'text' } : v;
-        }),
+    6: cellFormula,
+    518: cellFormula,
+    1030: cellFormula,
     10: nothing,
     12: number('Iterations', 'cIter'),
     13: (r) => CALCULATION[r.i16('Mode', 'fAutoRecalc', { show: (v) => (v === -1 ? CALCULATION[2] : (CALCULATION[v] ?? n(v))) })] ?? CALCULATION[2],
@@ -596,7 +679,11 @@ export const READERS: Record<number, RecordFields> = {
     // Excel 5.0's and 95's: [MS-XLS] doesn't have it, nor a name for its field.
     22: (r) => n(r.u16('Links', undefined, { note: 'How many EXTERNSHEET records follow.' })),
     23: (r, book) => {
-        if (!book.biff8) return glimpse(virtualPath(r.text('Sheet', 'rgch', 1, 'The workbook and the sheet. A 3 at the start means a sheet of this workbook.')));
+        if (!book.biff8) {
+            // Its length leaves out the 3 that says it's one of this workbook's.
+            const count = r.u8('Length', 'cch', { note: 'How many characters it has, without the 3 a sheet of this workbook starts with.' });
+            return glimpse(virtualPath(r.chars('Sheet', 'rgch', count + (r.u8At(r.at) === 3 ? 1 : 0), 'The workbook and the sheet. A 3 at the start means a sheet of this workbook.')));
+        }
         const count = r.u16('Sheets', 'cXTI', { note: 'How many follow.' });
         for (let i = 0; i < count && r.room >= 6 && i < 2000; i++)
             r.group(
@@ -645,8 +732,8 @@ export const READERS: Record<number, RecordFields> = {
         else r.bytes('Other texts’ lengths', 'cchCustMenu to cchStatusText', 4, 'How long its menu text, description, help topic and status text are, a byte each.');
         const stored = r.chars('Name', 'Name', count, flags & 0x20 ? 'One character, whose number says which of Excel’s own names it is.' : undefined);
         const name = flags & 0x20 ? (BUILT_IN_NAMES[stored.charCodeAt(0)] ?? `Built-in name ${stored.charCodeAt(0)}`) : stored;
-        r.tokens('What it stands for', 'rgce', size, 'The cells, value or formula it stands for, as Excel’s codes. They aren’t listed here.');
-        return `${name}${flags & 1 ? ' (hidden)' : ''}${sheet && book.sheets[sheet - 1] ? `, for ${book.sheets[sheet - 1].name}` : ''}`;
+        const is = r.tokens('What it stands for', 'rgce', size, { note: 'The cells, value or formula it stands for, as Excel’s codes.' });
+        return `${name}${flags & 1 ? ' (hidden)' : ''}${sheet && book.sheets[sheet - 1] ? `, for ${book.sheets[sheet - 1].name}` : ''}${is ? `: ${is}` : ''}`;
     },
     25: yes('Locked', 'fLockWn'),
     26: breaks(false),
@@ -1081,7 +1168,7 @@ export const READERS: Record<number, RecordFields> = {
         return virtualPath(raw);
     },
     431: yes('Protected', 'fRevLock'),
-    432: (r) => {
+    432: (r, book) => {
         const rules = r.u16('Rules', 'ccf', { note: 'How many rules follow, in records of their own.' });
         r.bits(
             'Number',
@@ -1095,17 +1182,18 @@ export const READERS: Record<number, RecordFields> = {
             (v) => n(v >>> 1)
         );
         r.range('All its cells are in', 'refBound', 2);
+        book.origin = { row: r.u16At(r.at + 2), col: r.u16At(r.at + 6) };
         return `${r.ranges('Cells', 'sqref', 'The cells the rules are for.')}: ${plural(rules, 'rule')}`;
     },
-    433: (r) => {
+    433: (r, book) => {
         const kind = r.pick('Kind', 'ct', 1, { 1: 'By the cell’s value', 2: 'By a formula' });
         const how = r.pick('Comparison', 'cp', 1, { 0: 'None', ...COMPARED }, 'How the value is compared.');
         const a = r.u16('First formula’s size', 'cce1', { show: bytesLabel });
         const b = r.u16('Second formula’s size', 'cce2', { show: bytesLabel });
         r.bytes('Formatting', 'rgbdxf', Math.max(0, r.room - a - b), 'What changes in the cells’ look: a partial format (DXFN).');
-        r.tokens('First formula', 'rgce1', a);
-        r.tokens('Second formula', 'rgce2', b);
-        return kind === 2 ? 'By a formula' : COMPARED[how];
+        const one = r.tokens('First formula', 'rgce1', a, { ...book.origin, extra: b });
+        const two = r.tokens('Second formula', 'rgce2', b, book.origin);
+        return kind === 2 ? `By a formula: ${one}` : `${COMPARED[how] ?? 'Compared'}${one ? `: ${[one, two].filter(Boolean).join(' and ')}` : ''}`;
     },
     434: (r) => {
         r.bits('Options', 'fWnClosed', 2, [
@@ -1149,15 +1237,21 @@ export const READERS: Record<number, RecordFields> = {
         r.text('Error’s title', 'ErrorTitle', 2);
         r.text('Prompt', 'Prompt', 2, 'Shown when the cell is selected.');
         r.text('Error', 'Error', 2, 'Shown when what’s typed isn’t allowed.');
+        // The formulas count from the first of the cells, which come after them.
+        const first = r.u16At(r.at);
+        const cells = r.at + 8 + first + r.u16At(r.at + 4 + first) + 2;
+        const [row, col] = [r.u16At(cells), r.u16At(cells + 4)];
+        const said: string[] = [];
         for (const [name, term] of [
             ['First formula', 'formula1'],
             ['Second formula', 'formula2'],
         ]) {
             const size = r.u16(`${name}’s size`, `${term}.cce`, { show: bytesLabel });
             r.u16('Unused', `${term}.unused`, { note: 'Ignored.' });
-            r.tokens(name, `${term}.rgce`, size);
+            said.push(r.tokens(name, `${term}.rgce`, size, { row, col, extra: r.room }));
         }
-        return `${r.ranges('Cells', 'sqref', 'The cells the check is for.')}: ${lower(INPUTS[v & 15] ?? 'unknown')}`;
+        const rule = said.filter(Boolean).join(' and ');
+        return `${r.ranges('Cells', 'sqref', 'The cells the check is for.')}: ${lower(INPUTS[v & 15] ?? 'unknown')}${rule ? `, ${rule}` : ''}`;
     },
     448: nothing,
     449: (r) => {
@@ -1255,8 +1349,7 @@ export const READERS: Record<number, RecordFields> = {
         const cells = r.range('Cells', 'ref', 1);
         r.bits('Options', 'fAlwaysCalc', 2, [[0, 1, 'Worked out next time', 'fAlwaysCalc', 'It’s worked out again when the file is opened.']]);
         r.u32('Unused', 'unused', { note: 'For Excel’s own use while it works formulas out.', hex: true });
-        r.formula();
-        return cells;
+        return `${cells}: ${r.formula()}`;
     },
     549: (r) => {
         r.bits(
@@ -1350,11 +1443,11 @@ export const READERS: Record<number, RecordFields> = {
         return `${n(id)}: ${r.text('Format', 'stFormat', book.biff8 ? 2 : 1, note)}`;
     },
     1212: (r) => {
+        const [row, col] = [r.u16At(r.at), r.u8At(r.at + 4)];
         const cells = r.range('Cells', 'ref', 1, 'The cells that use it.');
         r.u8('Reserved', 'reserved', { note: 'Always 0.' });
         r.u8('Used by', 'cUse', { note: 'How many cells use it.', show: (v) => plural(v, 'cell') });
-        r.formula();
-        return cells;
+        return `${cells}: ${r.formula('Formula, for the first of them', 'rgce', row, col)}`;
     },
     2057: (r) => {
         const version = r.u16('Version', 'vers', {

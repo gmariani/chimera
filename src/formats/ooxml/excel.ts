@@ -1,5 +1,6 @@
+import { formulaList, List, MOST_LISTED, MOST_LISTED_TEXT, nameList } from '../cfb/excel-list';
 import { glimpse, n, plural } from '../../core/field-reader';
-import type { DocumentBlock, DocumentParagraph, DocumentPicture, DocumentRun, DocumentStyle, Preview, TableRow } from '../../core/types';
+import type { DocumentBlock, DocumentParagraph, DocumentPicture, DocumentRun, DocumentStyle, Preview } from '../../core/types';
 import { child, descendants, elements, textIn, type XmlNode } from '../../core/xml';
 import { macroSheets, MOST_SHEETS, sheetList, SheetTable } from '../cfb/excel';
 import { BUILT_IN_FORMATS, cellName, formatNumber } from '../cfb/excel-book';
@@ -35,13 +36,9 @@ export interface ExcelView {
     alerts: string[];
 }
 
-/** Rows of each list: formulas, names, comments, links. */
-const MOST_ROWS = 5_000;
 /** Cells kept to show, over all the sheets. */
 const MOST_CELLS = 200_000;
 const MOST_PICTURES = 1_000;
-/** Characters of one item in a list; the rest is in the part itself. */
-const MOST_TEXT = 1_000;
 /** Other workbooks: Excel numbers them, and few have more than some dozens. */
 const MOST_BOOKS = 10_000;
 /** Cells kept for charts that have only their addresses. */
@@ -118,37 +115,6 @@ class Sizes {
     }
 }
 
-/** One list shown as a table: its rows up to what's worth showing, and how many there are. */
-class List {
-    readonly rows: TableRow[] = [];
-    count = 0;
-    constructor(
-        readonly title: string,
-        readonly columns: [key: string, label: string][]
-    ) {}
-    get full(): boolean {
-        return this.rows.length >= MOST_ROWS;
-    }
-    add(group: string, cells: Record<string, string>): void {
-        this.count++;
-        if (this.full) return;
-        for (const key in cells) if (cells[key].length > MOST_TEXT) cells[key] = `${cells[key].slice(0, MOST_TEXT)}…`;
-        this.rows.push({ group, cells });
-    }
-    item(): ExcelView['items'] {
-        if (!this.rows.length) return [];
-        // A column nothing has isn't shown; groups past a few would be more buttons than rows.
-        const columns = this.columns.filter(([key]) => this.rows.some((r) => r.cells[key])).map(([key, label]) => ({ key, label }));
-        const groups = [...new Set(this.rows.map((r) => r.group))];
-        return [
-            {
-                title: `${this.title}${this.count > this.rows.length ? ` (the first ${n(this.rows.length)} of ${n(this.count)})` : ''}`,
-                preview: { kind: 'table', columns, groups: groups.length > 30 ? [] : groups, rows: this.rows },
-            },
-        ];
-    }
-}
-
 class ExcelReader {
     readonly sheets: Sheet[] = [];
     readonly books: Book[] = [];
@@ -156,19 +122,8 @@ class ExcelReader {
     readonly alerts: string[] = [];
     readonly objects: EmbeddedObject[] = [];
     readonly controls: string[] = [];
-    readonly names = new List('Names', [
-        ['name', 'Name'],
-        ['is', 'Stands for'],
-        ['where', 'Where it can be used'],
-        ['about', 'About it'],
-    ]);
-    readonly formulas = new List('Formulas', [
-        ['sheet', 'Sheet'],
-        ['cell', 'Cell'],
-        ['formula', 'Formula'],
-        ['result', 'Result, as saved'],
-        ['fills', 'Fills'],
-    ]);
+    readonly names = nameList();
+    readonly formulas = formulaList();
     readonly comments = new List('Comments', [
         ['sheet', 'Sheet'],
         ['cell', 'Cell'],
@@ -301,7 +256,7 @@ class ExcelReader {
     }
 
     /** A formula as Excel shows it, as much of it as a list shows. */
-    private shown(formula: string, rows = 0, cols = 0, most = MOST_TEXT): string {
+    private shown(formula: string, rows = 0, cols = 0, most = MOST_LISTED_TEXT): string {
         this.labels ??= this.books.map((b) => b.label.slice(0, 200));
         // Cut a little further on, so that what's cut in two is never seen.
         return shown(formula.length > most + 100 ? formula.slice(0, most + 100) : formula, this.labels, rows, cols);
@@ -441,7 +396,7 @@ class ExcelReader {
                     if (own) this.check(own, `${sheet.name}, ${cellName(row, col)}`);
                     if (a.t === 'dataTable') formula = `=TABLE(${yes(a.dt2D) ? `${a.r1 ?? ''},${a.r2 ?? ''}` : yes(a.dtr) ? `${a.r1 ?? ''},` : `,${a.r1 ?? ''}`})`;
                     else if (from?.formula && (!this.formulas.full || (!found && sheet.table.fits(row, col))))
-                        formula = `=${this.shown(from.formula, row - from.row, col - from.col, this.formulas.full ? 200 : MOST_TEXT)}`;
+                        formula = `=${this.shown(from.formula, row - from.row, col - from.col, this.formulas.full ? 200 : MOST_LISTED_TEXT)}`;
                     if (formula || own || a.t === 'shared')
                         this.formulas.add(sheet.name, {
                             sheet: sheet.name,
@@ -511,9 +466,9 @@ class ExcelReader {
                     seen.add(id);
                     const target = this.pkg.relationship(part.name, e.attributes['r:id']);
                     if (e.name === 'x:oleObject') {
-                        if (this.objects.length < MOST_ROWS) this.objects.push({ program: (e.attributes.progId ?? '').slice(0, 100), linked: !!e.attributes.link, target });
+                        if (this.objects.length < MOST_LISTED) this.objects.push({ program: (e.attributes.progId ?? '').slice(0, 100), linked: !!e.attributes.link, target });
                         // The buttons and lists Excel has of its own are here too, and are no danger.
-                    } else if (target?.type === 'control' && this.controls.length < MOST_ROWS) this.controls.push((e.attributes.name ?? '').slice(0, 100));
+                    } else if (target?.type === 'control' && this.controls.length < MOST_LISTED) this.controls.push((e.attributes.name ?? '').slice(0, 100));
                 }
     }
 

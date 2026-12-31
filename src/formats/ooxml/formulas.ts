@@ -17,6 +17,10 @@ const PIECES =
 const CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})$/;
 const NEWER = /^(?:_xlfn\.|_xlws\.|_xlpm\.|_xleta\.|_xludf\.|_xll\.|_xlbgnm\.)+/;
 
+/** What a workbook or a sheet can be called without quotes. */
+const PLAIN = /^[\p{L}_][\p{L}\p{N}_.]*$/u;
+const quoted = (name: string) => (PLAIN.test(name) ? name : `'${name.replace(/'/g, "''")}'`);
+
 export const columnNumber = (letters: string) => [...letters.toUpperCase()].reduce((v, c) => v * 26 + c.charCodeAt(0) - 64, 0) - 1;
 
 /** A cell's place from its name, counting from 0; null when it isn't one Excel has. */
@@ -37,8 +41,18 @@ const moved = (v: number, by: number, most: number) => (((v + by) % most) + most
 export function shown(formula: string, books: readonly string[] = [], rows = 0, cols = 0): string {
     const book = (number: string, whole: string, alone = false) => {
         const name = books[Number(number) - 1];
+        if (name === undefined) return whole;
         // Another program's data (DDE) is “service|topic”, with no brackets; nor has a workbook when no sheet follows.
-        return name === undefined ? whole : name.includes('|') || alone ? name : `[${name}]`;
+        const [service, topic] = [name.slice(0, name.indexOf('|')), name.slice(name.indexOf('|') + 1)];
+        if (name.includes('|')) return `${service}|${quoted(topic)}`;
+        return alone ? quoted(name) : `[${name}]`;
+    };
+    /** A quote opened before a workbook's name, to close after its sheet's. */
+    let open = false;
+    const close = (sheet: string) => {
+        const after = open ? "'" : '';
+        open = false;
+        return sheet.replace(/(?=!?$)/, after);
     };
     const column = (fixed: string, letters: string) => (fixed ? `$${letters}` : columnName(moved(columnNumber(letters), cols, MOST_COLUMNS)));
     const row = (fixed: string, digits: string) => (fixed ? `$${digits}` : String(moved(Number(digits) - 1, rows, MOST_ROWS) + 1));
@@ -51,10 +65,15 @@ export function shown(formula: string, books: readonly string[] = [], rows = 0, 
         .replace(/_xlfn\.SINGLE\((\$?[A-Z]{1,3}\$?\d{1,7}#?|[\w.]{1,255})\)/g, '@$1');
     return signs.replace(PIECES, (piece, at: number, all: string) => {
         if (piece[0] === '"') return piece;
-        if (piece[0] === "'") return piece.replace(/^'\[(\d{1,5})\]/, (whole, number: string) => `'${book(number, whole.slice(1))}`);
+        if (piece[0] === "'") return piece.replace(/^'\[(\d{1,5})\]/, (whole, number: string) => `'${book(number, whole.slice(1)).replace(/'/g, "''")}`);
         // After a name it's a table's column.
+        if (piece[0] === '[' && books[Number(piece.slice(1, -1)) - 1] !== undefined && /^[\p{L}\p{N}_.]+(?::[\p{L}\p{N}_.]+)?!/u.test(all.slice(at + piece.length, at + piece.length + 80))) {
+            const name = book(piece.slice(1, -1), piece);
+            open = name[0] === '[' && !PLAIN.test(name.slice(1, -1));
+            return open ? `'${name.replace(/'/g, "''")}` : name;
+        }
         if (piece[0] === '[') return /^\[\d{1,5}\]$/.test(piece) && !/[\p{L}\p{N}_.\]]/u.test(all[at - 1] ?? '') ? book(piece.slice(1, -1), piece, all[at + piece.length] === '!') : piece;
-        if (piece.endsWith('!')) return piece;
+        if (piece.endsWith('!')) return close(piece);
         const next = all[at + piece.length];
         const [from, to] = piece.split(':');
         if (to !== undefined) {
@@ -65,7 +84,8 @@ export function shown(formula: string, books: readonly string[] = [], rows = 0, 
             };
             return `${one(from)}:${one(to)}`;
         }
-        if (next === '(' || next === '!') return piece.replace(NEWER, '');
+        if (next === '!') return close(piece.replace(NEWER, ''));
+        if (next === '(') return piece.replace(NEWER, '');
         const m = CELL.exec(piece);
         if (m && (rows || cols) && cellAt(piece)) return `${column(m[1], m[2])}${row(m[3], m[4])}`;
         return piece.replace(NEWER, '');

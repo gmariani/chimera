@@ -1,10 +1,13 @@
 import { bytesLabel, field } from '../../core/bytes';
 import { type Budget, glimpse, h, n, notBrokenDown, plural, quoted } from '../../core/field-reader';
 import type { Entry, Field, Preview } from '../../core/types';
-import { type Book, clip, newBook, RecordReader, type Sheet, valueText } from './excel-book';
+import type { Source } from '../ooxml/excel-tokens';
+import { type Book, type Cell, cellName, clip, newBook, rangeName, RecordReader, type Sheet, valueText } from './excel-book';
+import { type FormulaAt, formulaSays, readFormula } from './excel-formulas';
+import { formulaList, type List, nameList } from './excel-list';
 import { RECORDS } from './excel-names';
 import { textRun } from './excel-readers';
-import { BUILT_IN_NAMES, cellsOf, isLiveData, liveData, READERS, SHEET_KINDS, virtualPath } from './excel-records';
+import { BUILT_IN_NAMES, CELL_FORMULAS, cellsOf, isLiveData, liveData, READERS, SHEET_KINDS, virtualPath } from './excel-records';
 import type { StreamLayout } from './msg';
 import { type ArtPicture, columnName, isOfficeArt, readOfficeArt, unpackPicture } from './office-art';
 import { place } from './place';
@@ -22,7 +25,7 @@ import { place } from './place';
  * See [MS-XLS], "Excel Binary File Format (.xls) Structure"
  * (https://learn.microsoft.com/openspecs/office_file_formats/ms-xls), and [MS-OSHARED] for its links. BIFF5, which it
  * doesn't cover, is as OpenOffice.org's documentation of the format has it (facts only). Cells' values were checked
- * against the xlrd library.
+ * against the xlrd library, and formulas against LibreOffice.
  */
 
 export interface Workbook {
@@ -30,6 +33,8 @@ export interface Workbook {
     layout: StreamLayout;
     book: Book;
     problems: string[];
+    formulas: List;
+    names: List;
     /** Pictures and the theme, to open or save, and where in the stream each starts. */
     entries: { name: string; at: number; data: Uint8Array }[];
 }
@@ -57,7 +62,7 @@ const DBCELL = 215;
 const KEPT_DATA = 4197;
 const CONTINUES = new Set([CONTINUE, 2066, 2165, 2175]);
 /** Records of the table of cells: rows, then their cells. */
-const CELLS = new Set([6, 189, 190, 253, 513, 515, 516, 517, 519, 520, 545, 566, 638, 1212, DBCELL]);
+const CELLS = new Set([6, 189, 190, 253, 513, 515, 516, 517, 518, 519, 520, 545, 566, 638, 1030, 1212, DBCELL]);
 /** Records whose contents aren't encrypted when the rest is. */
 const CLEAR = new Set([BOF, FILE_PASS, 225, 312, 404, 405]);
 /** How deep parts and Begin/End pairs are followed. */
@@ -65,6 +70,8 @@ const DEEPEST = 40;
 /** Cells kept to show, in all the sheets. */
 const MOST_CELLS = 200_000;
 export const MOST_SHEETS = 40;
+/** Bytes of formulas put into text, over the workbook: a formula of 8,000 bytes can be shared by every cell. */
+const MOST_WORK = 20_000_000;
 const MOST_ROWS = 2000;
 const MOST_COLUMNS = 60;
 
@@ -113,6 +120,7 @@ export function readWorkbook(data: Uint8Array, budget: Budget): Workbook | null 
     const strings = settings(data, list, book, budget);
     const walk = new Walk(data, list, book, budget, strings, problems);
     const fields = walk.all();
+    const formulas = walk.formulas();
     if (end < data.length)
         fields.push(field(data.subarray(end).every((v) => v === 0) ? 'Zeros' : 'Left over', end, data.length - end, bytesLabel(data.length - end), 'After the last record: not part of the workbook.'));
     warn(book, problems);
@@ -127,8 +135,27 @@ export function readWorkbook(data: Uint8Array, budget: Budget): Workbook | null 
         },
         book,
         problems,
+        formulas,
+        names: names(data, book),
         entries: walk.entries,
     };
+}
+
+/** The workbook's names, and what each stands for. */
+function names(data: Uint8Array, book: Book): List {
+    const list = nameList();
+    for (const x of book.encrypted ? [] : book.names) {
+        // A name for a function newer than the format, which a workbook has for each it uses.
+        if (x.name.startsWith('_xlfn.')) continue;
+        const read = x.formula.size && !list.full ? readFormula(book, data, x.formula) : null;
+        list.add('Names', {
+            name: x.name,
+            is: read ? formulaSays(read) : 'Nothing',
+            where: x.sheet ? (book.sheets[x.sheet - 1]?.name ?? `Sheet ${n(x.sheet)}`) : 'Every sheet',
+            about: [x.macro ? 'It’s a macro.' : '', x.hidden ? 'Hidden: Excel doesn’t list it.' : ''].filter(Boolean).join(' '),
+        });
+    }
+    return list;
 }
 
 /** What to say of Excel 4.0 macros, in either kind of workbook. */
@@ -211,11 +238,32 @@ function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget): Ma
                 book.formats.set(id, r.text('', '', book.biff8 ? 2 : 1));
                 break;
             }
+            case 23: {
+                if (book.biff8) {
+                    for (let left = r.u16At(r.at), p = r.at + 2; left > 0 && p + 6 <= r.end; left--, p += 6)
+                        book.references.push([r.u16At(p), (r.u16At(p + 2) << 16) >> 16, (r.u16At(p + 4) << 16) >> 16]);
+                    break;
+                }
+                const count = r.u8At(r.at++);
+                sheetsBefore97(book, r.chars('', '', count + (r.u8At(r.at) === 3 ? 1 : 0)));
+                break;
+            }
+            case 35: {
+                r.at += 6;
+                book.sources.at(-1)?.names.push(r.text('', '', 1));
+                break;
+            }
             case 430: {
+                const count = r.u16At(r.at);
                 const cch = r.u16At(r.at + 2);
                 r.at += 4;
                 const raw = cch === 0x0401 || cch === 0x3a01 ? '' : r.chars('', '', cch);
                 const live = isLiveData(raw) ? liveData(raw) : null;
+                const kind = cch === 0x0401 ? 'self' : cch === 0x3a01 ? 'functions' : raw === '\0' ? 'same' : 'book';
+                const sheets = kind === 'self' ? book.sheets.map((s) => s.name) : [];
+                if (kind === 'book' && !live) for (let i = 0; i < count && r.room >= 3; i++) sheets.push(r.text('', '', 2));
+                if (kind === 'book') book.labels.push(outsideLabel(raw));
+                book.sources.push({ kind, number: book.labels.length, sheets, names: [] });
                 book.books.push(
                     cch === 0x0401
                         ? 'This workbook'
@@ -232,9 +280,17 @@ function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget): Ma
             case 24: {
                 const flags = r.u16At(r.at);
                 const count = r.u8At(r.at + 3);
+                const size = r.u16At(r.at + 4);
+                const sheet = r.u16At(r.at + 8);
                 r.at += 14;
                 const stored = r.chars('', '', count);
-                book.names.push({ name: flags & 0x20 ? (BUILT_IN_NAMES[stored.charCodeAt(0)] ?? stored) : stored, hidden: !!(flags & 1), macro: !!(flags & 0xe) });
+                book.names.push({
+                    name: flags & 0x20 ? (BUILT_IN_NAMES[stored.charCodeAt(0)] ?? stored) : stored,
+                    hidden: !!(flags & 1),
+                    macro: !!(flags & 0xe),
+                    sheet,
+                    formula: { at: r.at, size, end: r.end },
+                });
                 break;
             }
             case SST:
@@ -245,6 +301,29 @@ function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget): Ma
     }
     for (const f of later) f();
     return made;
+}
+
+/** What a formula calls another workbook, by its file's name, or another program's data: "program|topic". */
+function outsideLabel(raw: string): string {
+    if (isLiveData(raw)) return `${liveData(raw).program}|${liveData(raw).topic}`;
+    return virtualPath(raw).replace(/^.*[\\/]/, '');
+}
+
+/** One of the sheets formulas use, in Excel 5.0 and 95: this workbook's own, another's with its file in brackets, an add-in, or a program's data. */
+function sheetsBefore97(book: Book, raw: string): void {
+    const add = (kind: Source['kind'], sheets: string[] = []) => book.sources.push({ kind, number: book.labels.length, sheets, names: [] });
+    if (raw.startsWith('\x03')) add('self', [raw.slice(1)]);
+    else if (raw === ':') add('functions');
+    else if (raw.length <= 1) add('same');
+    else {
+        const live = isLiveData(raw) ? liveData(raw) : null;
+        const path = virtualPath(raw);
+        const [, folder, file, sheet] = /^(.*)\[([^[\]]*)\](.*)$/s.exec(path) ?? [];
+        book.labels.push(live || file === undefined ? outsideLabel(raw) : file);
+        add('book', sheet ? [sheet] : []);
+        const from = live ? `Live data from ${quoted(live.program)}, about ${quoted(live.topic)}` : file === undefined ? path : `${folder}${file}`;
+        if (!book.books.includes(from)) book.books.push(from);
+    }
 }
 
 /** Windows' and the Mac's character sets by number, for BIFF5's text. */
@@ -374,6 +453,25 @@ const shifted = (fields: Field[], by: number): Field[] => fields.map((f) => ({ .
 /** The parts of a record (or of its CONTINUE) that its joined contents' fields put in it. */
 const inPart = (fields: Field[], p: { at: number; from: number; size: number }) => place(fields, [{ streamAt: p.from, fileAt: p.at, length: p.size }]);
 
+/** A formula that several cells share, or that fills a range by itself; its cells, and for a data table the cells it tries values in. */
+interface Shared {
+    kind: number;
+    row: number;
+    col: number;
+    /** The last cell it fills. */
+    to: { row: number; col: number };
+    ref: string;
+    formula: FormulaAt;
+    table?: { flags: number; at: number[] };
+}
+
+/** A data table as Excel shows it: the cells it tries values in, for its rows and for its columns. */
+function tableFormula({ flags, at }: NonNullable<Shared['table']>): string {
+    const one = flags & 0x10 ? '#REF!' : cellName(at[0], at[1]);
+    const two = flags & 0x20 ? '#REF!' : cellName(at[2], at[3]);
+    return `=TABLE(${flags & 8 ? `${one},${two}` : flags & 4 ? `${one},` : `,${one}`})`;
+}
+
 interface Frame {
     kind: 'part' | 'block' | 'cells' | 'kept';
     fields: Field[];
@@ -395,6 +493,9 @@ class Walk {
     /** The CONTINUE records of the record being read, to add after it. */
     private readonly pending: Field[] = [];
     private lastCell: Sheet['cells'][number] | null = null;
+    /** The cells with formulas, and by sheet and cell the formulas that several share. */
+    private readonly withFormulas: { sheet: Sheet; cell: Cell; formula: FormulaAt }[] = [];
+    private readonly shared = new Map<string, Shared>();
 
     constructor(
         private readonly data: Uint8Array,
@@ -518,12 +619,78 @@ class Walk {
             this.lastCell = null;
             return;
         }
+        const start = rec.at + 4;
+        const end = start + rec.size;
+        const shares = { 545: 12, 1212: 8, 566: 0 }[rec.type];
+        if (shares !== undefined) {
+            const v = r();
+            const [r1, r2, c1, c2] = [v.u16At(start), v.u16At(start + 2), v.u8At(start + 4), v.u8At(start + 5)];
+            const last = this.withFormulas.at(-1);
+            // The cell before has it: the others that share it name that cell.
+            const [row, col] = last?.sheet === sheet && last.formula.size >= 5 && this.data[last.formula.at] <= 2 ? [v.u16At(last.formula.at + 1), v.u16At(last.formula.at + 3)] : [r1, c1];
+            const table = rec.type === 566 && rec.size >= 16 ? { flags: v.u16At(start + 6), at: [8, 10, 12, 14].map((p) => v.u16At(start + p)) } : undefined;
+            const formula = { at: start + shares + 2, size: shares ? v.u16At(start + shares) : 0, end };
+            if (this.shared.size < MOST_CELLS)
+                this.shared.set(`${sheet.at} ${row} ${col}`, { kind: rec.type, row: r1, col: c1, to: { row: r2, col: c2 }, ref: rangeName(r1, r2, c1, c2), formula, table });
+            return;
+        }
         if (this.kept >= MOST_CELLS) return;
         const cells = cellsOf(rec.type, r(), this.book);
         if (!cells.length) return;
         this.kept += cells.length;
         for (const c of cells) sheet.cells.push(c);
-        this.lastCell = rec.type === 6 ? cells[0] : null;
+        this.lastCell = CELL_FORMULAS.has(rec.type) ? cells[0] : null;
+        if (CELL_FORMULAS.has(rec.type) && rec.size >= 22) this.withFormulas.push({ sheet, cell: cells[0], formula: { at: start + 22, size: r().u16At(start + 20), end } });
+    }
+
+    /** The formulas, each as its cell has it; a macro sheet's cells show theirs. */
+    formulas(): List {
+        const { book, data } = this;
+        const list = formulaList();
+        let work = MOST_WORK;
+        const unread: string[] = [];
+        let count = 0;
+        const read = (formula: FormulaAt, where: string, row = 0, col = 0) => {
+            work -= formula.size + 20;
+            const got = readFormula(book, data, formula, row, col);
+            if (got.problem) {
+                count++;
+                if (unread.length < 3) unread.push(`${where} (${got.problem})`);
+            }
+            return got.problem ? '(can’t be read)' : `=${got.text}`;
+        };
+        for (const { sheet, cell, formula } of this.withFormulas) {
+            const where = cellName(cell.row, cell.col);
+            const first = data[formula.at];
+            const from =
+                first <= 2 && formula.size === 5
+                    ? this.shared.get(`${sheet.at} ${data[formula.at + 1] | (data[formula.at + 2] << 8)} ${data[formula.at + 3] | (data[formula.at + 4] << 8)}`)
+                    : undefined;
+            const whole = from && from.kind !== 1212;
+            const inside = from && cell.row >= from.row && cell.row <= from.to.row && cell.col >= from.col && cell.col <= from.to.col;
+            // The rest of a range that one formula fills have none of their own.
+            if (whole && inside && (from.row !== cell.row || from.col !== cell.col)) continue;
+            const macro = sheet.kind === 1;
+            if (work < 0 || (list.full && !macro)) {
+                list.count++;
+                continue;
+            }
+            const at = `${sheet.name}, ${where}`;
+            let text = '(shared with a cell that doesn’t have it)';
+            // LibreOffice has written these, copying array formulas (its bug 100582).
+            if (whole && !inside) text = `(said to be part of ${from.ref}, which it’s not in)`;
+            else if (from?.table) text = tableFormula(from.table);
+            else if (from?.kind === 1212) text = read(from.formula, at, cell.row, cell.col);
+            else if (from) text = read(from.formula, at);
+            else if (first > 2 || formula.size !== 5) text = read(formula, at);
+            list.add(sheet.name, { sheet: sheet.name, cell: where, formula: text, result: valueText(book, cell.value, cell.format), fills: whole && inside && from.ref !== where ? from.ref : '' });
+            if (macro) cell.value = { kind: 'text', v: text };
+        }
+        if (count)
+            this.problems.push(
+                `${plural(count, 'formula')} can’t be read: ${unread.join('; ')}${count > unread.length ? '; and others' : ''}. ${count === 1 ? 'Its cell still shows' : 'Their cells still show'} the value saved.`
+            );
+        return list;
     }
 
     private record(rec: Rec): void {
@@ -652,7 +819,13 @@ class Walk {
         const count = r.u16('Characters', 'cchText', { note: 'How many characters the text has, in the Continue records after this.' });
         r.u16('Font changes’ size', 'cbRuns', { note: 'How many bytes the list of font changes takes, in the last Continue record.', show: bytesLabel });
         r.fontIndex('Font when empty', 'ifntEmpty', 'The font of an empty text box.');
-        r.rest('Linked cell', 'fmla', 'The cell the text comes from, as Excel’s codes for a formula.');
+        const link = r.room >= 2 ? r.u16('Linked cell’s size', 'fmla.cbFmla', { note: 'How many bytes follow for the cell the text comes from; 0 when it’s the text’s own.', show: bytesLabel }) : 0;
+        if (link >= 6 && r.room >= 6) {
+            const codes = r.u16('Formula’s size', 'fmla.cce', { note: 'How many bytes the formula’s codes take.', show: bytesLabel }) & 0x7fff;
+            r.bytes('Unused', 'fmla.unused', 4, 'Ignored.');
+            r.tokens('Linked cell', 'fmla.rgce', codes, { note: 'The cell the text comes from, as Excel’s codes for a formula.' });
+        }
+        if (r.room) r.rest('Padding', 'fmla.padding', 'Fills the record out.');
         let left = count;
         let text = '';
         for (const more of rec.more) {
@@ -713,19 +886,21 @@ export function sheetList(sheets: readonly Pick<Sheet, 'name' | 'kind' | 'hidden
 }
 
 /** What a workbook's summary says. */
-export function workbookSummary({ version, book }: Workbook): [string, string][] {
+export function workbookSummary({ version, book, formulas, names }: Workbook): [string, string][] {
     const summary: [string, string][] = [['Excel', version]];
     const { sheets } = book;
     if (sheets.length) summary.push(['Sheets', sheetList(sheets)]);
     if (book.user) summary.push(['Last user', book.user]);
     const others = book.books.filter((s) => !['This workbook', 'Add-ins’ functions', 'Not used'].includes(s) && !s.startsWith('Live data'));
     if (others.length) summary.push(['Uses', others.slice(0, 10).join(', ')]);
+    if (formulas.count) summary.push(['Formulas', n(formulas.count)]);
+    if (names.count) summary.push(['Names', n(names.count)]);
     return summary;
 }
 
-/** The sheets' cells, each sheet as a table with its rows' numbers and columns' letters. */
-export function workbookPreviews({ book }: Workbook): { title: string; preview: Preview }[] {
-    return book.sheets
+/** The sheets' cells, each sheet as a table with its rows' numbers and columns' letters; then the formulas, and the names. */
+export function workbookPreviews({ book, formulas, names }: Workbook): { title: string; preview: Preview }[] {
+    const sheets = book.sheets
         .filter((s) => s.cells.length)
         .slice(0, MOST_SHEETS)
         .map((s) => {
@@ -733,6 +908,7 @@ export function workbookPreviews({ book }: Workbook): { title: string; preview: 
             for (const c of s.cells) table.add(c.row, c.col, valueText(book, c.value, c.format));
             return table.preview(s);
         });
+    return [...sheets, ...formulas.item(), ...names.item()];
 }
 
 /** A sheet's cells as a table, as far as is worth showing: its rows' numbers, and its columns' letters. */

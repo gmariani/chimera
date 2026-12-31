@@ -1,6 +1,8 @@
 import { bytesLabel, hex } from '../../core/bytes';
 import { FieldReader, glimpse, h, n, numberText, plural, textOf, wideText } from '../../core/field-reader';
 import type { Field } from '../../core/types';
+import type { FormulaBook, Source } from '../ooxml/excel-tokens';
+import { type FormulaAt, formulaFields } from './excel-formulas';
 import { columnName } from './office-art';
 
 /**
@@ -46,7 +48,15 @@ export interface Book {
     books: string[];
     /** Each sheet a formula can name: its workbook, and its first and last sheet there. */
     references: [book: number, first: number, last: number][];
-    names: { name: string; hidden: boolean; macro: boolean }[];
+    /** What formulas get values from: this workbook, others, add-ins; and what each is called in a formula, by its number from 1. */
+    sources: Source[];
+    labels: string[];
+    /** What formulas can name, once it's gathered from all of that. */
+    naming?: FormulaBook;
+    /** `sheet` is the one it's for, counting from 1; 0 for all of them. */
+    names: { name: string; hidden: boolean; macro: boolean; sheet: number; formula: FormulaAt }[];
+    /** The first of the cells that the rules being read are for: their formulas count from it. */
+    origin: { row: number; col: number };
     /** The name the last person to use it gave Excel. */
     user: string;
 }
@@ -65,7 +75,10 @@ export const newBook = (): Book => ({
     sheets: [],
     books: [],
     references: [],
+    sources: [],
+    labels: [],
     names: [],
+    origin: { row: 0, col: 0 },
     user: '',
 });
 
@@ -132,13 +145,18 @@ export function formatNumber(v: number, format: string, from1904: boolean): stri
     const scale = (percent ? 100 : 1) / 1000 ** m[2].length;
     const size = Math.abs(v * scale);
     if (size >= 1e21) return plain();
-    const text = size.toLocaleString('en-US', {
-        minimumFractionDigits: Math.min(20, places.replace(/[^0]/g, '').length),
-        maximumFractionDigits: Math.min(20, places.length),
-        useGrouping: /[0#?],[0#?]/.test(m[0]),
-    });
+    const text = numberFormat(Math.min(20, places.replace(/[^0]/g, '').length), Math.min(20, places.length), /[0#?],[0#?]/.test(m[0])).format(size);
     const money = /[$€£¥]/.exec(format)?.[0] ?? '';
     return `${v < 0 && /[1-9]/.test(text) ? '-' : ''}${money}${text}${percent ? '%' : ''}`;
+}
+
+/** Making one takes far longer than using it, and a workbook has the same few on every cell. */
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function numberFormat(minimumFractionDigits: number, maximumFractionDigits: number, useGrouping: boolean): Intl.NumberFormat {
+    const key = `${minimumFractionDigits} ${maximumFractionDigits} ${useGrouping}`;
+    const made = numberFormats.get(key) ?? new Intl.NumberFormat('en-US', { minimumFractionDigits, maximumFractionDigits, useGrouping });
+    numberFormats.set(key, made);
+    return made;
 }
 
 /** A day number, and the time in its fraction, as "2003-05-04 13:30". */
@@ -332,15 +350,21 @@ export class RecordReader extends FieldReader {
     twips(name: string, term: string, note: string): number {
         return this.u16(name, term, { note: `${note} In twentieths of a point.`, show: (v) => `${numberText(v / 20)} points` });
     }
-    /** The bytes a formula is made of: values, cells and operations, each a code. They aren't listed here. */
-    tokens(name: string, term: string, size: number, note = FORMULA_NOTE): void {
-        this.bytes(name, term, Math.min(size, this.room), note);
+    /** A formula's codes for values, cells and operations, each a field, and the text they make, which it gives. `extra` bytes at the end of the record aren't its own. */
+    tokens(name: string, term: string, size: number, { note = FORMULA_NOTE, row = 0, col = 0, extra = 0 }: { note?: string; row?: number; col?: number; extra?: number } = {}): string {
+        const length = Math.min(size, this.room);
+        if (length <= 0) return '';
+        const { fields, text } = formulaFields(this.book, this.data, { at: this.at, size: length, end: Math.max(this.at + length, this.end - extra) }, row, col);
+        if (!this.quiet) this.push({ name, offset: this.at + this.shift, length, value: glimpse(text, 300), note, term, children: this.shift ? moved(fields, this.shift) : fields });
+        this.at += length;
+        return text;
     }
     /** A formula with its size first. */
-    formula(name = 'Formula', term = 'rgce'): void {
+    formula(name = 'Formula', term = 'rgce', row = 0, col = 0): string {
         const size = this.u16(`${name}’s size`, term.replace(/rgce/, 'cce'), { note: 'How many bytes the formula’s codes take.', show: bytesLabel });
-        this.tokens(name, term, size);
+        const text = this.tokens(name, term, size, { row, col });
         if (this.room) this.rest('Formula’s constants', 'rgcb', 'Arrays and names the formula uses that don’t fit among its codes.');
+        return text;
     }
     /** The header records added since Excel 2000 start with, so older versions pass over them. */
     future(old = false): void {
@@ -367,7 +391,8 @@ export class RecordReader extends FieldReader {
 const HIGH_BYTE: [number, number, string, string, string][] = [
     [0, 1, 'Two bytes each', 'fHighByte', 'Whether each character takes 2 bytes. When every one is among Unicode’s first 256, 1 is enough.'],
 ];
-const FORMULA_NOTE = 'The formula as Excel runs it: codes for values, cells and operations, in the order they’re worked out. They aren’t listed here.';
+const FORMULA_NOTE = 'The formula as Excel runs it: codes for values, cells and operations, in the order they’re worked out.';
+const moved = (fields: Field[], by: number): Field[] => fields.map((f) => ({ ...f, offset: f.offset + by }));
 
 /** Fields cut to what's before `end`, and those past it left out. */
 export function clip(fields: Field[], end: number): Field[] {

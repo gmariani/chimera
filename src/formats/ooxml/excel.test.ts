@@ -91,7 +91,7 @@ describe('Excel workbooks (.xlsx)', () => {
         expect(rows(r, 'Formulas').map((x) => [x.formula, x.fills])).toEqual([
             ['=TRANSPOSE(C1:E1)', 'A1:A3'],
             ['=TABLE(D1,E1)', 'B2:C3'],
-            ["=[Budget 2026.xlsx]Costs!A1+'[Budget 2026.xlsx]Two words'!B2+Budget 2026.xlsx!Rate", ''],
+            ["='[Budget 2026.xlsx]Costs'!A1+'[Budget 2026.xlsx]Two words'!B2+'Budget 2026.xlsx'!Rate", ''],
         ]);
         expect(rows(r, 'Kept from other workbooks')).toEqual([{ book: 'Budget 2026.xlsx', sheet: 'Costs', cell: 'A1', value: '99' }]);
         expect(summary(r).Uses).toBe('file:///C:/Budget%202026.xlsx');
@@ -105,6 +105,10 @@ describe('Excel workbooks (.xlsx)', () => {
         expect(moved('LOG10(5)&"A1 ""B2"""&\'A1 B2\'!A1&Table1[A1]&Table1[[#This Row],[B2]]')).toBe('LOG10(5)&"A1 ""B2"""&\'A1 B2\'!B3&Table1[A1]&Table1[[#This Row],[B2]]');
         expect(moved('A1:A3!B2+ABCD1+Rate_A1+1E5+XFD1+XFE1')).toBe('A1:A3!C4+ABCD1+Rate_A1+1E5+A3+XFE1');
         expect(shown('_xlfn._xlws.FILTER(A1:A9,_xlfn.ANCHORARRAY(C1)>0)+_xlfn.SINGLE(B1:B2)')).toBe('FILTER(A1:A9,C1#>0)+SINGLE(B1:B2)');
+        // Another workbook's name can need quotes that its number didn't.
+        expect(shown("[1]Costs!A1+[1]!Rate+[2]Costs!A1+[2]Jan:Mar!A1+[2]!Rate+'[2]Two words'!B2+[3]!x", ['Plan.xlsx', "It's 2026.xlsx", 'cmd|/c calc'])).toBe(
+            "[Plan.xlsx]Costs!A1+Plan.xlsx!Rate+'[It''s 2026.xlsx]Costs'!A1+'[It''s 2026.xlsx]Jan:Mar'!A1+'It''s 2026.xlsx'!Rate+'[It''s 2026.xlsx]Two words'!B2+cmd|'/c calc'!x"
+        );
         expect(calls('_xlfn.WEBSERVICE("IMAGE(1)")&SUM(1)&\'RTD(\'!A1')).toEqual(['WEBSERVICE', 'SUM']);
     });
 

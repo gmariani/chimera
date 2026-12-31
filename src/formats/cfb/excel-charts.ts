@@ -500,8 +500,8 @@ export const CHART_READERS: Record<number, RecordFields> = {
         r.bits('Options', 'fUnlinkedIfmt', 2, [[0, 1, 'Its own number format', 'fUnlinkedIfmt', 'The format is this record’s, not the cells’.']], 'Whether the number format is the record’s own.');
         r.u16('Number format', 'ifmt', { note: 'How the numbers are shown. Numbers under 164 are Excel’s own formats.', show: (v) => `${n(v)}: ${formatName(book, v)}` });
         const size = r.u16('Formula’s size', 'formula.cce', { note: 'How many bytes the formula’s codes take.', show: bytesLabel });
-        r.tokens('Cells', 'formula.rgce', size, 'Which cells the data is in, as Excel’s codes for a formula.');
-        return `${DATA_PARTS[part] ?? 'Unknown'}: ${(from[how] ?? 'unknown').replace(/^[KF]/, (c) => c.toLowerCase())}`;
+        const cells = r.tokens('Cells', 'formula.rgce', size, { note: 'Which cells the data is in, as Excel’s codes for a formula.' });
+        return `${DATA_PARTS[part] ?? 'Unknown'}: ${(from[how] ?? 'unknown').replace(/^[KF]/, (c) => c.toLowerCase())}${cells ? `, ${cells.replace(/^=/, '')}` : ''}`;
     },
     4188: (r) => {
         const count = r.u16('Colors', 'ccv', { note: 'How many colors follow: always 3.' });

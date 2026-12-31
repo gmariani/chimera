@@ -1,6 +1,6 @@
 import type { EachXml, XmlNode } from '../../core/xml';
 import { cellName, ERRORS, rangeName, rkNumber } from '../cfb/excel-book';
-import { type FormulaBook, formulaText, sheetText } from './excel-tokens';
+import { type FormulaBook, formulaText, namesOf, type OwnName, type Source } from './excel-tokens';
 import { Package, type PackageFile } from './package';
 
 /**
@@ -135,14 +135,6 @@ class Values {
     }
 }
 
-/** What a workbook gets values from: itself, or another by its number among those it lists. */
-interface Source {
-    kind: 'self' | 'same' | 'functions' | 'book';
-    number: number;
-    sheets: string[];
-    names: string[];
-}
-
 /** An Office package whose parts can be records too. */
 export class BinaryPackage extends Package {
     private book?: FormulaBook;
@@ -158,7 +150,7 @@ export class BinaryPackage extends Package {
         if (this.book) return this.book;
         const main = this.related1('', 'officeDocument');
         const sheets: string[] = [];
-        const names: string[] = [];
+        const names: OwnName[] = [];
         const sources: Source[] = [];
         const references: [source: number, first: number, last: number][] = [];
         let books = 0;
@@ -166,8 +158,10 @@ export class BinaryPackage extends Package {
             for (const { type, at, end } of binaryRecords(main.data)) {
                 const v = new Values(main.data, at, end);
                 if (type === 156) sheets.push((v.skip(8).maybe(), v.text()));
-                else if (type === 39) names.push(v.skip(9).text());
-                else if (type === 357 || type === 358 || type === 667) sources.push({ kind: type === 357 ? 'self' : type === 358 ? 'same' : 'functions', number: 0, sheets, names: [] });
+                else if (type === 39) {
+                    const sheet = v.skip(5).u32();
+                    names.push({ sheet: sheet === 0xffffffff ? undefined : sheet, name: v.text() });
+                } else if (type === 357 || type === 358 || type === 667) sources.push({ kind: type === 357 ? 'self' : type === 358 ? 'same' : 'functions', number: 0, sheets, names: [] });
                 else if (type === 355) sources.push({ kind: 'book', number: ++books, ...this.outside(this.relationship(main.name, v.text())?.part) });
                 else if (type === 361) sources.at(-1)?.names.push(v.text());
                 else if (type === 362) for (let left = Math.min(v.u32(), v.room / 12); left >= 1; left--) references.push([v.u32(), v.u32() | 0, v.u32() | 0]);
@@ -190,28 +184,7 @@ export class BinaryPackage extends Package {
                 }
             }
         }
-        const source = (reference: number) => (references[reference] ? sources[references[reference][0]] : undefined);
-        const sheet = (reference: number): string | undefined => {
-            const from = source(reference);
-            if (!from) return undefined;
-            const [, first, last] = references[reference];
-            const book = from.kind === 'book' ? `[${from.number}]` : '';
-            if (from.kind === 'same' || first === -2) return book && `${book}!`;
-            const [a, b] = [from.sheets[first], from.sheets[last]];
-            return a === undefined || b === undefined ? '#REF!' : sheetText(a, b, book);
-        };
-        return (this.book = {
-            name: (number) => names[number - 1],
-            sheet,
-            outside: (reference, number) => {
-                const from = source(reference);
-                const name = from?.kind === 'self' ? names[number - 1] : from?.names[number - 1];
-                if (name === undefined || from?.kind === 'functions') return name;
-                // Another program's data can be called anything.
-                return `${sheet(reference) ?? ''}${/^[\p{L}_\\][\p{L}\p{N}_.\\?]*$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`}`;
-            },
-            table: (number) => tables.get(number),
-        });
+        return (this.book = { ...namesOf(sources, references, names), table: (number) => tables.get(number) });
     }
 
     /** The sheets and names of another workbook that this one uses. */
