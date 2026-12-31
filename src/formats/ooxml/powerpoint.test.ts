@@ -161,8 +161,8 @@ describe('PowerPoint presentations (.pptx)', () => {
         const chart = diagram.replace('/diagram">', '/chart">').replace('<dgm:relIds r:dm="rId2"/>', '<c:chart r:id="rId2"/>');
         const title = `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich>${deckText('Sales')}</c:rich></c:tx></c:title></c:chart></c:chartSpace>`;
         const d = drawn({ shapes: chart, uses: [{ rel: 'chart', target: '../charts/chart1.xml' }] }, { parts: [{ name: 'ppt/charts/chart1.xml', data: title }] });
-        expect(words(d)[0].paragraphs[0].runs[0].text).toBe('Chart: Sales');
-        expect(d.note).toBe('Not drawn exactly: charts.');
+        expect(words(d).map((w) => w.paragraphs[0].runs[0].text)).toEqual(['A chart with nothing in it']);
+        expect(d.note).toBeUndefined();
     });
 
     it('says what starts without a click, and what runs with one', async () => {

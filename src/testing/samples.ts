@@ -3242,7 +3242,7 @@ export interface ExcelSample {
     /** Parts the workbook uses, after its sheets, strings and styles. */
     parts?: { rel: string; name: string; data: string | Uint8Array; type?: string; uses?: { type: string; target: string; external?: boolean }[] }[];
     /** Parts only a sheet uses. */
-    others?: { name: string; data: string | Uint8Array; uses?: { type: string; target: string; external?: boolean }[] }[];
+    others?: { name: string; data: string | Uint8Array; type?: string; uses?: { type: string; target: string; external?: boolean }[] }[];
     type?: string;
 }
 /** An Excel workbook: its sheets are rId1 on, in order, then its text, its styles, and `parts`. */
@@ -3267,7 +3267,7 @@ export function excelPackage({ sheets, strings = [], styles = '', book = '', par
             { name: 'xl/sharedStrings.xml', type: `${EXCEL_TYPES}sharedStrings+xml`, data: `<sst ${spaces}>${strings.map((s) => `<si>${s.startsWith('<') ? s : `<t>${s}</t>`}</si>`).join('')}</sst>` },
             { name: 'xl/styles.xml', type: `${EXCEL_TYPES}styles+xml`, data: `<styleSheet ${spaces}>${styles}</styleSheet>` },
             ...parts.map((p) => ({ name: `xl/${p.name}`, type: p.type, data: spaced(p.data) })),
-            ...others.map((p) => ({ name: `xl/${p.name}`, data: spaced(p.data) })),
+            ...others.map((p) => ({ name: `xl/${p.name}`, type: p.type, data: spaced(p.data) })),
         ],
         {
             '': [{ type: 'officeDocument', target: 'xl/workbook.xml' }],
@@ -3477,6 +3477,136 @@ export function deckPackage({
     });
     return officePackage(all, related);
 }
+
+// ── Charts ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** One set of a chart's values: with a copy of them, or only the cells they're in. */
+export interface ChartSeries {
+    name?: string;
+    values?: (number | null)[];
+    /** The names along the axis; numbers, for a scatter chart. */
+    labels?: (string | number)[];
+    format?: string;
+    cells?: { name?: string; values: string; labels?: string };
+    /** Elements after its name and before its values, as the schema has them. */
+    more?: string;
+}
+const chartCache = (list: (string | number | null)[], format?: string) =>
+    `${format ? `<c:formatCode>${format}</c:formatCode>` : ''}<c:ptCount val="${list.length}"/>${list.map((v, i) => (v === null ? '' : `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`)).join('')}`;
+export const chartSeries = (all: ChartSeries[], from = 0, [along, up] = ['cat', 'val']) =>
+    all
+        .map(({ name, values, labels, format, cells, more = '' }, i) => {
+            const title = cells?.name ? `<c:tx><c:strRef><c:f>${cells.name}</c:f></c:strRef></c:tx>` : name ? `<c:tx><c:v>${name}</c:v></c:tx>` : '';
+            const words = labels?.some((l) => typeof l === 'string');
+            const cat = cells?.labels
+                ? `<c:${along}><c:strRef><c:f>${cells.labels}</c:f></c:strRef></c:${along}>`
+                : labels
+                  ? `<c:${along}><c:${words ? 'strLit' : 'numLit'}>${chartCache(labels)}</c:${words ? 'strLit' : 'numLit'}></c:${along}>`
+                  : '';
+            const of = cells ? `<c:numRef><c:f>${cells.values}</c:f></c:numRef>` : `<c:numLit>${chartCache(values ?? [], format)}</c:numLit>`;
+            return `<c:ser><c:idx val="${from + i}"/><c:order val="${from + i}"/>${title}${more}${cat}<c:${up}>${of}</c:${up}></c:ser>`;
+        })
+        .join('');
+const CHART_SPACES = `xmlns:a="${OOXML}/drawingml/2006/main"`;
+/** A chart's part: what's in its plot area, and after that. */
+export const chartPart = (plots: string, { title = '', after = '', outer = '' } = {}) =>
+    `<c:chartSpace xmlns:c="${OOXML}/drawingml/2006/chart" ${CHART_SPACES}><c:chart>${title ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${title}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>` : ''}<c:autoTitleDeleted val="${title ? 0 : 1}"/><c:plotArea>${plots}</c:plotArea>${after}</c:chart>${outer}</c:chartSpace>`;
+/** An axis for names and one for values, with lines across from it. */
+export const chartAxes = ({ x = '', y = '', kind = 'catAx', at = ['b', 'l'], ids = [1, 2] } = {}) =>
+    `<c:${kind}><c:axId val="${ids[0]}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${at[0]}"/>${x}<c:crossAx val="${ids[1]}"/></c:${kind}><c:valAx><c:axId val="${ids[1]}"/>${y.includes('<c:scaling>') ? '' : '<c:scaling><c:orientation val="minMax"/></c:scaling>'}<c:delete val="0"/><c:axPos val="${at[1]}"/><c:majorGridlines/>${y}<c:crossAx val="${ids[0]}"/></c:valAx>`;
+export const chartIds = (a = 1, b = 2) => `<c:axId val="${a}"/><c:axId val="${b}"/>`;
+/** One of the kinds Office 2016 added, which are written in another way. */
+export const newerChartPart = (kind: string, data: string, { title = 'Chart', layout = '', axes = '', more = '' } = {}) =>
+    `<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" ${CHART_SPACES}><cx:chartData><cx:data id="0">${data}</cx:data></cx:chartData><cx:chart><cx:title><cx:tx><cx:txData><cx:v>${title}</cx:v></cx:txData></cx:tx></cx:title><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="${kind}"><cx:dataLabels><cx:visibility seriesName="0" categoryName="${/^(treemap|sunburst)$/.test(kind) ? 1 : 0}" value="1"/></cx:dataLabels><cx:dataId val="0"/>${layout ? `<cx:layoutPr>${layout}</cx:layoutPr>` : ''}</cx:series>${more}</cx:plotAreaRegion>${axes}</cx:plotArea></cx:chart></cx:chartSpace>`;
+export const NEWER_AXES = '<cx:axis id="0"><cx:catScaling gapWidth="0.5"/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:tickLabels/></cx:axis>';
+export const newerLevel = (list: (string | number)[]) => `<cx:lvl ptCount="${list.length}">${list.map((v, i) => (v === '' ? '' : `<cx:pt idx="${i}">${v}</cx:pt>`)).join('')}</cx:lvl>`;
+
+/** What a slide or a sheet shows a chart with: `at` in points on a slide. */
+const chartGraphic = (newer = false) =>
+    newer
+        ? '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="rId2"/></a:graphicData></a:graphic>'
+        : `<a:graphic><a:graphicData uri="${OOXML}/drawingml/2006/chart"><c:chart xmlns:c="${OOXML}/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic>`;
+export const deckChart = (newer = false, [x, y, w, h] = [40, 90, 640, 290]) => {
+    const frame = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${x * 12700}" y="${y * 12700}"/><a:ext cx="${w * 12700}" cy="${h * 12700}"/></p:xfrm>${chartGraphic(newer)}</p:graphicFrame>`;
+    return newer ? `<mc:AlternateContent><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1">${frame}</mc:Choice></mc:AlternateContent>` : frame;
+};
+const CHART_TYPE = 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml';
+const NEWER_TYPE = 'application/vnd.ms-office.chartex+xml';
+/** A presentation with a chart on each slide. */
+export const chartDeck = (charts: { title?: string; part: string }[]) =>
+    deckPackage({
+        slides: charts.map(({ title, part }, i) => ({
+            shapes: (title ? deckShape('Title', '', deckText(title), { ph: '<p:ph type="title"/>' }) : '') + deckChart(part.startsWith('<cx:')),
+            uses: [{ rel: 'chart', target: `../charts/chart${i + 1}.xml` }],
+        })),
+        parts: charts.map(({ part }, i) => ({ name: `ppt/charts/chart${i + 1}.xml`, type: part.startsWith('<cx:') ? NEWER_TYPE : CHART_TYPE, data: part })),
+    });
+
+const QUARTERS = ['Spring', 'Summer', 'Fall', 'Winter'];
+/** Charts of several kinds, a slide each. */
+export const chartDeckSample = () =>
+    chartDeck([
+        {
+            title: 'Columns, with a line over them',
+            part: chartPart(
+                `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${chartSeries([
+                    { name: 'Kites', values: [40, 65, 52, 18], labels: QUARTERS },
+                    { name: 'Balloons', values: [22, 48, 30, 25], labels: QUARTERS },
+                ])}<c:gapWidth val="80"/>${chartIds()}</c:barChart><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${chartSeries([{ name: 'Wind', values: [0.42, 0.31, 0.55, 0.68], labels: QUARTERS, format: '0%', more: '<c:marker><c:symbol val="circle"/><c:size val="7"/></c:marker>' }], 2)}${chartIds(3, 4)}</c:lineChart>${chartAxes()}<c:catAx><c:axId val="3"/><c:scaling/><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="0%" sourceLinked="0"/><c:crossAx val="3"/><c:crosses val="max"/></c:valAx>`,
+                { title: 'Sold in a year', after: '<c:legend><c:legendPos val="b"/></c:legend>' }
+            ),
+        },
+        {
+            title: 'A pie, with its labels',
+            part: chartPart(
+                `<c:pieChart><c:varyColors val="1"/>${chartSeries([{ name: 'Sold', values: [40, 65, 52, 18], labels: QUARTERS, more: '<c:explosion val="4"/><c:dLbls><c:showVal val="0"/><c:showCatName val="1"/><c:showPercent val="1"/></c:dLbls>' }])}<c:firstSliceAng val="30"/></c:pieChart>`
+            ),
+        },
+        {
+            title: 'Points, and the line nearest them',
+            part: chartPart(
+                `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${chartSeries([{ name: 'Measured', values: [2.1, 3.9, 6.2, 7.8, 10.1], labels: [1, 2, 3, 4, 5], more: '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:trendline><c:trendlineType val="linear"/></c:trendline>' }], 0, ['xVal', 'yVal'])}${chartIds()}</c:scatterChart>${chartAxes({ kind: 'valAx' })}`,
+                { after: '<c:legend><c:legendPos val="r"/></c:legend>' }
+            ),
+        },
+        {
+            title: 'A waterfall (from Office 2016 on)',
+            part: newerChartPart(
+                'waterfall',
+                `<cx:strDim type="cat">${newerLevel(['Start', 'Sales', 'Rent', 'Wages', 'End'])}</cx:strDim><cx:numDim type="val">${newerLevel([100, 60, -35, -50, 75])}</cx:numDim>`,
+                { title: 'Where the money went', layout: '<cx:subtotals><cx:idx val="0"/><cx:idx val="4"/></cx:subtotals>', axes: NEWER_AXES }
+            ),
+        },
+    ]);
+
+/** A workbook with a chart that has no copy of its values: only the cells they're in, and a treemap by its names. */
+export function chartBook(part: string, sheetData: string, { newer = part.startsWith('<cx:'), book = '' } = {}): Uint8Array {
+    const drawing = `<xdr:wsDr xmlns:xdr="${OOXML}/drawingml/2006/spreadsheetDrawing" xmlns:a="${OOXML}/drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>${chartGraphic(newer).replace('rId2', 'rId1')}</xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`;
+    return excelPackage({
+        sheets: [{ name: 'Data', body: `<sheetData>${sheetData}</sheetData><drawing r:id="rId1"/>`, uses: [{ type: 'drawing', target: '../drawings/drawing1.xml' }] }],
+        book,
+        others: [
+            { name: 'drawings/drawing1.xml', type: 'application/vnd.openxmlformats-officedocument.drawing+xml', data: drawing, uses: [{ type: 'chart', target: '../charts/chart1.xml' }] },
+            { name: 'charts/chart1.xml', type: newer ? NEWER_TYPE : CHART_TYPE, data: part },
+        ],
+    });
+}
+/** Rows of cells from A1 on, as text and numbers. */
+export const cellRows = (rows: (string | number)[][]) =>
+    rows
+        .map(
+            (row, r) =>
+                `<row r="${r + 1}">${row.map((v, c) => (v === '' ? '' : `<c r="${String.fromCharCode(65 + c)}${r + 1}"${typeof v === 'string' ? ` t="inlineStr"><is><t>${v}</t></is>` : `><v>${v}</v>`}</c>`)).join('')}</row>`
+        )
+        .join('');
+export const chartBookSample = () =>
+    chartBook(
+        chartPart(
+            `<c:areaChart><c:grouping val="stacked"/><c:varyColors val="0"/>${chartSeries([{ cells: { name: 'Data!$B$1', values: 'Data!$B$2:$B$5', labels: 'Data!$A$2:$A$5' } }, { cells: { name: 'Data!$C$1', values: 'Data!$C$2:$C$5', labels: 'Data!$A$2:$A$5' } }])}${chartIds()}</c:areaChart>${chartAxes()}`,
+            { title: 'Sold in a year', after: '<c:legend><c:legendPos val="r"/></c:legend>' }
+        ),
+        cellRows([['', 'Kites', 'Balloons'], ...QUARTERS.map((q, i) => [q, [40, 65, 52, 18][i], [22, 48, 30, 25][i]])])
+    );
 
 /** A presentation with what slides are made of: text in lists, shapes, a table, a picture, notes, a comment, links, a hidden slide. */
 export function deckSample(): Uint8Array {
@@ -7126,6 +7256,13 @@ export function samples(): Sample[] {
             about: 'PowerPoint presentation: text in lists, shapes and a group of them, a table, a picture cut round and turned, a link, a jump, notes, a comment, sections and a hidden slide',
             data: deckSample(),
         },
+        {
+            name: 'charts.pptx',
+            format: 'zip',
+            about: 'PowerPoint presentation with charts: columns with a line on an axis of its own, a pie, points with a trend, and a waterfall (Office 2016 on)',
+            data: chartDeckSample(),
+        },
+        { name: 'charts.xlsx', format: 'zip', about: 'Excel workbook with a chart that has no copy of its values, only the cells they’re in', data: chartBookSample() },
         {
             name: 'hover.ppsx',
             format: 'zip',

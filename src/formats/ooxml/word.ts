@@ -1,3 +1,5 @@
+import { Charts } from './charts';
+import { chartIn } from './newer-chart';
 import { bytesLabel } from '../../core/bytes';
 import { n, plural } from '../../core/field-reader';
 import type { DocumentBlock, DocumentLink, DocumentParagraph, DocumentPicture, DocumentPreview, DocumentRun, DocumentStyle, DocumentTable, Preview, TableRow } from '../../core/types';
@@ -193,6 +195,9 @@ class WordReader {
 
     private alternative(e: XmlNode): XmlNode | undefined {
         const inside = elements(e);
+        // Office 2016's kinds of chart: as the picture Word drew, when there is one.
+        const [choice, fallback] = [child(e, 'mc:Choice'), child(e, 'mc:Fallback')];
+        if (/^cx\d*$/.test(choice?.attributes.Requires ?? '') && chartIn(choice) && ![...(fallback ? descendants(fallback) : [])].some((x) => x.name === 'a:blip')) return choice;
         return inside.find((x) => x.name === 'mc:Choice' && (x.attributes.Requires ?? '').split(/\s+/).every((p) => KNOWN.test(p))) ?? inside.find((x) => x.name === 'mc:Fallback');
     }
 
@@ -444,9 +449,10 @@ class WordReader {
             for (const c of elements(list)) {
                 if (c.name === 'pic:pic') pictures.push(c);
                 else if (c.name === 'w:txbxContent') this.box(c, p, a);
-                else if (c.name === 'c:chart') {
-                    const title = this.wordsIn(a.place.part, c.attributes['r:id'], ['c:chart', 'c:title'], '');
-                    this.put({ kind: 'object', text: `[A chart${title ? `: ${title.slice(0, 200)}` : ''}]` }, p, a);
+                else if (c.name === 'c:chart' || c.name === 'cx:chart') {
+                    const file = this.pkg.relationship(a.place.part, c.attributes['r:id'])?.part;
+                    if (file) this.put({ kind: 'picture', picture: this.pictures.push(this.charts.picture(file, ...size)) - 1, place: 'inline' }, p, a);
+                    else this.put({ kind: 'object', text: '[A chart that isn’t in the file]' }, p, a);
                 } else if (c.name === 'dgm:relIds') {
                     const said = this.wordsIn(a.place.part, c.attributes['r:dm'], [], ', ');
                     this.put({ kind: 'object', text: `[A diagram${said ? `: ${said.slice(0, 1_000)}` : ''}]` }, p, a);
@@ -476,6 +482,10 @@ class WordReader {
         return said;
     }
     private readonly saidIn = new Map<string, string>();
+    get charts(): Charts {
+        return (this.chartDrawer ??= new Charts(this.pkg, this.main));
+    }
+    private chartDrawer?: Charts;
 
     /** What Word 97 to 2003 drew (VML), and embedded objects with the picture they show. */
     private legacy(e: XmlNode, p: CharProps, a: Around) {
@@ -843,7 +853,8 @@ export function readWord(pkg: Package, main: string, title = 'Document'): WordVi
 
     const summary: [string, string][] = [['Text', `${n(counted.characters)} characters, ${plural(counted.paragraphs, 'paragraph')}`]];
     for (const note of notes) if (note.count) summary.push([note.kind === 'footnote' ? 'Footnotes' : 'Endnotes', n(note.count)]);
-    if (reader.pictures.length) summary.push(['Pictures', n(reader.pictures.length)]);
+    if (reader.pictures.length > reader.charts.count) summary.push(['Pictures', n(reader.pictures.length - reader.charts.count)]);
+    summary.push(...reader.charts.summary);
     if (reader.links) summary.push(['Links', n(reader.links)]);
     if (comments.length) summary.push(['Comments by readers', n(comments.length)]);
     if (reader.changes.length) summary.push(['Tracked changes', `${plural(reader.changes.length, 'change')}: what was taken out is still in the file`]);
@@ -884,7 +895,7 @@ export function readWord(pkg: Package, main: string, title = 'Document'): WordVi
             preview: reader.document(
                 title,
                 blocks,
-                `Its text, tables, lists and pictures, as near as a browser draws them; pages, columns and shapes aren’t laid out, and text boxes come after the paragraph they’re attached to.${reader.changes.length ? ' Tracked changes are shown as if they’d been accepted.' : ''}${reader.skipped ? ` It’s long: only its start is shown, up to ${n(MOST_PARAGRAPHS)} paragraphs and ${n(MOST_CELLS)} table cells.` : ''}${reader.tooDeep ? ` Tables and text boxes more than ${MOST_NESTED} deep in others aren’t shown.` : ''}${reader.undrawn ? ' Pictures in a kind not read here are shown as their names.' : ''}`
+                `Its text, tables, lists and pictures, as near as a browser draws them; pages, columns and shapes aren’t laid out, and text boxes come after the paragraph they’re attached to.${reader.changes.length ? ' Tracked changes are shown as if they’d been accepted.' : ''}${reader.skipped ? ` It’s long: only its start is shown, up to ${n(MOST_PARAGRAPHS)} paragraphs and ${n(MOST_CELLS)} table cells.` : ''}${reader.tooDeep ? ` Tables and text boxes more than ${MOST_NESTED} deep in others aren’t shown.` : ''}${reader.undrawn ? ' Pictures in a kind not read here are shown as their names.' : ''}${reader.charts.note}`
             ),
         },
     ];

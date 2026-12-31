@@ -5,8 +5,11 @@ import { macroSheets, MOST_SHEETS, sheetList, SheetTable } from '../cfb/excel';
 import { BUILT_IN_FORMATS, cellName, formatNumber } from '../cfb/excel-book';
 import { MetafileDrawer } from '../metafile/inside';
 import { type DrawnPicture, drawPicture } from '../pictures';
+import { Charts } from './charts';
+import type { Cells } from './chart-data';
+import { chartIn } from './newer-chart';
 import { embedded, type EmbeddedObject } from './embedded';
-import { calls, cellAt, LONGEST, shown } from './formulas';
+import { calls, cellAt, columnNumber, LONGEST, shown } from './formulas';
 import { dateText, type Package, type PackageFile } from './package';
 
 /**
@@ -41,6 +44,8 @@ const MOST_PICTURES = 1_000;
 const MOST_TEXT = 1_000;
 /** Other workbooks: Excel numbers them, and few have more than some dozens. */
 const MOST_BOOKS = 10_000;
+/** Cells kept for charts that have only their addresses. */
+const MOST_CHARTED = 300_000;
 /** Shapes and pictures in groups in groups. */
 const MOST_NESTED = 50;
 
@@ -87,6 +92,30 @@ interface Book {
     /** Where it is, as the file says. */
     target: string;
     dde: boolean;
+}
+
+/** How wide a sheet's columns are and how high its rows, in pixels, where they aren't the usual. */
+class Sizes {
+    width = 64;
+    height = 20;
+    readonly columns: { from: number; to: number; width: number }[] = [];
+    readonly rows = new Map<number, number>();
+
+    /** From one cell's corner, and as far into it, to another's. */
+    span(from: XmlNode | undefined, to: XmlNode | undefined): [number, number] {
+        const at = (e: XmlNode | undefined, k: string) => Math.max(0, Number(textIn(child(e, `xdr:${k}`))) || 0);
+        const across = (e: XmlNode | undefined) => {
+            const col = Math.min(16_384, at(e, 'col'));
+            let x = col * this.width;
+            for (const c of this.columns) x += Math.max(0, Math.min(col, c.to + 1) - c.from) * (c.width - this.width);
+            return x + at(e, 'colOff') / 9_525;
+        };
+        const [first, last] = [at(from, 'row'), at(to, 'row')];
+        let y = (last - first) * this.height + (at(to, 'rowOff') - at(from, 'rowOff')) / 9_525;
+        // Past some hundreds of rows, it's no chart's height.
+        for (let row = first; row < Math.min(last, first + 5_000); row++) y += (this.rows.get(row) ?? this.height) - this.height;
+        return [across(to) - across(from), y];
+    }
 }
 
 /** One list shown as a table: its rows up to what's worth showing, and how many there are. */
@@ -187,6 +216,9 @@ class ExcelReader {
     private readonly formats: Format[] = [];
     private readonly drawer = new MetafileDrawer();
     private readonly decoded = new Map<string, DrawnPicture | null>();
+    /** Charts, drawn once the cells they can be of are read. */
+    private readonly waiting: { file: PackageFile; at: number; size: [number, number] }[] = [];
+    readonly charts: Charts;
     private kinds = 0;
     private missing = 0;
     private from1904 = false;
@@ -198,6 +230,7 @@ class ExcelReader {
     ) {
         this.root = pkg.xml(main);
         this.from1904 = yes(child(this.root, 'x:workbookPr')?.attributes.date1904);
+        this.charts = new Charts(pkg, main, { cells: (formula) => this.range(formula), ground: true });
         this.otherBooks();
         this.styles();
         const strings = pkg.related1(main, 'sharedStrings');
@@ -214,6 +247,9 @@ class ExcelReader {
             }
             this.sheet(sheet, sheet.part);
         }
+        const missing = this.missing;
+        for (const { file, at, size } of this.waiting) this.drawn.pictures[at] = this.charts.picture(file, ...size);
+        this.missing = missing;
         if (this.missing)
             this.warnings.push(`${plural(this.missing, 'cell')} ${this.missing === 1 ? 'names' : 'name'} text that isn’t in the workbook’s list of it: Excel would call the file damaged.`);
     }
@@ -377,10 +413,12 @@ class ExcelReader {
         const shared = new Map<string, { formula: string; row: number; col: number }>();
         const macros = sheet.kind === 1;
         let last = -1;
+        const sizes = new Sizes();
         const root = this.pkg.each(part, 'x:row', (tr) => {
             const said = Number(tr.attributes.r) - 1;
             const row = said >= 0 && said < 1_048_576 ? said : last + 1;
             last = row;
+            if (tr.attributes.ht || yes(tr.attributes.hidden)) sizes.rows.set(row, yes(tr.attributes.hidden) ? 0 : Math.max(0, Math.min(546, (Number(tr.attributes.ht) * 4) / 3 || 0)));
             let before = -1;
             let any = false;
             for (const c of elements(tr)) {
@@ -418,10 +456,19 @@ class ExcelReader {
             }
             if (any && yes(tr.attributes.hidden)) sheet.hiddenRows++;
         });
+        // A width is in digits of the usual font, seven pixels each.
+        const pixels = (s: string | undefined) => Math.max(0, Math.min(2_000, Math.trunc(Number(s) * 7 + 0.5) || 0));
         for (const e of elements(root)) {
             const a = e.attributes;
             switch (e.name) {
+                case 'x:sheetFormatPr':
+                    if (Number(a.defaultColWidth) > 0) sizes.width = pixels(a.defaultColWidth);
+                    if (Number(a.defaultRowHeight) > 0) sizes.height = Math.min(546, (Number(a.defaultRowHeight) * 4) / 3);
+                    break;
                 case 'x:cols':
+                    for (const c of elements(e).slice(0, 16_384))
+                        if (c.attributes.width || yes(c.attributes.hidden))
+                            sizes.columns.push({ from: Number(c.attributes.min) - 1 || 0, to: Number(c.attributes.max) - 1 || 0, width: yes(c.attributes.hidden) ? 0 : pixels(c.attributes.width) });
                     for (const c of elements(e))
                         // To the last column there is, it's the empty rest of the sheet that's hidden.
                         if (yes(c.attributes.hidden) && Number(c.attributes.max) < 16_384) sheet.hiddenColumns += Math.max(0, Number(c.attributes.max) - Number(c.attributes.min) + 1) || 0;
@@ -443,7 +490,7 @@ class ExcelReader {
                     break;
                 case 'x:drawing': {
                     const file = this.pkg.relationship(part.name, a['r:id'])?.part;
-                    if (file && this.first(file)) this.drawing(sheet.name, file);
+                    if (file && this.first(file)) this.drawing(sheet.name, file, sizes);
                     break;
                 }
             }
@@ -506,7 +553,8 @@ class ExcelReader {
     private persons?: Map<string, string>;
 
     /** What lies over a sheet's cells: pictures, charts, and shapes with text, in the order the file has them. */
-    private drawing(sheet: string, part: PackageFile) {
+    private drawing(sheet: string, part: PackageFile, sizes: Sizes) {
+        let size: [number, number] = [0, 0];
         const inside = (e: XmlNode, runs: DocumentRun[], depth: number) => {
             for (const c of elements(e)) {
                 if (this.kinds > MOST_PICTURES) return;
@@ -519,14 +567,14 @@ class ExcelReader {
                     const blip = child(c, 'xdr:blipFill', 'a:blip')?.attributes ?? {};
                     this.picture(part, blip['r:embed'] || blip['r:link'], own.descr, runs);
                 } else if (c.name === 'xdr:graphicFrame') {
-                    let what = '[A chart or diagram]';
-                    for (const x of descendants(c))
-                        if (x.name === 'c:chart') {
-                            const chart = this.pkg.relationship(part.name, x.attributes['r:id'])?.part;
-                            const title = this.words(child(chart && this.pkg.xml(chart.name), 'c:chart', 'c:title'));
-                            what = `[A chart${title ? `: ${title.slice(0, 200)}` : own.name ? ` (${own.name.slice(0, 200)})` : ''}]`;
-                        }
-                    runs.push({ kind: 'object', text: what });
+                    const chart = chartIn(c);
+                    const file = chart && this.pkg.relationship(part.name, chart.attributes['r:id'])?.part;
+                    if (file) {
+                        const at = this.drawn.pictures.push({ width: 120, height: 40, about: 'A chart', hotspots: [] }) - 1;
+                        const ext = depth ? child(c, 'xdr:xfrm', 'a:ext')?.attributes : undefined;
+                        this.waiting.push({ file, at, size: Number(ext?.cx) > 0 ? [Number(ext?.cx) / 9_525, Number(ext?.cy) / 9_525] : size });
+                        runs.push({ kind: 'picture', picture: at, place: 'inline' });
+                    } else runs.push({ kind: 'object', text: chart ? '[A chart that isn’t in the file]' : `[A chart or diagram${own.name ? ` (${own.name.slice(0, 200)})` : ''}]` });
                 } else if (c.name === 'xdr:sp') {
                     const text = this.words(child(c, 'xdr:txBody'));
                     if (text) runs.push({ kind: 'text', text: text.slice(0, 5_000), style: 0 });
@@ -544,9 +592,11 @@ class ExcelReader {
         };
         for (const anchor of elements(this.pkg.xml(part.name))) {
             const runs: DocumentRun[] = [];
+            const from = child(anchor, 'xdr:from');
+            const [to, ext] = [child(anchor, 'xdr:to'), child(anchor, 'xdr:ext')?.attributes];
+            size = to ? sizes.span(from, to) : [Number(ext?.cx) / 9_525, Number(ext?.cy) / 9_525];
             inside(anchor, runs, 0);
             if (!runs.length) continue;
-            const from = child(anchor, 'xdr:from');
             const [col, row] = ['col', 'row'].map((k) => Number(textIn(child(from, `xdr:${k}`))) || 0);
             const heading: DocumentParagraph = {
                 kind: 'paragraph',
@@ -584,6 +634,69 @@ class ExcelReader {
         runs.push({ kind: 'picture', picture: this.drawn.pictures.length - 1, place: 'inline' });
     }
 
+    /** What's in the cells a chart is of: “Sheet1!$B$2:$B$9”, or several such, or a name for one. */
+    private range(formula: string, depth = 0): ReturnType<Cells> {
+        let columns = 1;
+        const values: (number | string | null)[] = [];
+        const formats: (string | undefined)[] = [];
+        for (const [area] of formula
+            .slice(0, LONGEST)
+            .replace(/^\(|\)$/g, '')
+            .matchAll(/(?:'(?:[^']|'')*'|[^,'])+/g)) {
+            const m = /^(?:'((?:[^']|'')+)'|([^!']+))!\$?([A-Z]{1,3})\$?(\d{1,7})(?::\$?([A-Z]{1,3})\$?(\d{1,7}))?$/i.exec(area.trim());
+            if (!m) {
+                const name = area.trim().replace(/^.*!/, '').toLowerCase();
+                const own = depth ? undefined : elements(child(this.root, 'x:definedNames')).find((e) => (e.attributes.name ?? '').toLowerCase() === name);
+                const found = own ? this.range(textIn(own), depth + 1) : null;
+                if (!found) return null;
+                for (const v of found.values) values.push(v);
+                for (const f of found.formats) formats.push(f);
+                columns = found.columns ?? 1;
+                continue;
+            }
+            const name = (m[1]?.replace(/''/g, "'") ?? m[2]).toLowerCase();
+            const sheet = this.sheets.find((s) => s.name.toLowerCase() === name);
+            if (!sheet?.part) return null;
+            const cells = this.cellsOf(sheet.part);
+            const [c1, r1] = [columnNumber(m[3]), Number(m[4]) - 1];
+            const [c2, r2] = m[5] ? [columnNumber(m[5]), Number(m[6]) - 1] : [c1, r1];
+            columns = c2 - c1 + 1;
+            // However many charts there are, and whole columns in each.
+            this.ranged += (r2 - r1 + 1) * (c2 - c1 + 1);
+            if (this.ranged > MOST_CHARTED * 10) return null;
+            for (let row = r1; row <= r2 && values.length < MOST_CHARTED; row++)
+                for (let col = c1; col <= c2 && values.length < MOST_CHARTED; col++) {
+                    const cell = cells.get(row * 16_384 + col);
+                    values.push(cell?.value ?? null);
+                    formats.push(cell?.format);
+                }
+        }
+        return { values, formats, columns };
+    }
+    /** One sheet's cells, read again for the charts that need them. */
+    private cellsOf(part: PackageFile) {
+        const kept = this.charted.get(part.name);
+        if (kept) return kept;
+        const cells = new Map<number, { value: number | string; format?: string }>();
+        this.charted.set(part.name, cells);
+        this.pkg.each(part, 'x:row', (tr) => {
+            for (const c of elements(tr)) {
+                const at = this.chartedCells < MOST_CHARTED ? cellAt(c.attributes.r) : null;
+                if (!at) continue;
+                const raw = textIn(child(c, 'x:v')).trim();
+                const isNumber = (c.attributes.t ?? 'n') === 'n';
+                const value = isNumber ? (raw ? Number(raw) : NaN) : this.value(c).text;
+                if (value === '' || Number.isNaN(value)) continue;
+                this.chartedCells++;
+                cells.set(at.row * 16_384 + at.col, { value, ...(isNumber ? { format: this.formats[Number(c.attributes.s ?? 0)] } : {}) });
+            }
+        });
+        return cells;
+    }
+    private readonly charted = new Map<string, Map<number, { value: number | string; format?: string }>>();
+    private chartedCells = 0;
+    private ranged = 0;
+
     /** The folder it was last saved in, which newer versions of Excel write down. */
     get savedIn(): string {
         for (const e of elements(this.root))
@@ -611,6 +724,7 @@ export function readExcel(pkg: Package, main: string): ExcelView {
     ]);
     if (r.names.count) summary.push(['Names', n(r.names.count)]);
     if (r.pictures) summary.push(['Pictures', n(r.pictures)]);
+    summary.push(...r.charts.summary);
     if (r.links.count) summary.push(['Links', n(r.links.count)]);
     if (r.comments.count) summary.push(['Comments by readers', n(r.comments.count)]);
     const others = [...new Set(r.books.filter((b) => !b.dde).map((b) => b.target || b.label))];
@@ -653,7 +767,7 @@ export function readExcel(pkg: Package, main: string): ExcelView {
                 start: 0,
                 styles: r.drawn.styles,
                 pictures: r.drawn.pictures,
-                note: `What lies over the sheets’ cells, and where each one’s top left corner is. Charts aren’t drawn.${r.undrawn ? ' Pictures in a kind not read here are shown as their names.' : ''}`,
+                note: `What lies over the sheets’ cells, and where each one’s top left corner is.${r.charts.note}${r.undrawn ? ' Pictures in a kind not read here are shown as their names.' : ''}`,
             },
         });
     items.push(...r.comments.item(), ...r.links.item(), ...r.connections.item(), ...r.kept.item());

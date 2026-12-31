@@ -4,7 +4,10 @@ import type { Preview, TableRow } from '../../core/types';
 import { child, descendants, elements, textIn, type XmlNode } from '../../core/xml';
 import { embedded, type EmbeddedObject } from './embedded';
 import type { Package, PackageFile, Relationship } from './package';
-import { aboutShape, chartTitle, diagramText, placeholderOf, shapes, SlideDrawer } from './slide';
+import { chartText } from './chart-data';
+import { chartWorkbooks } from './charts';
+import { madeFrom, olderChart } from './newer-chart';
+import { aboutShape, diagramText, placeholderOf, shapes, SlideDrawer } from './slide';
 import { EMU, plainText } from './slide-text';
 
 /**
@@ -190,16 +193,28 @@ class PowerPointReader {
                         .map((c) => plainText(child(c, 'a:txBody')).join(' ').trim());
                     if (cells.some(Boolean)) out.push(cells.join('\t'));
                 }
-            else if (x.name === 'dgm:relIds' || x.name === 'c:chart') {
-                const key = this.pkg.relationship(source, x.attributes[x.name === 'c:chart' ? 'r:id' : 'r:dm'])?.part?.name;
+            else if (x.name === 'dgm:relIds' || /^cx?:chart$/.test(x.name)) {
+                const key = this.pkg.relationship(source, x.attributes[x.name !== 'dgm:relIds' ? 'r:id' : 'r:dm'])?.part?.name;
                 if (!key) continue;
+                if (x.name !== 'dgm:relIds') this.charted(key);
                 let lines = this.said.get(key);
-                if (!lines) this.said.set(key, (lines = x.name === 'c:chart' ? [chartTitle(this.pkg, source, x)].filter(Boolean) : diagramText(this.pkg, source, x)));
+                if (!lines) this.said.set(key, (lines = x.name !== 'dgm:relIds' ? chartText(olderChart(this.pkg.xml(key))) : diagramText(this.pkg, source, x)));
                 append(out, lines);
             }
         }
         return out;
     }
+
+    /** Counts a chart, and the workbook it was made from. */
+    private charted(part: string) {
+        this.charts++;
+        const data = this.pkg.relationship(part, madeFrom(this.pkg.xml(part)));
+        if (data?.external) this.elsewhere.add(data.target);
+        else if (data?.part) this.workbooks.add(data.part.name);
+    }
+    charts = 0;
+    readonly workbooks = new Set<string>();
+    readonly elsewhere = new Set<string>();
 
     /** What a slide's shapes and text lead to, what it holds of other programs', and what its animations start. */
     private reach(file: PackageFile, where: string, inside: string) {
@@ -354,6 +369,8 @@ export function readPowerPoint(pkg: Package, main: string): PowerPointView {
     summary.push(['Slide size', sizeText(width, height)]);
     if (r.sections.length) summary.push(['Sections', listed(r.sections)]);
     if (r.pictures) summary.push(['Pictures', n(r.pictures)]);
+    const about = chartWorkbooks(r.workbooks.size, [...r.elsewhere]);
+    if (r.charts) summary.push(['Charts', `${n(r.charts)}${about ? `; ${about}` : ''}`]);
     if (r.media.size) summary.push(['Sounds and videos', `${n(r.media.size)} (${listed([...r.media].map((m) => m.slice(m.lastIndexOf('/') + 1)))})`]);
     if (r.linked) summary.push(['Links and actions', n(r.linked)]);
     if (r.commented) summary.push(['Comments by readers', n(r.commented)]);

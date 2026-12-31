@@ -6,8 +6,10 @@ import { child, descendants, elements, textIn, type XmlNode } from '../../core/x
 import { apply, Drawing, IDENTITY, Path, times } from '../metafile/drawing';
 import { MetafileDrawer } from '../metafile/inside';
 import { type DrawnPicture, drawPicture } from '../pictures';
+import { ChartDrawer, type ChartOptions, type ChartPen, type Usual } from './chart';
 import { type Color, colorIn, css, mixed, Theme } from './colors';
 import { outline, type Outline } from './geometry';
+import { chartIn, translated } from './newer-chart';
 import type { Package } from './package';
 import { EMU, paragraphs, percent, plainText, type TextContext, textRoom, TextStyles } from './slide-text';
 
@@ -28,6 +30,8 @@ const MOST_CELLS = 20_000;
 const MOST_LAYERS = 30;
 /** Diagrams drawn on one slide: each is a part of its own to read. */
 const MOST_DIAGRAMS = 50;
+/** Things drawn from charts on one slide: a chart can be there many times. */
+const MOST_CHARTED = 60_000;
 /** Formulas and lines of the shapes drawn by hand on one slide. */
 const MOST_LINES = 1_000_000;
 /** Pictures kept decoded from slide to slide. */
@@ -135,8 +139,16 @@ function chosen(e: XmlNode): XmlNode | undefined {
     const known = elements(choice).some((c) => /^(sp|pic|grpSp|cxnSp)$/.test(local(c)) || (local(c) === 'graphicFrame' && KNOWN.test(child(c, 'a:graphic', 'a:graphicData')?.attributes.uri ?? '')));
     // An equation, or an embedded object, comes with a picture of itself for programs that can't show it.
     const pictured = fallback && [...descendants(fallback)].some((x) => x.name === 'a:blip');
+    // Office 2016's kinds of chart come with one too, from PowerPoint: that's how it drew it.
+    if (!pictured && chartIn(choice)) return choice;
     return pictured && (!known || [...descendants(choice)].some((x) => x.name === 'a14:m' || x.name === 'p:oleObj')) ? fallback : known ? choice : (fallback ?? choice);
 }
+/** Text on a chart is 11 points when nothing says, where a slide's is 18. */
+const ON_CHART: XmlNode = {
+    name: 'a:lstStyle',
+    attributes: {},
+    children: [{ name: 'a:lvl1pPr', attributes: {}, children: [{ name: 'a:defRPr', attributes: { sz: '1100' }, children: [] }] }],
+};
 const KNOWN = /\/(table|chart|diagram|ole)$/;
 
 /** A shape tree's shapes, those in groups too, in the order they're drawn; a group comes before what's in it. */
@@ -183,13 +195,11 @@ export function diagramText(pkg: Package, source: string, relIds: XmlNode): stri
     return out;
 }
 
-/** What a chart is called, by its own title. */
-export function chartTitle(pkg: Package, source: string, chart: XmlNode): string {
-    const file = pkg.relationship(source, chart.attributes['r:id'])?.part;
-    let title = '';
-    for (const e of descendants(child(file && pkg.xml(file.name), 'c:chart', 'c:title'))) if (e.name === 'a:t') title += textIn(e);
-    return title.trim().slice(0, 300);
-}
+const LETTER: XmlNode = {
+    name: 'c:rich',
+    attributes: {},
+    children: [{ name: 'a:p', attributes: {}, children: [{ name: 'a:r', attributes: {}, children: [{ name: 'a:t', attributes: {}, children: ['x'] }] }] }],
+};
 
 export class SlideDrawer {
     private readonly layers = new Map<string, Layer>();
@@ -449,7 +459,7 @@ export class SlideDrawer {
         const master = child((c.above[0] ?? c.layer).root, 'p:txStyles');
         const kind = ph ? masterType(ph.type ?? 'obj') : 'other';
         const masterStyle = kind === 'title' ? child(master, 'p:titleStyle') : kind === 'body' ? child(master, 'p:bodyStyle') : child(master, 'p:otherStyle');
-        const lists = [masterStyle, ...(ph ? [] : [this.defaults]), ...bodies.toReversed().map((b) => child(b, 'a:lstStyle'))];
+        const lists = [masterStyle, ...(ph ? [] : [c.chart ? ON_CHART : this.defaults]), ...bodies.toReversed().map((b) => child(b, 'a:lstStyle'))];
         const fontRef = child(style, 'a:fontRef');
         const refColor = colorIn(fontRef);
         const styles = new TextStyles(
@@ -735,6 +745,8 @@ export class SlideDrawer {
                       .slice(0, 50)
                       .flatMap((d) => [percent(d.attributes.d, 1), percent(d.attributes.sp, 1)])
                 : DASHES[dash?.attributes.val ?? ''];
+        // A dash's round ends are part of its length: a dot is nothing but its ends.
+        const round = attributes.cap === 'rnd' && dashes?.map((v, i) => (i % 2 ? v + 1 : Math.max(0.01, v - 1)));
         const join = last((p) => child(p, 'a:round') ?? child(p, 'a:bevel') ?? child(p, 'a:miter'))?.name;
         const end = (name: string): Arrow | undefined => {
             const e = last((p) => child(p, name))?.attributes;
@@ -744,7 +756,7 @@ export class SlideDrawer {
         return {
             paint,
             width: Math.min(width, 2_000),
-            ...(dashes?.length ? { dash: dashes } : {}),
+            ...(dashes?.length ? { dash: round || dashes } : {}),
             cap: attributes.cap === 'rnd' ? 'round' : attributes.cap === 'sq' ? 'square' : 'butt',
             join: join === 'a:bevel' ? 'bevel' : join === 'a:miter' ? 'miter' : 'round',
             head: end('a:headEnd'),
@@ -782,6 +794,125 @@ export class SlideDrawer {
         }
     }
 
+    /** A chart by itself, for a document or a sheet: `width` and `height` in EMU, `theme` the part with its colors. */
+    chartAlone(file: string, width: number, height: number, theme: string, options: ChartOptions): DrawingPreview | null {
+        this.out = new Drawing();
+        this.room = textRoom();
+        this.lines = { steps: MOST_LINES };
+        this.count = 0;
+        const layer: Layer = { name: file, root: null, theme: (this.alone ??= new Theme(this.pkg, theme)), colors: {}, placeholders: [] };
+        if (!this.chart(file, [1 / EMU, 0, 0, 1 / EMU, 0, 0], width, height, { layer, above: [], own: true }, options)) return null;
+        return this.out.preview([0, 0, width / EMU, height / EMU], Math.max(1, Math.round(width / 9_525)), Math.max(1, Math.round(height / 9_525)));
+    }
+    private alone?: Theme;
+
+    /** Draws a chart's part in a box; false when it isn't one. */
+    private chart(name: string, m: Matrix, w: number, h: number, c: Context, options: ChartOptions): boolean {
+        const own1 = this.pkg.xml(name);
+        const newer = own1?.name === 'cx:chartSpace' ? translated(own1, options.cells) : undefined;
+        const root = newer?.root ?? own1;
+        if (root?.name !== 'c:chartSpace') return false;
+        if (this.out.items.length > MOST_CHARTED) {
+            this.out.miss('more charts than are drawn here');
+            return true;
+        }
+        const override = this.pkg.related1(name, 'themeOverride')?.name;
+        const map = child(root, 'c:clrMapOvr')?.attributes;
+        const { theme, colors } = c.layer;
+        const layer: Layer = {
+            name,
+            root,
+            theme: override ? new Theme(this.pkg, theme.part, this.pkg.xml(override)) : theme,
+            colors: map && Object.keys(map).length ? { ...map } : colors,
+            placeholders: [],
+        };
+        const own: Context = { layer, above: [], own: true };
+        const at = times(m, [EMU, 0, 0, EMU, 0, 0]);
+        // Text is never mirrored.
+        const flipped = at[0] * at[3] - at[1] * at[2] < 0;
+        const text = this.textContext(own);
+        const themed = (list: XmlNode[], { theme: n }: Usual) => list[n - 1];
+        const lists = (styles: (XmlNode | undefined)[]) => new TextStyles(styles.map((s) => s && { name: 'a:lstStyle', attributes: {}, children: [s] }));
+        const pen: ChartPen<Line> = {
+            m: at,
+            fill: (path, properties, usual, [x, y, width, height]) => {
+                const said = fillIn(properties);
+                const style = !said && usual ? themed(layer.theme.styles.fills, usual) : undefined;
+                const place = times(at, moved(x, y));
+                const fill = said ? { node: said, source: name } : style && { node: style, source: layer.theme.part };
+                const color = usual && !said ? this.color(usual.color, own) : null;
+                // With no theme, its color alone.
+                const paint = fill ? this.fill(fill, own, width, height, place, color) : color && { paint: { kind: 'color' as const, color: css(color) } };
+                if (paint) this.fillPath(path, paint, place, width, height, 'nonzero');
+            },
+            line: (properties, usual) => {
+                const piled: XmlNode[] = [];
+                let color: Color | null = null;
+                if (usual) {
+                    const own1 = themed(layer.theme.styles.lines, usual) ?? {
+                        name: 'a:ln',
+                        attributes: { w: '9525' },
+                        children: [{ name: 'a:solidFill', attributes: {}, children: [{ name: 'a:schemeClr', attributes: { val: 'phClr' }, children: [] }] }],
+                    };
+                    piled.push(usual.times ? { ...own1, attributes: { ...own1.attributes, w: String(length(own1.attributes.w, 9_525) * usual.times) } } : own1);
+                    color = this.color(usual.color, own);
+                }
+                const said = child(properties, 'a:ln');
+                if (said) piled.push(said);
+                return this.lineOf(piled, own, w / EMU, h / EMU, at, color);
+            },
+            stroke: (path, line) => {
+                const { paint, width, dash, cap, join } = line;
+                this.out.add({ kind: 'shape', path: path.toString(), stroke: { paint, width, ...(dash ? { dash } : {}), cap, join, miter: 8 } }, path.box);
+            },
+            // One letter, to see how it's written.
+            look: (styles) => paragraphs(LETTER, lists(styles), { ...text, room: textRoom() })[0].runs[0],
+            paragraphs: (body, styles) => paragraphs(body, lists(styles), text),
+            words: (said, [x, y], [width, height], turn, line, wrap) => {
+                let place = times(at, times(moved(x, y), turned(turn)));
+                if (flipped) place = times(place, [-1, 0, 0, 1, 0, 0]);
+                this.out.add({ kind: 'words', matrix: times(place, moved(-width / 2, -height / 2)), width, height, line, wrap, paragraphs: said });
+            },
+            miss: (what) => this.out.miss(what),
+        };
+        if (newer?.missing) this.out.miss(newer.missing);
+        const inside = newer?.inside;
+        new ChartDrawer(root, w / EMU, h / EMU, pen, inside ? { ...options, inside: (rect, fill) => inside(rect, pen, fill) } : options).draw();
+        const over = this.pkg.relationship(name, child(root, 'c:userShapes')?.attributes['r:id'])?.part?.name;
+        if (over) this.overChart(over, m, w, h, own);
+        return true;
+    }
+
+    /** Shapes drawn by hand on a chart, each placed by its corners' shares of it. */
+    private overChart(name: string, m: Matrix, w: number, h: number, c: Context) {
+        const own: Context = { ...c, layer: { ...c.layer, name }, chart: true };
+        for (const anchor of elements(this.pkg.xml(name))) {
+            const [from, to, ext] = ['cdr:from', 'cdr:to', 'cdr:ext'].map((k) => child(anchor, k));
+            const share = (e: XmlNode | undefined, k: string) => Math.max(-1, Math.min(2, num(textIn(child(e, `cdr:${k}`)).trim())));
+            if (!from) continue;
+            const [x, y] = [share(from, 'x') * w, share(from, 'y') * h];
+            const [width, height] = to ? [share(to, 'x') * w - x, share(to, 'y') * h - y] : [length(ext?.attributes.cx), length(ext?.attributes.cy)];
+            for (const e of elements(anchor)) {
+                if (!/^(sp|pic|cxnSp|grpSp|graphicFrame)$/.test(local(e)) || this.count++ > MOST_SHAPES) continue;
+                // It says where it is as well, in sizes the chart may have had once.
+                const xfrm = child(part(e, 'spPr') ?? part(e, 'grpSpPr'), 'a:xfrm') ?? part(e, 'xfrm');
+                const [off, size] = [child(xfrm, 'a:off')?.attributes, child(xfrm, 'a:ext')?.attributes];
+                const [cx, cy] = [length(size?.cx), length(size?.cy)];
+                // The corners of one that's nearer lying than standing are those it has after a quarter turn.
+                const turn = (((num(xfrm?.attributes.rot) / 60_000) % 180) + 180) % 180;
+                const lying = turn >= 45 && turn < 135;
+                const [across, down] = lying ? [height, width] : [width, height];
+                const [left, top] = [x + (width - across) / 2, y + (height - down) / 2];
+                this.tree(
+                    { name: 'cdr:tree', attributes: {}, children: [e] },
+                    { matrix: times(m, moved(left, top)), sx: cx ? across / cx : 1, sy: cy ? down / cy : 1, ox: length(off?.x), oy: length(off?.y) },
+                    own,
+                    1
+                );
+            }
+        }
+    }
+
     /** What a frame holds: a table, a chart, a diagram, or an object of another program's. */
     private frame(e: XmlNode, frame: Frame, c: Context, ph: Record<string, string> | undefined) {
         const own = part(e, 'xfrm');
@@ -797,10 +928,11 @@ export class SlideDrawer {
         const data = child(e, 'a:graphic', 'a:graphicData');
         for (const x of elements(data)) {
             if (x.name === 'a:tbl') return this.table(x, m, frame, box, c);
-            if (x.name === 'c:chart') {
-                const title = chartTitle(this.pkg, c.layer.name, x);
-                this.out.miss('charts');
-                return this.missing(`Chart${title ? `: ${title}` : says?.name ? ` (${says.name})` : ''}`, m, box);
+            if (x.name === 'c:chart' || x.name === 'cx:chart') {
+                const file = this.pkg.relationship(c.layer.name, x.attributes['r:id'])?.part;
+                if (file && this.chart(file.name, m, box.w, box.h, c, {})) return;
+                this.out.miss('a chart that can’t be read');
+                return this.missing(`Chart${says?.name ? ` (${says.name})` : ''}`, m, box);
             }
             if (x.name === 'dgm:relIds' && this.diagrams++ < MOST_DIAGRAMS) {
                 const drawing = diagramDrawing(this.pkg, c.layer.name, x);
@@ -1000,6 +1132,8 @@ interface Context {
     above: Layer[];
     /** The slide itself, rather than what's under it. */
     own: boolean;
+    /** Drawn on a chart. */
+    chart?: boolean;
 }
 
 /** About how tall a cell must be for its text, in EMU: only its characters are counted, so it's only for heights that can't be. */
