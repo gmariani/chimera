@@ -20,6 +20,9 @@ export interface Sheet {
     /** Where its BOF record is in the stream. */
     at: number;
     cells: Cell[];
+    /** Rows that are hidden, and columns, from the first to the last of each lot. */
+    hiddenRows: number[];
+    hiddenColumns: [from: number, to: number][];
 }
 
 export type Value = { kind: 'number'; v: number } | { kind: 'text' | 'error'; v: string } | { kind: 'boolean'; v: boolean } | { kind: 'blank' };

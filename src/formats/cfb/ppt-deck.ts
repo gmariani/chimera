@@ -266,7 +266,8 @@ export class Deck {
             if (r.type !== 0xf007) continue;
             i++;
             const at = u32(this.data, r.from + 28);
-            if (u32(this.data, r.from + 20) && at !== 0xffffffff && !this.pictureAt.has(at)) this.pictureAt.set(at, i);
+            // Keynote leaves a picture's size 0, though shapes use it.
+            if ((u32(this.data, r.from + 20) || u32(this.data, r.from + 24)) && at !== 0xffffffff && !this.pictureAt.has(at)) this.pictureAt.set(at, i);
         }
     }
 

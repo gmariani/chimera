@@ -123,10 +123,14 @@ export interface TableColumn {
     label: string;
     /** Sorts as numbers. */
     numeric?: boolean;
+    /** Hidden by the program the file is for: it's shown, and marked so. */
+    hidden?: boolean;
 }
 
 export interface TableRow {
     group: string;
+    /** As a column's. */
+    hidden?: boolean;
     cells: Record<string, string>;
     /** For a column, the files its cell can open: the first one found among the files in use. */
     files?: Record<string, string[]>;
@@ -219,8 +223,8 @@ export type Preview =
           /** What it's written in, for coloring its syntax. */
           language?: 'xml' | 'html';
       }
-    /** Rows of values in groups, to filter and sort; a cell can name files to open. A `sheet` is a spreadsheet's cells, its first column the rows' numbers. */
-    | { kind: 'table'; columns: TableColumn[]; groups: string[]; rows: TableRow[]; sheet?: boolean }
+    /** Rows of values in groups, to filter and sort; a cell can name files to open. A `sheet` is a spreadsheet's cells, its first column the rows' numbers. `note` is said above it. */
+    | { kind: 'table'; columns: TableColumn[]; groups: string[]; rows: TableRow[]; sheet?: boolean; note?: string }
     /** A voxel model, to turn around in 3D. */
     | {
           kind: 'voxels';
@@ -603,8 +607,8 @@ export interface ParseContext {
      * map's tiles, or the mission INI next to a map.
      */
     find?(name: string): Companion[];
-    /** The file it was opened from, and which entry of it this is (its label): for a part that can only be read with the rest. */
-    inside?: { name: string; data: Uint8Array; entry: string };
+    /** The file it was opened from, its password when the user gave one, and which entry of it this is (its label): for a part that can only be read with the rest. */
+    inside?: { name: string; data: Uint8Array; entry: string; password?: string };
 }
 
 export interface Companion {

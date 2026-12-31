@@ -12,7 +12,7 @@ const parser: FormatParser = {
         const { inside } = context;
         if (!inside) throw new Error('This is a stream of a compound file, which is read with the rest of it: open the file it’s from.');
         const views = new Map<string, StreamView>();
-        const whole = compound.parse(inside.data, { ...context, name: inside.name, label: undefined, inside: undefined }, { views });
+        const whole = compound.parse(inside.data, { ...context, name: inside.name, label: undefined, password: inside.password, inside: undefined }, { views });
         const view = views.get(inside.entry);
         if (!view || view.data.length !== data.length || view.data.some((v, i) => v !== data[i]))
             throw new Error(`“${inside.name}” has no stream “${inside.entry}” with these bytes that can be explained.`);

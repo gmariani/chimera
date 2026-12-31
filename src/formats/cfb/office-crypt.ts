@@ -28,6 +28,10 @@ export const BUILT_IN: { password: string; program: string }[] = [
     { password: '/01Hannes Ruescher/01', program: 'PowerPoint' },
 ];
 
+/** What to say of a file one of them opens, in the program that has it. */
+export const builtInAlert = ({ password, program }: (typeof BUILT_IN)[number]): string =>
+    `It’s encrypted with the password built into ${program}, “${password}”: ${program} opens it without asking for one, but a scanner that doesn’t try it sees only encrypted bytes. Malware is hidden this way. What’s inside is shown here, decrypted.`;
+
 /** The most times a password is hashed here to try one of Office's own, and to try one the user gives: a second or two, and some 20. */
 const MOST_SPINS_UNASKED = 500_000;
 const MOST_SPINS = 5_000_000;
@@ -91,7 +95,7 @@ export interface Opened {
     short?: number;
 }
 
-const join = (...parts: Uint8Array[]) => {
+export const join = (...parts: Uint8Array[]) => {
     const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
     let at = 0;
     for (const p of parts) {
@@ -100,9 +104,9 @@ const join = (...parts: Uint8Array[]) => {
     }
     return out;
 };
-const number = (v: number) => Uint8Array.of(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24);
-const utf16 = (s: string) => Uint8Array.from({ length: s.length * 2 }, (_, i) => (s.charCodeAt(i >> 1) >> (i & 1 ? 8 : 0)) & 0xff);
-const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+export const number = (v: number) => Uint8Array.of(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24);
+export const utf16 = (s: string) => Uint8Array.from({ length: s.length * 2 }, (_, i) => (s.charCodeAt(i >> 1) >> (i & 1 ? 8 : 0)) & 0xff);
+export const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 /** Cut to a size, or filled up to it with 0x36, as 2.3.4.11 and 2.3.4.12 say. */
 const fitted = (bytes: Uint8Array, size: number) => (bytes.length >= size ? bytes.subarray(0, size) : join(bytes, new Uint8Array(size - bytes.length).fill(0x36)));
 

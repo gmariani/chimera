@@ -313,7 +313,7 @@ export class Engine {
             hint?: string;
             near?: string;
             beside?: { name: string; data: Uint8Array }[];
-            inside?: { name: string; data: Uint8Array; entry: string };
+            inside?: { name: string; data: Uint8Array; entry: string; password?: string };
         }
     ): Promise<UiInspection> {
         const generation = this.generation;

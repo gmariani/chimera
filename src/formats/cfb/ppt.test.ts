@@ -163,29 +163,6 @@ describe('a presentation that’s damaged', () => {
 });
 
 describe('a presentation of another kind', () => {
-    it('says when it’s encrypted, how, and leaves what’s encrypted whole', async () => {
-        const provider = [...'RC4\0'].flatMap((c) => u16(c.charCodeAt(0)));
-        const header = [...u32(4), ...u32(0), ...u32(0x6801), ...u32(0x8004), ...u32(128), ...u32(1), ...u32(0), ...u32(0), ...provider];
-        const session = pptRecord(0x2f14, 0, [...u16(2), ...u16(2), ...u32(4), ...u32(header.length), ...header, ...u32(16), ...new Array(32).fill(9), ...u32(20), ...new Array(20).fill(8)], 15);
-        const secret = new Array(100).fill(0x5a);
-        const directory = pptRecord(0x1772, 0, [...u32((2 << 20) | 1), ...u32(0), ...u32(100)]);
-        const save = pptRecord(0x0ff5, 0, [...u32(256), ...u16(0), 0, 3, ...u32(0), ...u32(100 + session.length), ...u32(1), ...u32(2), ...u16(1), ...u16(0), ...u32(2)]);
-        const main = Uint8Array.from([...secret, ...session, ...directory, ...save]);
-        const user = pptRecord(0x0ff6, 0, [...u32(20), ...u32(0xf3d1c4df), ...u32(100 + session.length + directory.length), ...u16(0), ...u16(0x03f4), 3, 0, ...u16(0), ...u32(8)]);
-        const data = compoundFile([
-            { name: 'Current User', data: Uint8Array.from(user) },
-            { name: 'PowerPoint Document', data: main },
-        ]);
-        const r = await open(data);
-        expect(r.warnings).toEqual(['The presentation is encrypted: its slides can’t be read without the password.']);
-        expect(Object.fromEntries(r.summary).Encrypted).toBe('RC4 with a 128-bit key, by the Windows CryptoAPI');
-        expectTiled(r.fields, 0, data.length);
-        const fields = allFields(r.fields);
-        expect(fields.find((f) => f.name === 'Object 1, encrypted')!.length).toBe(100);
-        expect(fields.find((f) => f.term === 'EncryptedVerifierHash')!.length).toBe(20);
-        expect(fields.some((f) => f.name === 'The rest')).toBe(false);
-    });
-
     it('lays out PowerPoint 95’s records, with their 16-byte headers', async () => {
         const old = (type: number, instance: number, body: number[], holds = false): number[] => [...u32(type), ...u32(holds ? 0xffff : 0), ...u32(body.length), ...u32(instance), ...body];
         const slide = old(0x03ee, 16, old(0x03ef, 0, new Array(8).fill(1)), true);

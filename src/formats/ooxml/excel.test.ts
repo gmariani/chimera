@@ -18,8 +18,8 @@ const cells = (r: Parsed, sheet = 'Sheet1') =>
         rows(r, `Sheet: ${sheet}`).flatMap((row) => Object.entries(row).flatMap(([k, v]) => (k === 'row' ? [] : [[`${columnName(Number(k.slice(1)))}${row.row.replace(/,/g, '')}`, v]])))
     );
 const summary = (r: Parsed) => Object.fromEntries(r.summary);
-const book = (sheetData: string, more: Omit<ExcelSample, 'sheets'> & { after?: string; uses?: ExcelSample['sheets'][number]['uses'] } = {}) =>
-    parse(excelPackage({ ...more, sheets: [{ name: 'Sheet1', body: `<sheetData>${sheetData}</sheetData>${more.after ?? ''}`, uses: more.uses }] }));
+const book = (sheetData: string, more: Omit<ExcelSample, 'sheets'> & { before?: string; after?: string; uses?: ExcelSample['sheets'][number]['uses'] } = {}) =>
+    parse(excelPackage({ ...more, sheets: [{ name: 'Sheet1', body: `${more.before ?? ''}<sheetData>${sheetData}</sheetData>${more.after ?? ''}`, uses: more.uses }] }));
 const row = (r: number, inside: string) => `<row r="${r}">${inside}</row>`;
 
 describe('Excel workbooks (.xlsx)', () => {
@@ -30,7 +30,7 @@ describe('Excel workbooks (.xlsx)', () => {
         expect(r.warnings).toEqual([]);
         expect(r.title).toBe('Excel workbook (.xlsx)');
         expect(items(r).map((i) => i.title)).toEqual([
-            'Sheet: Orders (shown with its 1 hidden column)',
+            'Sheet: Orders',
             'Sheet: Rates (hidden)',
             'Formulas',
             'Names',
@@ -55,6 +55,25 @@ describe('Excel workbooks (.xlsx)', () => {
         expect(summary(r)).toMatchObject({ Sheets: '2: Orders, Rates (hidden)', Pictures: '1' });
         const over = items(r).find((i) => i.title.startsWith('Pictures'))!.preview;
         expect(over).toMatchObject({ pictures: [{ width: 64, height: 64, about: 'image1.png: Colors blending' }], pages: [{ body: [{ runs: [{ text: 'Orders, at G2' }] }, {}] }] });
+    });
+
+    it('marks which rows, columns and sheets are hidden, and names them', () => {
+        const cell = (at: string) => `<c r="${at}"><v>1</v></c>`;
+        const r = book(
+            row(1, cell('A1') + cell('F1')) +
+                `<row r="2" hidden="1">${cell('A2')}</row><row r="3" hidden="1"/><row r="4" ht="0" customHeight="1">${cell('A4')}</row>${row(5, cell('A5'))}<row r="6" hidden="1">${cell('A6')}</row><row r="7" hidden="1"/>`,
+            { before: '<cols><col min="2" max="3" width="9" hidden="1"/><col min="4" max="4" width="0"/><col min="6" max="6" hidden="1"/><col min="8" max="16384" hidden="1"/></cols>' }
+        );
+        const { preview } = items(r)[0];
+        if (preview.kind !== 'table') throw new Error('no table');
+        // Empty rows, and columns after the last with something in it, hide nothing.
+        expect(preview.note).toBe('Hidden in Excel, and marked here: columns B to D and F, and rows 2 to 4 and 6.');
+        expect(preview.columns.filter((c) => c.hidden).map((c) => c.label)).toEqual(['B', 'C', 'D', 'F']);
+        expect(preview.rows.filter((x) => x.hidden).map((x) => x.cells.row)).toEqual(['2', '4', '6']);
+        expect(summary(r)['Hidden rows and columns']).toBe('Sheet1: columns B to D and F, and rows 2 to 4 and 6');
+        const [orders, rates] = items(parse(excelSample())).map((i) => i.preview as Extract<Preview, { kind: 'table' }>);
+        expect(orders.note).toBe('Hidden in Excel, and marked here: column F.');
+        expect(rates.note).toBe('Excel hides this sheet: it can be shown from the menu on the sheets’ tabs.');
     });
 
     it('reads every kind of value, and cells that don’t say where they are', () => {

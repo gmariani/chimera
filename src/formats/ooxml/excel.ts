@@ -2,7 +2,7 @@ import { formulaList, List, MOST_LISTED, MOST_LISTED_TEXT, nameList } from '../c
 import { glimpse, n, plural } from '../../core/field-reader';
 import type { DocumentBlock, DocumentParagraph, DocumentPicture, DocumentRun, DocumentStyle, Preview } from '../../core/types';
 import { child, descendants, elements, textIn, type XmlNode } from '../../core/xml';
-import { macroSheets, MOST_SHEETS, sheetList, SheetTable } from '../cfb/excel';
+import { hiddenParts, macroSheets, MOST_SHEETS, sheetList, SheetTable } from '../cfb/excel';
 import { BUILT_IN_FORMATS, cellName, formatNumber } from '../cfb/excel-book';
 import { MetafileDrawer } from '../metafile/inside';
 import { type DrawnPicture, drawPicture } from '../pictures';
@@ -79,8 +79,6 @@ interface Sheet {
     hidden: number;
     part?: PackageFile;
     table: SheetTable;
-    hiddenRows: number;
-    hiddenColumns: number;
 }
 
 interface Book {
@@ -230,8 +228,6 @@ class ExcelReader {
                 hidden: state === 'veryHidden' ? 2 : state === 'hidden' ? 1 : 0,
                 part: r?.part,
                 table: new SheetTable(),
-                hiddenRows: 0,
-                hiddenColumns: 0,
             });
         }
     }
@@ -374,8 +370,9 @@ class ExcelReader {
             const row = said >= 0 && said < 1_048_576 ? said : last + 1;
             last = row;
             if (tr.attributes.ht || yes(tr.attributes.hidden)) sizes.rows.set(row, yes(tr.attributes.hidden) ? 0 : Math.max(0, Math.min(546, (Number(tr.attributes.ht) * 4) / 3 || 0)));
+            // No height at all hides it as well.
+            if (yes(tr.attributes.hidden) || (tr.attributes.ht && Number(tr.attributes.ht) === 0)) sheet.table.hideRow(row);
             let before = -1;
-            let any = false;
             for (const c of elements(tr)) {
                 if (c.name !== 'x:c') continue;
                 const place = cellAt(c.attributes.r);
@@ -384,7 +381,6 @@ class ExcelReader {
                 const f = child(c, 'x:f');
                 const { text, found } = this.value(c);
                 if (!f && !text) continue;
-                any = true;
                 this.cells++;
                 let formula = '';
                 if (f) {
@@ -408,8 +404,8 @@ class ExcelReader {
                 }
                 // A macro sheet is read for its formulas: that's what it shows in Excel too.
                 if (this.cells <= MOST_CELLS) sheet.table.add(row, col, (macros && formula) || (found ? text : formula));
+                else sheet.table.has(row, col);
             }
-            if (any && yes(tr.attributes.hidden)) sheet.hiddenRows++;
         });
         // A width is in digits of the usual font, seven pixels each.
         const pixels = (s: string | undefined) => Math.max(0, Math.min(2_000, Math.trunc(Number(s) * 7 + 0.5) || 0));
@@ -424,9 +420,8 @@ class ExcelReader {
                     for (const c of elements(e).slice(0, 16_384))
                         if (c.attributes.width || yes(c.attributes.hidden))
                             sizes.columns.push({ from: Number(c.attributes.min) - 1 || 0, to: Number(c.attributes.max) - 1 || 0, width: yes(c.attributes.hidden) ? 0 : pixels(c.attributes.width) });
-                    for (const c of elements(e))
-                        // To the last column there is, it's the empty rest of the sheet that's hidden.
-                        if (yes(c.attributes.hidden) && Number(c.attributes.max) < 16_384) sheet.hiddenColumns += Math.max(0, Number(c.attributes.max) - Number(c.attributes.min) + 1) || 0;
+                    for (const { attributes: c } of elements(e).slice(0, 16_384))
+                        if (yes(c.hidden) || (c.width && Number(c.width) === 0)) sheet.table.hideColumns(Number(c.min) - 1, Number(c.max) - 1);
                     break;
                 case 'x:sheetProtection':
                     if (yes(a.sheet)) this.protectedSheets.push(sheet.name);
@@ -673,6 +668,7 @@ export function readExcel(pkg: Package, main: string): ExcelView {
     const summary: [string, string][] = [];
     if (r.sheets.length) summary.push(['Sheets', sheetList(r.sheets)]);
     else warnings.push(`${main} lists no sheets: Excel wouldn’t open it.`);
+    summary.push(...hiddenParts(r.sheets));
     summary.push([
         'Cells',
         `${n(r.cells)} with something in ${r.cells === 1 ? 'it' : 'them'}${r.formulas.count ? `, ${plural(r.formulas.count, 'formula')}` : ''}${r.cells > MOST_CELLS ? `; the first ${n(MOST_CELLS)} are shown` : ''}`,
@@ -707,10 +703,7 @@ export function readExcel(pkg: Package, main: string): ExcelView {
     const items: ExcelView['items'] = r.sheets
         .filter((s) => s.table.any)
         .slice(0, MOST_SHEETS)
-        .map((s) => {
-            const out = [s.hiddenRows ? plural(s.hiddenRows, 'hidden row') : '', s.hiddenColumns ? plural(s.hiddenColumns, 'hidden column') : ''].filter(Boolean);
-            return s.table.preview(s, out.length ? ` (shown with its ${out.join(' and ')})` : '');
-        });
+        .map((s) => s.table.preview(s));
     items.push(...r.formulas.item(), ...r.names.item());
     if (r.drawn.blocks.length)
         items.push({

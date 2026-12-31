@@ -10,11 +10,20 @@ const PAGE = 500;
  * Rows of values in groups: pick a group, filter, sort by any column. A cell
  * that names files opens the first one found among the files in use.
  */
+/** Marks a row or column that the file's own program hides. */
+const Hidden = ({ what }: { what: string }) => (
+    <span className='hidden-mark' title={`Hidden ${what}`}>
+        <i className='bi bi-eye-slash' aria-hidden />
+        <span className='visually-hidden'>Hidden {what}</span>
+    </span>
+);
+
 export function TablePreview({
     columns,
     groups,
     rows,
     sheet,
+    note,
     onOpenName,
     onShowPlace,
 }: {
@@ -23,6 +32,8 @@ export function TablePreview({
     rows: TableRow[];
     /** A spreadsheet's cells. */
     sheet?: boolean;
+    /** Said above the table. */
+    note?: string;
     onOpenName?: (names: string[]) => Promise<boolean>;
     /** Shows these bytes in the Structure view: what a cell with a place does when it's picked. */
     onShowPlace?: (place: { offset: number; length: number }) => void;
@@ -69,6 +80,11 @@ export function TablePreview({
                 )}
                 <Form.Control size='sm' className='ms-auto' style={{ maxWidth: '16rem' }} placeholder='Filter' value={filter} onChange={(e) => setFilter(e.target.value)} />
             </div>
+            {note && (
+                <p className='table-note'>
+                    <i className='bi bi-eye-slash' aria-hidden /> {note}
+                </p>
+            )}
             {missing && <div className='small text-warning mb-2'>{missing} isn't in the files in use. Add the archive that has it (Files in use, top right) and try again.</div>}
             <ScrollArea label={sheet ? `Cells of ${groups[0]}` : (groups[0] ?? 'Table')} sheet={sheet}>
                 <Table size='sm' hover className='small contents-table'>
@@ -77,10 +93,11 @@ export function TablePreview({
                             {columns.map((c) => (
                                 <th
                                     key={c.key}
-                                    className={`sortable ${c.numeric ? 'text-end' : ''}`}
+                                    className={`sortable ${c.numeric ? 'text-end' : ''} ${c.hidden ? 'is-hidden' : ''}`}
                                     onClick={() => setSort((s) => ({ key: c.key, descending: s?.key === c.key ? !s.descending : false }))}
                                     aria-sort={sort?.key === c.key ? (sort.descending ? 'descending' : 'ascending') : undefined}>
                                     {c.label}
+                                    {c.hidden && <Hidden what='column' />}
                                     {sort?.key === c.key && <i className={`bi ms-1 ${sort.descending ? 'bi-caret-down-fill' : 'bi-caret-up-fill'}`} />}
                                 </th>
                             ))}
@@ -88,13 +105,14 @@ export function TablePreview({
                     </thead>
                     <tbody>
                         {visible.slice(0, shown).map((r, i) => (
-                            <tr key={`${r.group}:${r.cells[columns[0].key]}:${i}`}>
-                                {columns.map((c) => {
+                            <tr key={`${r.group}:${r.cells[columns[0].key]}:${i}`} className={r.hidden ? 'is-hidden' : undefined}>
+                                {columns.map((c, at) => {
                                     const value = r.cells[c.key] ?? '';
                                     const files = r.files?.[c.key];
                                     const place = onShowPlace && value ? r.places?.[c.key] : undefined;
                                     return (
-                                        <td key={c.key} className={c.numeric ? 'text-end font-monospace' : c.key === 'id' ? 'font-monospace' : ''}>
+                                        <td key={c.key} className={`${c.numeric ? 'text-end font-monospace' : c.key === 'id' ? 'font-monospace' : ''} ${c.hidden ? 'is-hidden' : ''}`}>
+                                            {r.hidden && at === 0 && <Hidden what='row' />}
                                             {place ? (
                                                 <button
                                                     type='button'

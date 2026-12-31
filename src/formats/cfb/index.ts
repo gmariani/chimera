@@ -6,6 +6,7 @@ import { detect } from '../index';
 import { MetafileDrawer } from '../metafile/inside';
 import { readWorkbook, type Workbook, workbookEntries, workbookPreviews, workbookSummary } from './excel';
 import { ENCRYPTED_NAMES, type Encrypted, isEncryptedOffice, readEncrypted } from './encrypted';
+import { unlock } from './locked';
 import { attachmentsIn, messagePreviews, messageSummary, messageTitle, readMsg, type MsgFile, type StreamLayout } from './msg';
 import { isOleStream, readOleStream } from './ole-fields';
 import { type Piece, place } from './place';
@@ -34,7 +35,7 @@ import { readWordStructure } from './word-layout';
  * a file can loop its chains, or point two streams at one place, to hide one.
  *
  * A Word, Excel or PowerPoint document from 2007 on is a ZIP, but one with a password is encrypted whole into a compound
- * file: see encrypted.ts.
+ * file: see encrypted.ts. One from before has its streams encrypted in their places: see locked.ts.
  *
  * See [MS-CFB], "Compound File Binary File Format" (https://learn.microsoft.com/openspecs/windows_protocols/ms-cfb).
  */
@@ -380,6 +381,15 @@ const parser = {
         for (const e of [...streams.keys()].sort((a, b) => Number(b.reached) - Number(a.reached))) if (!byName.has(e.path)) byName.set(e.path, e);
         const isRead = (e: DirEntry) => byName.get(e.path) === e;
         const byPath = new Map([...streams].filter(([e]) => isRead(e)).map(([e, s]) => [e.path, s.data]));
+
+        // An older Office document with a password: once it's open, everything after reads its streams as if they'd never been encrypted.
+        const unlocked = inside ? null : unlock(byPath, context);
+        const open = (unlocked?.streams.size ?? 0) > 0;
+        for (const [path, data] of unlocked?.streams ?? []) {
+            const e = byName.get(path)!;
+            streams.set(e, { ...streams.get(e)!, data });
+            byPath.set(path, data);
+        }
         const list: Entry[] = [];
         for (const [e, s] of streams) {
             const label = e.reached ? e.path : `(not in the tree) ${shown(e.name)}`;
@@ -404,9 +414,21 @@ const parser = {
         // The code page 8-bit text is in, as the summary information says.
         let codePage = 1252;
         for (const name of ['[5]SummaryInformation', '[5]DocumentSummaryInformation']) {
+            // An encrypted document keeps them in a stream of its own, and leaves these out, or empty.
+            const kept = unlocked?.kept?.streams.find((k) => k.name === name && k.data.length);
+            if (kept)
+                try {
+                    const sets = readPropertySets(kept.data, budget);
+                    for (const p of sets.properties) if (p.value && !(p.name in info)) info[p.name] = p.value;
+                    for (const w of sets.problems) warnings.push(`In ${name}: ${w}`);
+                    if (name === '[5]SummaryInformation' && sets.codePage !== 1200) codePage = sets.codePage;
+                    kept.field.children = moved(sets.fields, kept.at);
+                } catch (x) {
+                    warnings.push(`${name} can’t be read: ${x instanceof Error ? x.message : x}`);
+                }
             const e = byName.get(name);
             const stream = e && streams.get(e)?.data;
-            if (!e || !stream) continue;
+            if (!e || !stream || (unlocked && !stream.length)) continue;
             try {
                 const sets = readPropertySets(stream, budget);
                 for (const p of sets.properties) if (p.value && !(p.name in info)) info[p.name] = p.value;
@@ -427,6 +449,22 @@ const parser = {
             }
         }
         for (const key of ['Title', 'Subject', 'Author', 'Last saved by', 'Company', 'Created', 'Last saved', 'Program', 'Template', 'Security']) if (info[key]) summary.push([key, info[key]]);
+
+        if (unlocked) {
+            summary.push(...unlocked.summary);
+            warnings.push(...unlocked.warnings);
+            if (unlocked.kept) {
+                const { path, layout, streams: held } = unlocked.kept;
+                const from = byName.get(path)!;
+                layouts.set(path, layout);
+                const own = held.map((k): Entry => ({ name: k.name, label: `${path}: ${k.name}`, offset: k.at, size: k.data.length, data: k.data }));
+                for (const x of own) if (/^\[5\](Document)?SummaryInformation$/.test(x.name!)) x.format = 'ole-properties';
+                shows.set(path, { entries: own });
+                list.unshift(...own.map((x) => ({ ...x, offset: placeOf(from, x.offset) })));
+            }
+        }
+        /** Says that a document kept in this one is encrypted: only the file's own is asked a password for. */
+        const alsoLocked = (path: string) => warnings.push(`The document in “${path}” is encrypted: what’s in it can’t be read without its password.`);
 
         // What OLE keeps beside each embedded or linked object: what made it, where a link leads, its own data, its picture.
         const folders = new Map(entries.map((e) => [e.path, e]));
@@ -478,7 +516,7 @@ const parser = {
         const wordStream = byPath.get('WordDocument');
         let word: WordText | null = null;
         if (wordStream) {
-            word = readWordText(wordStream, (n) => byPath.get(n) ?? null);
+            word = readWordText(wordStream, (n) => byPath.get(n) ?? null, open);
             if (word) {
                 warnings.push(...word.problems);
                 const c = word.counts;
@@ -490,7 +528,7 @@ const parser = {
                     [c.textBoxes, 'in text boxes'],
                 ].filter(([n]) => n) as [number, string][];
                 summary.unshift(['Word', `${word.version}${word.template ? ', a template' : ''}`]);
-                summary.push(['Characters', [`${c.text.toLocaleString('en-US')} in the text`, ...parts.map(([n, w]) => `${n.toLocaleString('en-US')} ${w}`)].join(', ')]);
+                if (!unlocked || open) summary.push(['Characters', [`${c.text.toLocaleString('en-US')} in the text`, ...parts.map(([n, w]) => `${n.toLocaleString('en-US')} ${w}`)].join(', ')]);
                 if (word.text === null) summary.push(['Text', `not shown: ${word.why}`]);
                 // Word 6.0's macro viruses (Concept, 1995, the first) save the documents they infect as templates, which can hold macros, under the document's own name.
                 if (word.template && ext === 'doc') warnings.push('It’s a template, named .doc: Word 6.0’s and 95’s macro viruses save the documents they infect that way, to carry their macros.');
@@ -502,10 +540,11 @@ const parser = {
         let workbook: Workbook | null = null;
         for (const [e, s] of streams) {
             if (!e.reached || !isRead(e) || (e.name !== 'Workbook' && e.name !== 'Book')) continue;
-            const w = readWorkbook(s.data, budget);
+            const own = e.path === e.name;
+            const w = readWorkbook(s.data, budget, own && open);
             if (!w) continue;
             layouts.set(e.path, w.layout);
-            const own = e.path === e.name;
+            if (!own && w.book.encrypted) alsoLocked(e.path);
             warnings.push(...w.problems.map((p) => (own ? p : `In “${e.path}”: ${p}`)));
             shows.set(e.path, { summary: workbookSummary(w), items: workbookPreviews(w), entries: workbookEntries(w, (at) => at, ''), warnings: w.problems });
             readable.push(...workbookEntries(w, (at) => placeOf(e, at), own ? '' : `${e.path}: `));
@@ -523,8 +562,9 @@ const parser = {
             const tableName = `${folder}${(s.data[0x0b] & 2) === 2 ? '1Table' : '0Table'}`;
             const table = byPath.get(tableName);
             const own = folder === '';
-            const w = readWordStructure(s.data, table ? { name: tableName, data: table } : null, byPath.get(`${folder}Data`) ?? null, budget);
+            const w = readWordStructure(s.data, table ? { name: tableName, data: table } : null, byPath.get(`${folder}Data`) ?? null, budget, own && open);
             if (!w) continue;
+            if (!own && w.encrypted) alsoLocked(e.path);
             for (const [name, layout] of w.layouts) layouts.set(name === 'WordDocument' ? e.path : name.startsWith(folder) ? name : `${folder}${name}`, layout);
             warnings.push(...w.problems.map((p) => (own ? p : `In “${e.path}”: ${p}`)));
             const part = (stream: string): Entry[] => w.pictures.filter((p) => p.stream === stream).map((p) => ({ name: p.name, label: p.name, offset: p.at, size: p.data.length, data: p.data }));
@@ -538,18 +578,19 @@ const parser = {
 
         // Presentations: the file's own, and any embedded in it.
         let deck: Presentation | null = null;
-        const alerts: string[] = [...(encrypted?.alerts ?? [])];
+        const alerts: string[] = [...(encrypted?.alerts ?? []), ...(unlocked?.alerts ?? [])];
         const deckMacros: Preview[] = [];
         for (const [e, s] of streams) {
             if (!e.reached || !isRead(e) || e.name !== 'PowerPoint Document') continue;
             const folder = e.path.slice(0, e.path.length - e.name.length);
             const own = folder === '';
             const stream = (name: string) => byPath.get(`${folder}${name}`) ?? null;
-            const p = readPresentation(s.data, stream('Current User'), stream('Pictures'), stream('Text_Content'), budget);
+            const p = readPresentation(s.data, stream('Current User'), stream('Pictures'), stream('Text_Content'), budget, own && open);
             if (!p) {
                 warnings.push(`${own ? 'Its' : `“${folder.slice(0, -1)}”’s`} PowerPoint Document stream doesn’t hold a presentation’s records.`);
                 continue;
             }
+            if (!own && p.encrypted) alsoLocked(e.path);
             const say = (text: string) => (own ? text : `In “${e.path}”: ${text}`);
             for (const [name, layout] of p.layouts) layouts.set(`${folder}${name}`, layout);
             warnings.push(...p.problems.map(say));
@@ -563,7 +604,8 @@ const parser = {
             if (own) {
                 deck = p;
                 summary.unshift(['PowerPoint', p.version]);
-                summary.push(...p.summary);
+                // How it's encrypted was said with whether a password opens it.
+                if (!p.encrypted) summary.push(...p.summary);
             }
             // Its macros are a compound file of their own, compressed in the stream.
             if (!p.macros || inside) continue;
@@ -665,6 +707,12 @@ const parser = {
                 const at = list.find((l) => l.label === `${b.path ? `${b.path}/` : ''}__substg1.0_10090102`);
                 readable.push({ name: 'body.rtf', label, offset: at?.offset ?? 0, size: b.rtf.length, data: b.rtf, format: 'rtf' });
             }
+        }
+
+        // The bytes of the file aren't the ones that are explained: said of each stream.
+        for (const path of unlocked?.streams.keys() ?? []) {
+            const layout = layouts.get(path);
+            if (layout) layouts.set(path, { ...layout, note: `${layout.note ?? ''} It’s encrypted in the file: what’s shown of it is decrypted.`.trim() });
         }
 
         // Streams explained here open that way from Contents too, unless what one holds is a file of its own (a message's
@@ -930,7 +978,7 @@ const parser = {
         items.push({ title: 'Streams', preview: table });
         const preview: Preview = items.length > 1 ? { kind: 'stack', items } : table;
         return {
-            title,
+            title: unlocked ? `${title}, encrypted` : title,
             summary,
             fields,
             preview,
@@ -939,10 +987,13 @@ const parser = {
             warnings,
             alerts,
             ...(encrypted ? { alsoNamed: ENCRYPTED_NAMES } : {}),
-            ...(encrypted?.locked ? { locked: encrypted.locked } : {}),
+            ...(encrypted?.locked || unlocked?.locked ? { locked: encrypted?.locked ?? unlocked?.locked } : {}),
         };
     },
 } satisfies FormatParser;
+
+/** Fields of a stream that's kept in another, from `at`. */
+const moved = (fields: readonly Field[], at: number): Field[] => fields.map((f) => ({ ...f, offset: f.offset + at, ...(f.children ? { children: moved(f.children, at) } : {}) }));
 
 function sectorName(s: number): string {
     if (s === END) return 'None (end of chain)';

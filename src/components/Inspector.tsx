@@ -122,7 +122,8 @@ export function Inspector({
     }, [ready, memory]);
     const openInside = (inner: OpenFile) => {
         memory?.set('scroll', window.scrollY);
-        onOpen(inner);
+        // A part that's read with the rest of this file needs its password too.
+        onOpen(inner.inside && file.password !== undefined ? { ...inner, inside: { ...inner.inside, password: file.password } } : inner);
     };
     /** Opens the first of these files found among the files in use (a unit's sprite, from a rules table). */
     const openName = async (candidates: string[]) => {

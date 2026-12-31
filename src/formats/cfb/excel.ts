@@ -8,6 +8,7 @@ import { formulaList, type List, nameList } from './excel-list';
 import { RECORDS } from './excel-names';
 import { textRun } from './excel-readers';
 import { BUILT_IN_NAMES, CELL_FORMULAS, cellsOf, isLiveData, liveData, READERS, SHEET_KINDS, virtualPath } from './excel-records';
+import { CLEAR } from './legacy-crypt';
 import type { StreamLayout } from './msg';
 import { type ArtPicture, columnName, isOfficeArt, readOfficeArt, unpackPicture } from './office-art';
 import { place } from './place';
@@ -63,8 +64,6 @@ const KEPT_DATA = 4197;
 const CONTINUES = new Set([CONTINUE, 2066, 2165, 2175]);
 /** Records of the table of cells: rows, then their cells. */
 const CELLS = new Set([6, 189, 190, 253, 513, 515, 516, 517, 518, 519, 520, 545, 566, 638, 1030, 1212, DBCELL]);
-/** Records whose contents aren't encrypted when the rest is. */
-const CLEAR = new Set([BOF, FILE_PASS, 225, 312, 404, 405]);
 /** How deep parts and Begin/End pairs are followed. */
 const DEEPEST = 40;
 /** Cells kept to show, in all the sheets. */
@@ -111,13 +110,14 @@ export function isWorkbook(data: Uint8Array): boolean {
     return data.length >= 12 && u16(0) === BOF && u16(2) >= 8 && (u16(4) === 0x500 || u16(4) === 0x600);
 }
 
-export function readWorkbook(data: Uint8Array, budget: Budget): Workbook | null {
+/** Reads a workbook's stream; null when it isn't one. `unlocked` is for one that was encrypted, and is decrypted. */
+export function readWorkbook(data: Uint8Array, budget: Budget, unlocked = false): Workbook | null {
     if (!isWorkbook(data)) return null;
     const problems: string[] = [];
     const { list, end } = records(data, problems);
     const book = newBook();
     book.biff8 = data[5] === 6;
-    const strings = settings(data, list, book, budget);
+    const strings = settings(data, list, book, budget, unlocked);
     const walk = new Walk(data, list, book, budget, strings, problems);
     const fields = walk.all();
     const formulas = walk.formulas();
@@ -171,7 +171,6 @@ export function macroSheets(sheets: readonly Pick<Sheet, 'name' | 'kind' | 'hidd
 }
 
 function warn(book: Book, problems: string[]): void {
-    if (book.encrypted) problems.push('The workbook is encrypted: its sheets’ names and cells can’t be read without the password.');
     problems.push(...macroSheets(book.sheets, book.names));
     const live = book.books.filter((s) => s.startsWith('Live data from '));
     if (live.length)
@@ -181,7 +180,7 @@ function warn(book: Book, problems: string[]): void {
 }
 
 /** Reads what the workbook's settings say, before any fields are made: the sheets' records refer to it. */
-function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget): Map<Rec, Field[]> {
+function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget, unlocked: boolean): Map<Rec, Field[]> {
     const made = new Map<Rec, Field[]>();
     let depth = 0;
     const later: (() => void)[] = [];
@@ -189,7 +188,7 @@ function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget): Ma
         if (rec.type === BOF) depth++;
         if (rec.type === EOF && --depth <= 0) break;
         const r = new RecordReader(data, rec.at + 4, rec.at + 4 + rec.size, book, 0, true);
-        if (rec.type === FILE_PASS) book.encrypted = true;
+        if (rec.type === FILE_PASS) book.encrypted = !unlocked;
         if (book.encrypted) continue;
         switch (rec.type) {
             case 34:
@@ -213,7 +212,7 @@ function settings(data: Uint8Array, list: Rec[], book: Book, budget: Budget): Ma
                 const hidden = r.u8At(r.at + 4) & 3;
                 const kind = r.u8At(r.at + 5);
                 r.at += 6;
-                book.sheets.push({ at, hidden, kind, name: r.text('', '', 1), cells: [] });
+                book.sheets.push({ at, hidden, kind, name: r.text('', '', 1), cells: [], hiddenRows: [], hiddenColumns: [] });
                 break;
             }
             case 146:
@@ -634,6 +633,18 @@ class Walk {
                 this.shared.set(`${sheet.at} ${row} ${col}`, { kind: rec.type, row: r1, col: c1, to: { row: r2, col: c2 }, ref: rangeName(r1, r2, c1, c2), formula, table });
             return;
         }
+        if (rec.type === 520 && rec.size >= 16) {
+            const v = r();
+            // Its height, unless it's the usual one, or the bit that says so.
+            const none = v.u16At(start + 6) === 0;
+            if (none || v.u16At(start + 12) & 0x20) sheet.hiddenRows.push(v.u16At(start));
+            return;
+        }
+        if (rec.type === 125 && rec.size >= 10) {
+            const v = r();
+            if (v.u16At(start + 4) === 0 || v.u16At(start + 8) & 1) sheet.hiddenColumns.push([v.u16At(start), v.u16At(start + 2)]);
+            return;
+        }
         if (this.kept >= MOST_CELLS) return;
         const cells = cellsOf(rec.type, r(), this.book);
         if (!cells.length) return;
@@ -882,7 +893,10 @@ export function sheetList(sheets: readonly Pick<Sheet, 'name' | 'kind' | 'hidden
         ].filter(Boolean);
         return `${s.name}${about.length ? ` (${about.join(', ')})` : ''}`;
     };
-    return `${n(sheets.length)}: ${sheets.slice(0, 20).map(say).join(', ')}${sheets.length > 20 ? ` and ${n(sheets.length - 20)} more` : ''}`;
+    const rest = sheets.slice(20);
+    const hidden = rest.filter((s) => s.hidden);
+    const past = hidden.length ? `, with ${hidden.slice(0, 20).map(say).join(', ')}${hidden.length > 20 ? ` and ${plural(hidden.length - 20, 'other hidden one')}` : ''}` : '';
+    return `${n(sheets.length)}: ${sheets.slice(0, 20).map(say).join(', ')}${rest.length ? ` and ${n(rest.length)} more${past}` : ''}`;
 }
 
 /** What a workbook's summary says. */
@@ -890,6 +904,7 @@ export function workbookSummary({ version, book, formulas, names }: Workbook): [
     const summary: [string, string][] = [['Excel', version]];
     const { sheets } = book;
     if (sheets.length) summary.push(['Sheets', sheetList(sheets)]);
+    summary.push(...hiddenParts(sheets.map((s) => ({ name: s.name, table: sheetTable(book, s) }))));
     if (book.user) summary.push(['Last user', book.user]);
     const others = book.books.filter((s) => !['This workbook', 'Add-ins’ functions', 'Not used'].includes(s) && !s.startsWith('Live data'));
     if (others.length) summary.push(['Uses', others.slice(0, 10).join(', ')]);
@@ -903,13 +918,38 @@ export function workbookPreviews({ book, formulas, names }: Workbook): { title: 
     const sheets = book.sheets
         .filter((s) => s.cells.length)
         .slice(0, MOST_SHEETS)
-        .map((s) => {
-            const table = new SheetTable();
-            for (const c of s.cells) table.add(c.row, c.col, valueText(book, c.value, c.format));
-            return table.preview(s);
-        });
+        .map((s) => sheetTable(book, s).preview(s));
     return [...sheets, ...formulas.item(), ...names.item()];
 }
+
+const tables = new WeakMap<Sheet, SheetTable>();
+function sheetTable(book: Book, sheet: Sheet): SheetTable {
+    let table = tables.get(sheet);
+    if (table) return table;
+    table = new SheetTable();
+    for (const row of sheet.hiddenRows) table.hideRow(row);
+    for (const [from, to] of sheet.hiddenColumns) table.hideColumns(from, to);
+    for (const c of sheet.cells) table.add(c.row, c.col, valueText(book, c.value, c.format));
+    tables.set(sheet, table);
+    return table;
+}
+
+/** Which rows and columns of its sheets are hidden, for the summary. */
+export function hiddenParts(sheets: readonly { name: string; table: SheetTable }[]): [string, string][] {
+    const some = sheets.flatMap(({ name, table }) => (table.hidden ? [`${name}: ${table.hidden}`] : []));
+    return some.length ? [['Hidden rows and columns', `${some.slice(0, 10).join('; ')}${some.length > 10 ? `; and some on ${plural(some.length - 10, 'other sheet')}` : ''}`]] : [];
+}
+
+/** Rows or columns from the first to the last of each run: “rows 2 to 4, 7 and 9”. */
+function runsText(what: string, runs: readonly [from: number, to: number][], show: (v: number) => string): string {
+    if (!runs.length) return '';
+    const said = runs.slice(0, MOST_RUNS).map(([a, b]) => (a === b ? show(a) : `${show(a)} to ${show(b)}`));
+    if (runs.length > MOST_RUNS) said.push(`${n(runs.length - MOST_RUNS)} more places`);
+    const last = said.pop()!;
+    return `${what}${runs.length > 1 || runs[0][0] !== runs[0][1] ? 's' : ''} ${said.length ? `${said.join(', ')} and ` : ''}${last}`;
+}
+/** Runs of hidden rows or columns named one by one. */
+const MOST_RUNS = 12;
 
 /** A sheet's cells as a table, as far as is worth showing: its rows' numbers, and its columns' letters. */
 export class SheetTable {
@@ -917,6 +957,56 @@ export class SheetTable {
     private last = -1;
     /** Cells past what's shown. */
     private left = 0;
+    private readonly hiddenRows = new Set<number>();
+    /** Those of them that have something in them. */
+    private readonly hiding = new Set<number>();
+    private readonly hiddenColumns: [from: number, to: number][] = [];
+    /** The last column with something in it, shown or not. */
+    private widest = -1;
+
+    /** Say so before adding the row's cells. */
+    hideRow(row: number): void {
+        this.hiddenRows.add(row);
+    }
+    hideColumns(from: number, to: number): void {
+        if (from >= 0 && to >= from) this.hiddenColumns.push([from, to]);
+    }
+
+    /** A cell that's there, whether it's added or not. */
+    has(row: number, col: number): void {
+        if (this.hiddenRows.has(row)) this.hiding.add(row);
+        this.widest = Math.max(this.widest, col);
+    }
+
+    /** The hidden columns among those with something in them: hiding the empty rest of a sheet is only tidy. */
+    private columnRuns(): [from: number, to: number][] {
+        const runs: [number, number][] = [];
+        for (const [a, z] of [...this.hiddenColumns].sort((x, y) => x[0] - y[0])) {
+            const to = Math.min(z, this.widest);
+            const last = runs[runs.length - 1];
+            if (last && a <= last[1] + 1) last[1] = Math.max(last[1], to);
+            else if (a <= to) runs.push([a, to]);
+        }
+        return runs;
+    }
+
+    /** The hidden rows with something in them, and those between that are hidden too. */
+    private rowRuns(): [from: number, to: number][] {
+        const runs: [number, number][] = [];
+        for (const row of [...this.hiding].sort((a, b) => a - b)) {
+            const last = runs[runs.length - 1];
+            let next = last ? last[1] + 1 : row;
+            while (next < row && this.hiddenRows.has(next)) next++;
+            if (last && next === row) last[1] = row;
+            else runs.push([row, row]);
+        }
+        return runs;
+    }
+
+    /** Which columns and rows are hidden, in words; empty when none are. */
+    get hidden(): string {
+        return [runsText('column', this.columnRuns(), columnName), runsText('row', this.rowRuns(), (v) => n(v + 1))].filter(Boolean).join(', and ');
+    }
 
     /** Whether it has a cell. */
     get any(): boolean {
@@ -929,6 +1019,7 @@ export class SheetTable {
     }
 
     add(row: number, col: number, text: string): void {
+        this.has(row, col);
         if (!this.fits(row, col)) {
             this.left++;
             return;
@@ -939,16 +1030,30 @@ export class SheetTable {
         this.last = Math.max(this.last, col);
     }
 
-    preview(sheet: Pick<Sheet, 'name' | 'kind' | 'hidden'>, more = ''): { title: string; preview: Preview } {
+    preview(sheet: Pick<Sheet, 'name' | 'kind' | 'hidden'>): { title: string; preview: Preview } {
+        const runs = this.columnRuns();
+        const { hidden } = this;
+        const note = [
+            sheet.hidden === 2
+                ? 'Excel hides this sheet, and doesn’t offer to show it: only a macro or its Visual Basic editor can.'
+                : sheet.hidden
+                  ? 'Excel hides this sheet: it can be shown from the menu on the sheets’ tabs.'
+                  : '',
+            hidden ? `Hidden in Excel, and marked here: ${hidden}.` : '',
+        ].filter(Boolean);
         const past = this.left ? `, without ${plural(this.left, 'cell')} past its first ${n(MOST_ROWS)} rows and ${n(MOST_COLUMNS)} columns` : '';
         return {
-            title: `Sheet: ${sheet.name}${sheet.kind === 1 ? ' (Excel 4.0 macros)' : ''}${sheet.hidden ? ' (hidden)' : ''}${more}${past}`,
+            title: `Sheet: ${sheet.name}${sheet.kind === 1 ? ' (Excel 4.0 macros)' : ''}${sheet.hidden ? ' (hidden)' : ''}${past}`,
             preview: {
                 kind: 'table',
                 sheet: true,
-                columns: [{ key: 'row', label: 'Row', numeric: true }, ...Array.from({ length: this.last + 1 }, (_, i) => ({ key: `c${i}`, label: columnName(i) }))],
+                columns: [
+                    { key: 'row', label: 'Row', numeric: true },
+                    ...Array.from({ length: this.last + 1 }, (_, i) => ({ key: `c${i}`, label: columnName(i), ...(runs.some(([a, z]) => i >= a && i <= z) ? { hidden: true } : {}) })),
+                ],
                 groups: [sheet.name],
-                rows: [...this.rows].sort((a, b) => a[0] - b[0]).map(([, cells]) => ({ group: sheet.name, cells })),
+                rows: [...this.rows].sort((a, b) => a[0] - b[0]).map(([row, cells]) => ({ group: sheet.name, cells, ...(this.hiddenRows.has(row) ? { hidden: true } : {}) })),
+                ...(note.length ? { note: note.join(' ') } : {}),
             },
         };
     }

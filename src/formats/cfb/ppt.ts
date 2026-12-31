@@ -44,6 +44,8 @@ export interface Presentation {
     macros: PresentationEntry | null;
     problems: string[];
     alerts: string[];
+    /** It's encrypted, and only how is read. */
+    encrypted?: boolean;
 }
 
 const DOCUMENT = 'PowerPoint Document';
@@ -57,8 +59,22 @@ const MOST_ENTRIES = 500;
 const MOST_UNPACKED = 1 << 28;
 const LOCKED = 'Can’t be read without the password.';
 
-/** Reads the streams of a presentation; null when the main one isn't one. */
-export function readPresentation(main: Uint8Array, user: Uint8Array | null, pictures: Uint8Array | null, plainText: Uint8Array | null, budget: Budget): Presentation | null {
+/** How an encrypted presentation's objects are found, which isn't encrypted: where each is, and which one says how. Null when it isn't one. */
+export function encryptedDeck(main: Uint8Array, user: Uint8Array | null): { objects: ReadonlyMap<number, number>; session: number } | null {
+    const deck = new Deck(main, new Budget());
+    const current = user ? recordAt(user, 0) : null;
+    const known = current?.type === 0x0ff6 && current.to - current.from >= 20;
+    if (known) deck.readEdits(u32(user!, current.from + 8));
+    if (!deck.edits.length) {
+        const last = lastSave(main);
+        if (last >= 0) deck.readEdits(last);
+    }
+    const session = deck.edits[0]?.encryption ?? 0;
+    return session || (known && u32(user!, current.from + 4) === ENCRYPTED) ? { objects: deck.persist, session } : null;
+}
+
+/** Reads the streams of a presentation; null when the main one isn't one. `unlocked` is for one that was encrypted, and is decrypted. */
+export function readPresentation(main: Uint8Array, user: Uint8Array | null, pictures: Uint8Array | null, plainText: Uint8Array | null, budget: Budget, unlocked = false): Presentation | null {
     if (main.length >= 24 && u32(main, 0) === 3 && u32(main, 4) === 0xffff && u32(main, 16) === 0x03e8) return presentation95(main, user, plainText, budget);
     const deck = new Deck(main, budget);
     const problems: string[] = [];
@@ -80,7 +96,7 @@ export function readPresentation(main: Uint8Array, user: Uint8Array | null, pict
     }
     const locked = (known && u32(user!, current.from + 4) === ENCRYPTED) || !!deck.edits[0]?.encryption;
     if (user) out.layouts.push([USER, currentUserLayout(user, deck)]);
-    if (locked) return encrypted(out, deck, pictures);
+    if (locked && !unlocked) return encrypted(out, deck, pictures);
 
     const at = deck.persist.get(deck.edits[0]?.document || 1);
     let document = at === undefined ? null : recordAt(main, at);
@@ -326,8 +342,8 @@ function encrypted(out: Presentation, deck: Deck, pictures: Uint8Array | null): 
             PICTURES,
             { name: 'Pictures, encrypted', term: 'Pictures Stream', note: 'The pictures the slides use.', fields: [field('Encrypted', 0, pictures.length, bytesLabel(pictures.length), LOCKED)] },
         ]);
+    out.encrypted = true;
     out.summary = [['Encrypted', how || 'yes']];
-    out.problems.push('The presentation is encrypted: its slides can’t be read without the password.');
     return out;
 }
 function locked(r: FieldReader, to: number, deck: Deck): void {

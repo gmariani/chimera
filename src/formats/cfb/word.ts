@@ -39,19 +39,24 @@ const ENCRYPTED = 0x0100;
 const TABLE_1 = 0x0200;
 const EXT_CHAR = 0x1000;
 
-/** The document's text, as far as it can be read; `stream` gives the compound file's other streams by name. */
-export function readWordText(word: Uint8Array, stream: (name: string) => Uint8Array | null): WordText | null {
+/** The document's text, as far as it can be read; `stream` gives the compound file's other streams by name. `unlocked` is for one that was encrypted, and is decrypted. */
+export function readWordText(word: Uint8Array, stream: (name: string) => Uint8Array | null, unlocked = false): WordText | null {
     const b = new Bytes(word);
     const ident = b.u16(0);
     const nFib = b.u16(2);
     if (word.length < 0x60 || (ident !== 0xa5dc && ident !== 0xa5ec)) return null;
     const flags = b.u16(0x0a);
     const problems: string[] = [];
-    const version = fibVersion(word);
+    const version = fibVersion(word, unlocked);
     const template = !!(flags & DOT);
     const old = ident === 0xa5dc;
     if (old && (nFib < 101 || nFib > 105)) problems.push(`Its Word header says it’s version ${nFib} of the format, but Word 6.0’s and 95’s are 101 to 105.`);
     if (!old && nFib < 106) problems.push(`Its Word header says it’s version ${nFib} of the format, but Word 97’s and later’s are 106 and up.`);
+
+    if (flags & ENCRYPTED && !unlocked) {
+        const none = { text: 0, footnotes: 0, headers: 0, comments: 0, endnotes: 0, textBoxes: 0 };
+        return { version, template, text: null, why: 'it’s password protected: its text is encrypted', counts: none, problems };
+    }
 
     // Where the counts are: right after the fixed part for Word 6.0 and 95; for Word 97, after two lists that say their own lengths.
     let counts: number;
@@ -78,7 +83,6 @@ export function readWordText(word: Uint8Array, stream: (name: string) => Uint8Ar
     const parts = { text: count(0), footnotes: count(1), headers: count(2), comments: count(4), endnotes: count(5), textBoxes: count(6) };
     const result = (text: string | null, why?: string): WordText => ({ version, template, text, why, counts: parts, problems });
 
-    if (flags & ENCRYPTED) return result(null, 'it’s password protected: its text is encrypted');
     if (counts < 0) return result(null, 'its header doesn’t say where its text is');
     if (old) {
         if (flags & COMPLEX) return result(null, 'it was fast-saved, which leaves Word 6.0’s and 95’s text in pieces, not read here');

@@ -25,7 +25,7 @@ export interface OpenFile {
      */
     beside?: { name: string; data: Uint8Array }[];
     /** The file it came from and which entry of it this is, for a format whose files are parts of another (a document's stream). */
-    inside?: { name: string; data: Uint8Array; entry: string };
+    inside?: { name: string; data: Uint8Array; entry: string; password?: string };
 }
 
 export type ParseState =

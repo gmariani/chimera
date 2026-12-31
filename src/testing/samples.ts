@@ -23,6 +23,7 @@ import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { vorbisSetupPacket } from '../formats/ogg/setup.test-util.ts';
 import * as biff from '../formats/cfb/excel.test-util.ts';
 import { cell, formula, part as binaryPart, ptg, rec, shared, shares, w16, w32, w8, wf64, wide } from '../formats/ooxml/excel-binary.test-util.ts';
+import { filePassOf, lockCryptoApi, lockPresentation, lockRc4, lockWord, lockWorkbook, lockXor, type OldLock } from '../formats/cfb/legacy-crypt.test-util.ts';
 import { encryptAgile, encryptStandard } from '../formats/cfb/office-crypt.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
@@ -2144,7 +2145,7 @@ export const WORD_TEXT = ['Chimera sample document.\r', 'A field: \x13 PAGE \x14
  * 101) then the text in one stretch from fcMin, padded to 4,608 bytes so it isn't kept in mini sectors; a CompObj
  * stream naming the program; summary information; and an embedded object's storage under ObjectPool.
  */
-export function word6Document(objects: CompoundItem[] = [{ name: '_1234', items: [{ name: '\x01Ole', data: oleStream() }] }]): Uint8Array {
+export function word6Document(objects: CompoundItem[] = [{ name: '_1234', items: [{ name: '\x01Ole', data: oleStream() }] }], lock?: OldLock): Uint8Array {
     const body = text(WORD_TEXT.join(''));
     // Where Word 6.0 starts the text: after the FIB, which ends at 0x252.
     const fcMin = 0x300;
@@ -2159,21 +2160,23 @@ export function word6Document(objects: CompoundItem[] = [{ name: '_1234', items:
     v.setUint32(0x20, stream.length, true);
     v.setInt32(0x34, body.length, true);
     stream.set(body, fcMin);
-    return compoundFile([
+    const items = [
         { name: 'WordDocument', data: stream },
         { name: '\x01CompObj', data: compObj('Microsoft Word 6.0 Document', 'MSWordDoc', 'Word.Document.6', '{00020900-0000-0000-C000-000000000046}') },
         { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 6.0') },
         { name: 'ObjectPool', items: objects },
-    ]);
+    ];
+    return compoundFile(lock ? lockWord(items, lock) : items);
 }
 
 /**
  * A Word 97 document: the WordDocument stream's FIB (signature 0xA5EC, version 193, its tables in 1Table) points to a
  * piece table there, and the text is in two pieces: the first in code page 1252 (the compressed bit set, its place
  * doubled), the rest in UTF-16. The first piece is bold, in Arial: a page of character formatting, the list of where
- * such pages are, and a font table say so ([MS-DOC] 2.9.33 ChpxFkp, 2.8.5 PlcBteChpx, 2.9.286 SttbfFfn).
+ * such pages are, and a font table say so ([MS-DOC] 2.9.33 ChpxFkp, 2.8.5 PlcBteChpx, 2.9.286 SttbfFfn). `lock` gives it
+ * a password.
  */
-export function word97Document(extra: CompoundItem[] = []): Uint8Array {
+export function word97Document(extra: CompoundItem[] = [], lock?: OldLock): Uint8Array {
     const [one, ...rest] = WORD_TEXT;
     const first = text(one);
     const second = Array.from(rest.join(''), (c) => u16(c.charCodeAt(0))).flat();
@@ -2210,22 +2213,25 @@ export function word97Document(extra: CompoundItem[] = []): Uint8Array {
     // The fonts: one, Arial (an FFN: its size less 1, TrueType and sans serif, weight 400, then PANOSE, FONTSIGNATURE and its name).
     const ffn = [0x26, ...u16(400), 0, 0, ...Array(10).fill(0), ...Array(24).fill(0), ...Array.from('Arial\0', (c) => u16(c.charCodeAt(0))).flat()];
     const fonts = [...u16(1), ...u16(0), ffn.length, ...ffn];
-    const table = [...clx, ...bteChpx, ...fonts];
+    // How it's encrypted, when it's by RC4, comes first.
+    const header = lock && !lock.xor ? lock.header : [];
+    const table = [...header, ...clx, ...bteChpx, ...fonts];
     // Pairs 33 (the piece table), 12 (PlcfBteChpx) and 15 (SttbfFfn).
     for (const [i, at, size] of [
         [33, 0, clx.length],
         [12, clx.length, bteChpx.length],
         [15, clx.length + bteChpx.length, fonts.length],
     ]) {
-        v.setUint32(fcLcb + i * 8, at, true);
+        v.setUint32(fcLcb + i * 8, header.length + at, true);
         v.setUint32(fcLcb + i * 8 + 4, size, true);
     }
-    return compoundFile([
+    const items = [
         { name: 'WordDocument', data: stream },
         { name: '1Table', data: Uint8Array.from(table) },
         { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Word 8.0') },
         ...extra,
-    ]);
+    ];
+    return compoundFile(lock ? lockWord(items, lock) : items);
 }
 
 /** What the sample workbook's sheet holds, cell by cell, as the table shows it. */
@@ -2244,8 +2250,8 @@ export const WORKBOOK_CELLS: Record<string, string> = {
 
 /** What the sample workbook can have besides: each makes a warning. */
 export interface WorkbookOptions {
-    /** A FilePass record: what follows it is encrypted. */
-    encrypted?: boolean;
+    /** A password: what follows the record that says how is encrypted. */
+    lock?: OldLock;
     /** A hidden Excel 4.0 macro sheet, run on opening by an Auto_Open name. */
     macroSheet?: boolean;
     /** A link to data from another program (DDE): `cmd`, about `/c calc`. */
@@ -2258,6 +2264,8 @@ export interface WorkbookOptions {
     settings?: readonly number[];
     cells?: readonly number[];
     macros?: readonly number[];
+    /** How the macro sheet is hidden: 1 as it usually is, 2 so that only a macro can show it. */
+    macroHidden?: number;
     /** Rows the sheet says it has, when there are more than 3. */
     rows?: number;
     sheets?: { name: string; records: readonly number[] }[];
@@ -2311,12 +2319,12 @@ export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
     const strings = ['Name', 'Chimera', 'Größe', 'Ω sample'];
     const sheets = [
         { name: 'Sheet1', hidden: 0, kind: 0 },
-        ...(options.macroSheet ? [{ name: 'Macro1', hidden: 1, kind: 1 }] : []),
+        ...(options.macroSheet ? [{ name: 'Macro1', hidden: options.macroHidden ?? 1, kind: 1 }] : []),
         ...(options.sheets ?? []).map((s) => ({ name: s.name, hidden: 0, kind: 0 })),
     ];
     const head = [
         ...bof(0x0005),
-        ...(options.encrypted ? record(0x002f, u16(0), u16(0x1234), u16(0xabcd)) : []),
+        ...(options.lock ? record(0x002f, filePassOf(options.lock)) : []),
         ...record(0x0042, u16(1200)),
         ...record(0x0022, u16(0)),
         ...record(0x0031, u16(200), u16(0), u16(0x7fff), u16(400), u16(0), [0, 2, 0, 0], short('Arial')),
@@ -2356,10 +2364,11 @@ export function excelWorkbook(options: WorkbookOptions = {}): Uint8Array {
     const stream = [...head, ...listed(starts), ...tail, ...parts.flat()];
     // A record that says it's 16 bytes longer than it is.
     if (options.cutShort) stream.push(...u16(0x0203), ...u16(30), ...cell(3, 0, 1));
-    return compoundFile([
+    const items = [
         { name: 'Workbook', data: Uint8Array.from(stream) },
         { name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Chimera', 'Microsoft Excel') },
-    ]);
+    ];
+    return compoundFile(options.lock ? lockWorkbook(items, options.lock) : items);
 }
 
 /**
@@ -2563,9 +2572,9 @@ export const PRESENTATION_TEXT = ['Slide 1: Chimera', "The lion's part", 'Notes:
  * A PowerPoint 97 presentation ([MS-PPT]), saved twice: a master, two slides (the second hidden, and rewritten by the
  * second save, which leaves its first version in the file), notes for the first and a comment on it, a shape that
  * leads to a web page when it's clicked (or runs a program: `runs`), a picture in the Pictures stream, an embedded workbook and a macro project, both
- * compressed.
+ * compressed. With a password (`lock`), it's saved once.
  */
-export function presentation({ last = -1, first = 0, runs = '' }: { last?: number; first?: number; runs?: string } = {}): Uint8Array {
+export function presentation({ last = -1, first = 0, runs = '', lock }: { last?: number; first?: number; runs?: string; lock?: OldLock } = {}): Uint8Array {
     const image = png(8, 8, (x, y) => [x * 32, y * 32, 128]);
     const uid = Array.from(md5(image));
     const blip = pptRecord(0xf01e, 0x6e0, [...uid, 0xff, ...Array.from(image)]);
@@ -2650,27 +2659,44 @@ export function presentation({ last = -1, first = 0, runs = '' }: { last?: numbe
         for (const v of r) stream.push(v);
         return at;
     };
-    const save = (before: number, id: number, places: number[]) => {
+    const save = (before: number, id: number, places: number[], session = 0) => {
         const directory = put(pptRecord(0x1772, 0, [...u32((places.length << 20) | id), ...places.flatMap(u32)]));
-        return put(pptRecord(0x0ff5, 0, [...u32(256), ...u16(0), 0, 3, ...u32(before), ...u32(directory), ...u32(1), ...u32(8), ...u16(1), ...u16(0)]));
+        return put(pptRecord(0x0ff5, 0, [...u32(256), ...u16(0), 0, 3, ...u32(before), ...u32(directory), ...u32(1), ...u32(8), ...u16(1), ...u16(0), ...(session ? u32(session) : [])]));
     };
-    const one = save(first, 1, [document, master, slideOne, slideTwo('The snake'), notes, compressed(excelWorkbook()), compressed(macros)].map(put));
-    const two = save(one, 4, [put(slideTwo('The goat'))]);
+    const objects = (title: string) => [document, master, slideOne, slideTwo(title), notes, compressed(excelWorkbook()), compressed(macros)].map(put);
+    let two: number;
+    const places = new Map<number, number>();
+    if (lock) {
+        // One that's encrypted is saved whole, once, with how it is as an object of its own.
+        const at = objects('The goat');
+        at.forEach((x, i) => places.set(i + 1, x));
+        two = save(0, 1, [...at, put(pptRecord(0x2f14, 0, lock.header, 15))], 8);
+    } else two = save(save(first, 1, objects('The snake')), 4, [put(slideTwo('The goat'))]);
     const user = 'Ace';
-    return compoundFile(
-        [
-            {
-                name: 'Current User',
-                data: Uint8Array.from([
-                    ...pptRecord(0x0ff6, 0, [...u32(20), ...u32(0xe391c05f), ...u32(last < 0 ? two : last), ...u16(user.length), ...u16(0x03f4), 3, 0, ...u16(0), ...text(user), ...u32(8)]),
-                    ...[...user].flatMap((c) => u16(c.charCodeAt(0))),
+    const items = [
+        {
+            name: 'Current User',
+            data: Uint8Array.from([
+                ...pptRecord(0x0ff6, 0, [
+                    ...u32(20),
+                    ...u32(lock ? 0xf3d1c4df : 0xe391c05f),
+                    ...u32(last < 0 ? two : last),
+                    ...u16(user.length),
+                    ...u16(0x03f4),
+                    3,
+                    0,
+                    ...u16(0),
+                    ...text(user),
+                    ...u32(8),
                 ]),
-            },
-            { name: 'PowerPoint Document', data: Uint8Array.from(stream) },
-            { name: 'Pictures', data: Uint8Array.from(blip) },
-        ],
-        classBytes('{64818D10-4F9B-11CF-86EA-00AA00B929E8}')
-    );
+                ...[...user].flatMap((c) => u16(c.charCodeAt(0))),
+            ]),
+        },
+        { name: 'PowerPoint Document', data: Uint8Array.from(stream) },
+        { name: 'Pictures', data: Uint8Array.from(blip) },
+        ...(lock?.properties ? [{ name: '\x05SummaryInformation', data: summaryInformation('Chimera sample', 'Ace', 'Microsoft PowerPoint') }] : []),
+    ];
+    return compoundFile(lock ? lockPresentation(items, lock, places) : items, classBytes('{64818D10-4F9B-11CF-86EA-00AA00B929E8}'));
 }
 
 /** The 207 bytes the LZFu dictionary starts with ([MS-OXRTFCP] 2.1.3.1.1). */
@@ -7456,6 +7482,33 @@ export function samples(): Sample[] {
             format: 'cfb',
             about: 'Word document encrypted with a password, “chimera”, the way Office 2010 and later do it (agile encryption)',
             data: compoundFile(encryptAgile(wordDocument({ body: '<w:p><w:r><w:t>You found the password.</w:t></w:r></w:p>' }), 'chimera', { spins: 10_000 })),
+        },
+        {
+            name: 'locked.doc',
+            format: 'cfb',
+            about: 'Word 97 document encrypted with a password, “chimera”, the way Office 97 and 2000 do it (RC4 with a 40-bit key)',
+            data: word97Document([], lockRc4('chimera')),
+        },
+        {
+            name: 'locked.xls',
+            format: 'cfb',
+            about: 'Excel 97 workbook obfuscated with a password, “chimera”, the oldest way (XOR)',
+            data: excelWorkbook({ lock: lockXor('chimera') }),
+        },
+        {
+            name: 'locked.ppt',
+            format: 'cfb',
+            about: 'PowerPoint 97 presentation encrypted with a password, “chimera”, the way Office 2002 and 2003 do it (RC4 by the Windows CryptoAPI), its title and author too',
+            data: presentation({ lock: lockCryptoApi('chimera', { properties: true }) }),
+        },
+        {
+            name: 'velvet.xls',
+            format: 'cfb',
+            about: 'Excel 97 workbook encrypted with the password built into Excel, as Excel itself does when a workbook is protected against changes: it opens without asking',
+            data: excelWorkbook({ lock: lockRc4('VelvetSweatshop') }),
+            alerts: [
+                'It’s encrypted with the password built into Excel, “VelvetSweatshop”: Excel opens it without asking for one, but a scanner that doesn’t try it sees only encrypted bytes. Malware is hidden this way. What’s inside is shown here, decrypted.',
+            ],
         },
         {
             name: 'velvet.xlsx',

@@ -4,6 +4,8 @@ import { excelWorkbook, WORKBOOK_CELLS, type WorkbookOptions } from '../../testi
 import { detect } from '../index';
 import { inspect } from '../inspect';
 import { formatNumber, rkNumber } from './excel-book';
+import { sheetList } from './excel';
+import { cell, rec, w16 } from './excel.test-util';
 import { virtualPath } from './excel-records';
 import { columnName } from './office-art';
 
@@ -50,10 +52,23 @@ describe('Excel workbooks', () => {
         expect(fields.find((f) => f.term === 'rgce')!.length).toBe(7);
     });
 
-    it('says when it’s encrypted, and leaves what’s encrypted whole', async () => {
-        const r = await open({ encrypted: true });
-        expect(r.warnings).toEqual(['The workbook is encrypted: its sheets’ names and cells can’t be read without the password.']);
-        expect(all(r.fields).some((f) => f.name === 'Encrypted')).toBe(true);
+    it('marks which rows and columns are hidden, and says how a sheet is', async () => {
+        const column = (from: number, to: number, width: number, flags: number) => rec(125, w16(from, to, width, 0, flags, 0));
+        const line = (row: number, height: number, flags: number) => rec(520, w16(row, 0, 4, height, 0, 0, flags, 15));
+        const cells = [...column(1, 1, 2000, 1), ...column(2, 2, 0, 0), ...column(9, 255, 2000, 1), ...line(3, 300, 0x20), ...line(4, 0, 0), ...line(5, 0x8000 | 300, 0), ...line(6, 300, 0x20)];
+        for (const row of [3, 4, 5]) cells.push(...cell.number(row, 0, row));
+        const r = await open({ cells, macroSheet: true, macros: cell.number(0, 0, 1), macroHidden: 2 });
+        const tables = r.preview?.kind === 'stack' ? r.preview.items.flatMap((i) => (i.preview.kind === 'table' ? [i.preview] : [])) : [];
+        expect(tables[0].note).toBe('Hidden in Excel, and marked here: columns B to C, and rows 4 to 5.');
+        expect(tables[0].columns.filter((c) => c.hidden).map((c) => c.label)).toEqual(['B', 'C']);
+        expect(tables[0].rows.filter((x) => x.hidden).map((x) => x.cells.row)).toEqual(['4', '5']);
+        expect(tables[1].note).toBe('Excel hides this sheet, and doesn’t offer to show it: only a macro or its Visual Basic editor can.');
+        expect(r.summary).toContainEqual(['Hidden rows and columns', 'Sheet1: columns B to C, and rows 4 to 5']);
+    });
+
+    it('names a hidden sheet however many come before it', () => {
+        const sheets = Array.from({ length: 30 }, (_, i) => ({ name: `S${i + 1}`, kind: 0, hidden: i === 27 ? 2 : 0 }));
+        expect(sheetList(sheets)).toMatch(/S20 and 10 more, with S28 \(hidden so only a macro can show it\)$/);
     });
 
     it('warns of Excel 4.0 macros, and of a name that runs them on opening', async () => {

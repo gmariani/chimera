@@ -1313,6 +1313,26 @@ html {
 .scroll-area--sheet thead th:first-child {
     z-index: 4;
 }
+/* What the program hides is hatched, as a drawing marks what's cut away, and its letter or number has an eye struck out. */
+.scroll-area--sheet :is(td.is-hidden, tr.is-hidden > td) {
+    background-image: repeating-linear-gradient(135deg, rgba(var(--bp-line-rgb), 0.16) 0 1px, transparent 1px 7px);
+}
+.scroll-area--sheet :is(th.is-hidden, tr.is-hidden > td:first-child) {
+    white-space: nowrap;
+    color: var(--bp-accent);
+}
+.hidden-mark {
+    margin: 0 0.35rem;
+    font-size: 0.85em;
+}
+.table-note {
+    margin-bottom: 0.5rem;
+    font-size: 0.875rem;
+}
+.table-note .bi {
+    margin-right: 0.35rem;
+    color: var(--bp-accent);
+}
 /* The row numbers stay put at the left: what's out of view goes under them, so the fade starts there too. */
 .scroll-area--sheet > .scroll-area-frame::before {
     display: none;

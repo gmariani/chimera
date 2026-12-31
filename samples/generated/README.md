@@ -135,6 +135,10 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `charts.pptx` | PowerPoint presentation with charts: columns with a line on an axis of its own, a pie, points with a trend, and a waterfall (Office 2016 on) | 27,268 bytes |
 | `binary.xlsb` | Excel binary workbook: the same orders as workbook.xlsx, kept as records rather than XML, with its formulas, a name, a link, a comment and a hidden sheet | 5,943 bytes |
 | `locked.docx` | Word document encrypted with a password, “chimera”, the way Office 2010 and later do it (agile encryption) | 7,680 bytes |
+| `locked.doc` | Word 97 document encrypted with a password, “chimera”, the way Office 97 and 2000 do it (RC4 with a 40-bit key) | 7,168 bytes |
+| `locked.xls` | Excel 97 workbook obfuscated with a password, “chimera”, the oldest way (XOR) | 3,072 bytes |
+| `locked.ppt` | PowerPoint 97 presentation encrypted with a password, “chimera”, the way Office 2002 and 2003 do it (RC4 by the Windows CryptoAPI), its title and author too | 13,824 bytes |
+| `velvet.xls` | Excel 97 workbook encrypted with the password built into Excel, as Excel itself does when a workbook is protected against changes: it opens without asking | 3,072 bytes |
 | `velvet.xlsx` | Excel workbook encrypted with the password built into Excel, the way Office 2007 does it (standard encryption): it opens without asking | 26,624 bytes |
 | `charts.xlsx` | Excel workbook with a chart that has no copy of its values, only the cells they’re in | 7,945 bytes |
 | `hover.ppsx` | PowerPoint show that starts a program (Notepad) when the mouse passes over its text | 12,121 bytes |

@@ -35,6 +35,8 @@ export interface WordStructure {
     layouts: Map<string, StreamLayout>;
     pictures: WordPicture[];
     problems: string[];
+    /** It's encrypted, and only what isn't is read. */
+    encrypted: boolean;
 }
 
 const PAGE = 512;
@@ -119,9 +121,9 @@ const STTBS: Record<string, string> = {
     SttbfIntlFld: 'Unused.',
 };
 
-/** Reads what the streams hold; null when WordDocument doesn't start with a FIB. */
-export function readWordStructure(word: Uint8Array, table: { name: string; data: Uint8Array } | null, data: Uint8Array | null, budget: Budget): WordStructure | null {
-    const fib = readFib(word);
+/** Reads what the streams hold; null when WordDocument doesn't start with a FIB. `unlocked` is for streams that were encrypted, and are decrypted. */
+export function readWordStructure(word: Uint8Array, table: { name: string; data: Uint8Array } | null, data: Uint8Array | null, budget: Budget, unlocked = false): WordStructure | null {
+    const fib = readFib(word, unlocked);
     if (!fib) return null;
     const problems: string[] = [];
     const pictures: WordPicture[] = [];
@@ -147,27 +149,27 @@ export function readWordStructure(word: Uint8Array, table: { name: string; data:
                 note: 'The document’s tables: styles, fonts, sections, the piece table and the rest the FIB points to.',
                 fields: tile(table.data, tableFields),
             });
-        return { layouts, pictures, problems };
+        return { layouts, pictures, problems, encrypted: encrypted && !unlocked };
     };
-    if (encrypted) {
+    // RC4's header, which says how, is at the start of the table stream, as many bytes as lKey says; XOR obfuscation has none.
+    const header = !encrypted || fib.flags & 0x8000 || fib.old ? 0 : Math.min(table?.data.length ?? 0, new FieldReader(word, 0).u32At(0x0e));
+    if (table && header) {
+        const r = new FieldReader(table.data.subarray(0, header), 0);
+        r.group(
+            'Encryption header',
+            'EncryptionHeader',
+            () => {
+                const how = header >= 4 ? encryptionHeader(r, header) : bytesLabel(header);
+                if (r.at < header) r.bytes('The rest', undefined, header - r.at, 'More of the header than this app reads.');
+                return how;
+            },
+            'How it’s encrypted, and what checks the password. It isn’t encrypted itself.'
+        );
+        tableFields.push(...r.fields);
+    }
+    if (encrypted && !unlocked) {
         const rest = (d: Uint8Array, from: number) => (d.length > from ? [field('Encrypted', from, d.length - from, bytesLabel(d.length - from), 'Can’t be read without the password.')] : []);
         wordFields.push(...rest(word, fib.end));
-        // RC4's header, which says how, is at the start of the table stream, as many bytes as lKey says; XOR obfuscation has none.
-        const header = fib.flags & 0x8000 ? 0 : Math.min(table?.data.length ?? 0, new FieldReader(word, 0).u32At(0x0e));
-        if (table && !fib.old && header) {
-            const r = new FieldReader(table.data.subarray(0, header), 0);
-            r.group(
-                'Encryption header',
-                'EncryptionHeader',
-                () => {
-                    const how = header >= 4 ? encryptionHeader(r, header) : bytesLabel(header);
-                    if (r.at < header) r.bytes('The rest', undefined, header - r.at, 'More of the header than this app reads.');
-                    return how;
-                },
-                'How it’s encrypted, and what checks the password. It isn’t encrypted itself.'
-            );
-            tableFields.push(...r.fields);
-        }
         if (table && !fib.old) tableFields.push(...rest(table.data, header));
         return finish();
     }

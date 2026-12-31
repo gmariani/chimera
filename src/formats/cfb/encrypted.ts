@@ -6,7 +6,7 @@ import { sniffZip } from '../zip-sniff';
 import { packageLayout, readDataSpaces } from './data-spaces';
 import { readEncryptionInfo } from './encryption-info';
 import type { StreamLayout } from './msg';
-import { BUILT_IN, open, type Opened, quick, unreadable } from './office-crypt';
+import { BUILT_IN, builtInAlert, open, type Opened, quick, unreadable } from './office-crypt';
 
 /**
  * An Office file from 2007 on that's encrypted: a compound file with the document in its EncryptedPackage stream. It's
@@ -98,10 +98,7 @@ export function readEncrypted(streams: ReadonlyMap<string, Uint8Array>, context:
     const tell = (kind: string) => {
         if (!builtIn) return;
         const { program, password } = builtIn;
-        if (kind.startsWith(program))
-            out.alerts.push(
-                `It’s encrypted with the password built into ${program}, “${password}”: ${program} opens it without asking for one, but a scanner that doesn’t try it sees only encrypted bytes. Malware is hidden this way. What’s inside is shown here, decrypted.`
-            );
+        if (kind.startsWith(program)) out.alerts.push(builtInAlert(builtIn));
         else out.warnings.push(`It’s encrypted with the password built into ${program}, “${password}”, though it isn’t one of ${program}’s files: the program that opens it asks for the password.`);
     };
     const { data } = opened;

@@ -55,10 +55,12 @@ export function versionOf(nFib: number): string {
  * Which version saved it, from the FIB alone: nFib for Word 6.0 and 95; for later ones, nFibNew at the FIB's end, after
  * the lists that say their own lengths, when the pairs are more than Word 97's 93. An encrypted FIB is plain only to cbMac.
  */
-export function fibVersion(word: Uint8Array): string {
+export function fibVersion(word: Uint8Array, unlocked = false): string {
     const u16 = (at: number) => (at + 2 <= word.length ? word[at] | (word[at + 1] << 8) : 0);
     const nFib = u16(2);
-    if (u16(0) !== 0xa5ec || u16(0x0a) & 0x100) return versionOf(nFib);
+    if (u16(0) !== 0xa5ec) return versionOf(nFib);
+    // The number that tells the later versions apart is in the part that's encrypted.
+    if (u16(0x0a) & 0x100 && !unlocked) return nFib === 193 ? 'Word 97 or later' : versionOf(nFib);
     let at = 32;
     at += 2 + u16(at) * 2;
     at += 2 + u16(at) * 4;
@@ -102,8 +104,8 @@ const COUNTS: [term: string, name: string, note: string][] = [
     ['ccpHdrTxbx', 'Header text boxes’ characters', 'How many characters the headers’ text boxes have.'],
 ];
 
-/** Reads the FIB, or null when it isn't one. */
-export function readFib(word: Uint8Array): Fib | null {
+/** Reads the FIB, or null when it isn't one. `unlocked` is for a document that was encrypted, and is decrypted. */
+export function readFib(word: Uint8Array, unlocked = false): Fib | null {
     const r = new FieldReader(word, 0);
     const ident = r.u16At(0);
     const nFib = r.u16At(2);
@@ -119,7 +121,7 @@ export function readFib(word: Uint8Array): Fib | null {
             r.group('Base', 'FibBase', () => base(r, old), 'The part every version has: the signature, the version and the flags.');
             if (old) ccpText = rest67(r, pairs);
             else {
-                const later = rest97(r, pairs, !!(r.u16At(0x0a) & 0x100));
+                const later = rest97(r, pairs, !!(r.u16At(0x0a) & 0x100) && !unlocked);
                 ccpText = later.ccpText;
                 if (later.nFibNew) version = versionOf(later.nFibNew);
             }
