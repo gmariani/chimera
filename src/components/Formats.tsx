@@ -1,26 +1,11 @@
 import { useState } from 'react';
 import { Button, ButtonGroup, Form, Modal, Table } from 'react-bootstrap';
-import { FORMATS } from '../formats';
-import { CHECKS, DEPTHS, SCORECARDS, type Depth, type Scorecard } from '../formats/scorecards';
+import { CHECKS, DEPTHS, type Depth } from '../formats/scorecards';
+import { DEPTH_ORDER, listFormats } from '../lib/format-list';
 import { SectionBar } from './ui';
 
-const ORDER: Depth[] = ['thorough', 'solid', 'partial', 'early'];
-
-/** Each format once, by name (some names cover several parsers, e.g. the sprite variants), with the shallowest of their scorecards. */
-function formatList() {
-    const byName = new Map<string, { extensions: Set<string>; card?: Scorecard }>();
-    for (const f of FORMATS) {
-        const entry = byName.get(f.name) ?? { extensions: new Set<string>() };
-        for (const e of f.extensions) entry.extensions.add(e);
-        const card = SCORECARDS[f.id];
-        if (card && (!entry.card || ORDER.indexOf(card.depth) > ORDER.indexOf(entry.card.depth))) entry.card = card;
-        byName.set(f.name, entry);
-    }
-    return [...byName].map(([name, e]) => ({ name, extensions: [...e.extensions], card: e.card })).sort((a, b) => a.name.localeCompare(b.name));
-}
-
 /** The registry doesn't change while the page is open, so the list is made once. */
-const FORMAT_LIST = formatList();
+const FORMAT_LIST = listFormats();
 
 /**
  * The formats the app reads, gliding slowly past (still, for anyone who asks
@@ -84,7 +69,7 @@ function FormatsModal({ show, onHide }: { show: boolean; onHide: () => void }) {
                     <Button variant='outline-light' active={!depth} onClick={() => setDepth(null)}>
                         All {formats.length}
                     </Button>
-                    {ORDER.map((d) => (
+                    {DEPTH_ORDER.map((d) => (
                         <Button key={d} variant='outline-light' active={depth === d} onClick={() => setDepth(depth === d ? null : d)} title={DEPTHS[d]}>
                             {d} {count(d)}
                         </Button>
@@ -133,7 +118,7 @@ function FormatsModal({ show, onHide }: { show: boolean; onHide: () => void }) {
                     </tbody>
                 </Table>
                 <dl className='scorecard-key small text-body-secondary mb-2'>
-                    {ORDER.map((d) => (
+                    {DEPTH_ORDER.map((d) => (
                         <div key={d}>
                             <dt>
                                 <span className={`scorecard-chip scorecard-chip--${d}`}>{d}</span>

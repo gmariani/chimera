@@ -7,9 +7,10 @@ import { decrypt, openSecurity, PERMISSIONS, type Security } from './crypt';
 import { kindOf, readDocument } from './document';
 import { fileFields } from './fields';
 import { readFile, type IndirectObject, type PdfFile } from './file';
+import type { FilterSpec } from './filters';
 import { pictureFile } from './images';
 import { DICTS, dictKind, roles } from './keys';
-import { Dict, Name, Ref, Str, Stream, WHITE, DELIMITER, type Value } from './syntax';
+import { Dict, Name, Ref, SEALED, Str, Stream, WHITE, DELIMITER, type Value } from './syntax';
 import { pageText } from './text';
 
 /**
@@ -17,7 +18,7 @@ import { pageText } from './text';
  * Acrobat 1 (1993) on: every object and cross-reference section, each revision an update added, the document's pages
  * and their text, its fonts and pictures, and everything in it that does something when it's opened or clicked:
  * JavaScript, programs it starts, addresses it opens, forms it sends, files it carries. Encrypted files are decrypted
- * when their password is empty, as most are.
+ * when their password is empty, as most are, or with the password the person gives.
  *
  * PDF is the document format most attacked through, and readers are forgiving, so files are often built to read one
  * way in one reader and another way in another, or in a scanner. So the file is read both ways a reader might (by its
@@ -105,7 +106,7 @@ function readNames(objects: IndirectObject[]): Map<string, number> {
     return counts;
 }
 
-/** Decrypts every string in the file's own objects (those in object streams were decrypted with their stream). */
+/** Decrypts every string in the file's own objects (those in object streams were decrypted with their stream), or with no key, marks them as encrypted. */
 function decryptStrings(file: PdfFile, security: Security, exempt: number | null): number {
     let failures = 0;
     const seen = new WeakSet<object>();
@@ -113,6 +114,11 @@ function decryptStrings(file: PdfFile, security: Security, exempt: number | null
         if (depth > 32 || v === null || typeof v !== 'object' || seen.has(v)) return;
         seen.add(v);
         if (v instanceof Str) {
+            if (!security.key && security.stringMethod !== 'None') {
+                v.sealed = v.bytes.length;
+                v.bytes = new TextEncoder().encode(SEALED);
+                return;
+            }
             const out = decrypt(security, security.stringMethod, num, gen, v.bytes);
             if (out) {
                 v.bytes = out.data;
@@ -135,7 +141,7 @@ function decryptStrings(file: PdfFile, security: Security, exempt: number | null
 }
 
 const parser: FormatParser = {
-    parse(data) {
+    parse(data, context) {
         const file = readFile(data);
         const r = file.resolver;
         const warnings = [...file.warnings];
@@ -149,29 +155,32 @@ const parser: FormatParser = {
             if (!encrypt) warnings.push('Its trailer says it’s encrypted, but its /Encrypt doesn’t lead to a dictionary: readers can’t open it.');
             else {
                 const id = r.get(r.array(file.trailer.get('ID'))[0]);
-                security = openSecurity(encrypt, id instanceof Str ? id.bytes : new Uint8Array(0), (v) => r.get(v));
+                security = openSecurity(encrypt, id instanceof Str ? id.bytes : new Uint8Array(0), (v) => r.get(v), context.password);
                 if (security.problem) warnings.push(security.problem);
-                if (security.key) {
-                    const sec = security;
-                    r.decryptStream = (raw, num, gen, stream, filters) => {
-                        const type = stream.dict.name('Type');
-                        if (type === 'XRef' || (type === 'Metadata' && !sec.encryptMetadata)) return null;
-                        let method = type === 'EmbeddedFile' ? sec.fileMethod : sec.streamMethod;
-                        let rest = filters;
-                        // A Crypt filter first in the list picks the crypt filter itself (section 7.4.10).
-                        if (filters[0]?.name === 'Crypt') {
-                            const which = filters[0].parms?.name('Name') ?? 'Identity';
-                            method = which === 'Identity' ? 'None' : (sec.filters.get(which) ?? which);
-                            rest = filters.slice(1);
-                        }
-                        const out = decrypt(sec, method, num, gen, raw);
-                        return out ? { data: out.data, filters: rest } : null;
-                    };
-                    const failures = decryptStrings(file, security, encryptValue instanceof Object && 'num' in encryptValue ? (encryptValue as { num: number }).num : null);
-                    if (failures) warnings.push(`${plural(failures, 'string')} ${failures === 1 ? 'doesn’t' : 'don’t'} decrypt cleanly: damaged, or encrypted with another key.`);
-                }
+                const sec = security;
+                /** How a stream is encrypted, and the filters left once it's decrypted. */
+                const methodOf = (stream: Stream, filters: FilterSpec[]): { method: string; rest: FilterSpec[] } => {
+                    const type = stream.dict.name('Type');
+                    if (type === 'XRef' || (type === 'Metadata' && !sec.encryptMetadata)) return { method: 'None', rest: filters };
+                    // A Crypt filter first in the list picks the crypt filter itself (section 7.4.10).
+                    if (filters[0]?.name === 'Crypt') {
+                        const which = filters[0].parms?.name('Name') ?? 'Identity';
+                        return { method: which === 'Identity' ? 'None' : (sec.filters.get(which) ?? which), rest: filters.slice(1) };
+                    }
+                    return { method: type === 'EmbeddedFile' ? sec.fileMethod : sec.streamMethod, rest: filters };
+                };
+                if (!sec.key) r.sealed = (stream) => methodOf(stream, r.filters(stream.dict)).method !== 'None';
+                r.decryptStream = (raw, num, gen, stream, filters) => {
+                    const { method, rest } = methodOf(stream, filters);
+                    const out = decrypt(sec, method, num, gen, raw);
+                    return out ? { data: out.data, filters: rest } : null;
+                };
+                const failures = decryptStrings(file, security, encryptValue instanceof Ref ? encryptValue.num : null);
+                if (failures) warnings.push(`${plural(failures, 'string')} ${failures === 1 ? 'doesn’t' : 'don’t'} decrypt cleanly: damaged, or encrypted with another key.`);
             }
         }
+        /** Streams still encrypted are listed as they're stored, never as a font or a picture. */
+        const sealed = (stream: Stream) => r.sealed?.(stream) ?? false;
 
         const doc = readDocument(file);
         warnings.push(...doc.warnings);
@@ -346,7 +355,7 @@ const parser: FormatParser = {
         );
         if (doc.xfa) add('xfa.xml', doc.xfa.data, { Kind: 'XFA form', Note: doc.xfa.scripts ? plural(doc.xfa.scripts, 'script') : '' });
         let metadata: Uint8Array | null = null;
-        if (doc.metadata) {
+        if (doc.metadata && !sealed(doc.metadata.stream)) {
             const m = r.decode(doc.metadata.stream, 1 << 26);
             metadata = m.data;
             taken.add(doc.metadata.stream);
@@ -356,7 +365,7 @@ const parser: FormatParser = {
             if (s.contents.length) add(`signature ${i + 1}.p7s`, s.contents, { Kind: s.timestamp ? 'Timestamp' : 'Signature', Object: String(s.object ?? ''), Note: s.field }, 'pkcs7');
         });
         for (const f of doc.fonts) {
-            if (!f.file || taken.has(f.file.stream)) continue;
+            if (!f.file || taken.has(f.file.stream) || sealed(f.file.stream)) continue;
             taken.add(f.file.stream);
             const decoded = r.decode(f.file.stream, 1 << 26);
             const ext = f.file.key === 'FontFile2' ? 'ttf' : f.file.key === 'FontFile' ? 'pfa' : f.file.subtype === 'OpenType' ? 'otf' : 'cff';
@@ -374,7 +383,7 @@ const parser: FormatParser = {
             );
         }
         for (const p of doc.pictures) {
-            if (taken.has(p.stream)) continue;
+            if (taken.has(p.stream) || sealed(p.stream)) continue;
             taken.add(p.stream);
             const out = pictureFile(r, p, pictureBudget);
             if (!out) continue;
@@ -406,13 +415,13 @@ const parser: FormatParser = {
                 try {
                     budget.take(decoded.data.length);
                     bytes = decoded.data;
-                    as = decoded.problem ? `decoded as far as it goes: ${decoded.problem}` : decoded.applied.length ? 'decoded' : 'as stored';
+                    as = decoded.sealed ? 'encrypted, as stored' : decoded.problem ? `decoded as far as it goes: ${decoded.problem}` : decoded.applied.length ? 'decoded' : 'as stored';
                 } catch {
                     overBudget = true;
                 }
             }
             const page = pageOf.get(o.value);
-            const ext = page || kind === 'Form XObject' || kind === 'Stream (Type1C)' ? 'txt' : 'bin';
+            const ext = !sealed(o.value) && (page || kind === 'Form XObject' || kind === 'Stream (Type1C)') ? 'txt' : 'bin';
             add(
                 `object ${o.num} ${kind.toLowerCase()}.${ext}`,
                 bytes,
@@ -582,7 +591,7 @@ const parser: FormatParser = {
         const summary: [string, string][] = [];
         const catalogVersion = doc.catalog?.name('Version');
         summary.push(['Version', catalogVersion && catalogVersion !== file.version ? `PDF ${file.version}, raised to ${catalogVersion} by its catalog` : `PDF ${file.version}`]);
-        summary.push(['Pages', n(doc.pages.length)]);
+        summary.push(['Pages', !r.sealedObjects ? n(doc.pages.length) : doc.claimedPages !== null ? `${n(doc.claimedPages)}, by its page tree’s count` : 'not known until it’s decrypted']);
         for (const [key, label] of [
             ['Title', 'Title'],
             ['Author', 'Author'],
@@ -599,7 +608,7 @@ const parser: FormatParser = {
             const allowed = PERMISSIONS.filter(([bit]) => security!.p & (1 << (bit - 1))).map(([, what]) => what);
             summary.push([
                 'Encrypted',
-                `${method} (revision ${security.r})${security.opened ? `, opened with the empty ${security.opened === 'user' ? 'user' : 'owner'} password` : ', not opened'}${security.filter === 'Standard' ? `; the user may ${allowed.length ? allowed.join(', ') : 'do nothing but read it'}` : ''}`,
+                `${method} (revision ${security.r})${security.opened ? `, opened with ${security.empty ? 'the empty' : 'the'} ${security.opened === 'user' ? 'user' : 'owner'} password` : ', not opened'}${security.filter === 'Standard' ? `; the user may ${allowed.length ? allowed.join(', ') : 'do nothing but read it'}` : ''}`,
             ]);
             if (security.permsMismatch) warnings.push('Its /P (what the user may do) isn’t what its encrypted copy in /Perms says: the permissions were changed after it was encrypted.');
         }
@@ -659,6 +668,8 @@ const parser: FormatParser = {
         };
         const fields = fileFields({ file, revisionOf, revisions, about, refWords, roles: objectRoles, steps: stepBudget() });
 
+        const attachmentsOnly = security?.streamMethod === 'None' && security.stringMethod === 'None' && security.fileMethod !== 'None';
+
         return {
             title: `PDF document${security ? ', encrypted' : ''}`,
             summary,
@@ -669,6 +680,14 @@ const parser: FormatParser = {
             alsoNamed: ['ai'],
             warnings: [...new Set(warnings)],
             alerts: [...new Set(alerts)],
+            ...(security?.locked
+                ? {
+                      locked: {
+                          why: `${attachmentsOnly ? 'Its attached files are encrypted, and the rest isn’t. With its password (the user’s or the owner’s), they’re' : 'It’s encrypted. With its password (the user’s or the owner’s), it’s'} decrypted here, in your browser, and shown.`,
+                          ...(context.password !== undefined ? { wrong: true } : {}),
+                      },
+                  }
+                : {}),
         };
     },
 };

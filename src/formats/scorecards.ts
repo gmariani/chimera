@@ -426,9 +426,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     pdf: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'every object, cross-reference table and stream, object stream and revision, compared with a scan of the file; every action and what sets it off, scripts, attachments, signatures, XFA; RC4 and AES decryption with an empty password; each page’s text; fonts and pictures taken out',
-        missing: 'pages aren’t drawn; composite fonts with no ToUnicode map give no text (Adobe’s CJK tables aren’t carried); passwords other than the empty one',
-        against: 'poppler (pdfinfo, pdftotext, pdfdetach) and Ghostscript’s encryption, and the C&C Generals and Red Alert 3 manuals',
+        reads: 'every object, cross-reference table and stream, object stream and revision, compared with a scan of the file; every action and what sets it off, scripts, attachments, signatures, XFA; RC4 and AES decryption, with an empty password or the one given (the user’s or the owner’s); each page’s text; fonts and pictures taken out',
+        missing: 'pages aren’t drawn; composite fonts with no ToUnicode map give no text (Adobe’s CJK tables aren’t carried)',
+        against: 'poppler (pdfinfo, pdftotext, pdfdetach), Ghostscript’s encryption, the encrypted test files of pdf.js, pypdf and qpdf, and the C&C Generals and Red Alert 3 manuals',
     },
     pkcs7: {
         depth: 'thorough',

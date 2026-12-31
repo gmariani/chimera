@@ -25,6 +25,8 @@ export interface Decoded {
     problem?: string;
     /** It was stopped for growing past what the app allows. */
     tooBig?: boolean;
+    /** It's encrypted, and no password opened it: the data is as it's stored. */
+    sealed?: boolean;
 }
 
 /** Inline images' short names for the filters (section 8.9.7, table 94). */

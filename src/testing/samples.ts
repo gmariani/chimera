@@ -7406,6 +7406,25 @@ export function samples(): Sample[] {
             data: buildPdf(plainDocument(), { trailer: '/Root 1 0 R /Info 8 0 R', encrypt: 'aes256' }),
         },
         {
+            name: 'locked-aes128.pdf',
+            format: 'pdf',
+            about: 'PDF encrypted with AES-128 (revision 4), which asks for its password: “chimera” (the user’s) or “owner” (the owner’s)',
+            data: buildPdf(plainDocument(), { version: '1.6', trailer: '/Root 1 0 R /Info 8 0 R', encrypt: 'aes128', password: new TextEncoder().encode('chimera') }),
+        },
+        {
+            name: 'locked-aes256.pdf',
+            format: 'pdf',
+            about: 'PDF encrypted with AES-256 (revision 6), its catalog and pages in an encrypted object stream; it asks for its password: “chimera” (the user’s) or “owner” (the owner’s)',
+            data: buildPdf(plainDocument(), {
+                version: '2.0',
+                trailer: '/Root 1 0 R /Info 8 0 R',
+                xrefStream: 10,
+                objectStream: { num: 9, objects: [1, 2, 3, 5, 7, 8] },
+                encrypt: 'aes256',
+                password: new TextEncoder().encode('chimera'),
+            }),
+        },
+        {
             name: 'updated.pdf',
             format: 'pdf',
             about: 'PDF with an incremental update: the first page’s text changed, in a revision appended after the first',

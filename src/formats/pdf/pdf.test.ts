@@ -12,8 +12,8 @@ const latin1 = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
 const asText = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
 const TRAILER = '/Root 1 0 R /Info 8 0 R';
 
-async function read(data: Uint8Array, name = 'test.pdf') {
-    const r = await inspect(data, { name, names: [] });
+async function read(data: Uint8Array, name = 'test.pdf', password?: string) {
+    const r = await inspect(data, { name, names: [], password });
     return { ...r, parsed: r.parsed, alerts: r.checks.filter((c) => c.level === 'danger').map((c) => c.text) };
 }
 const summary = (p: Parsed, key: string) => p.summary.find(([k]) => k === key)?.[1];
@@ -149,6 +149,15 @@ describe('PDF: reading', () => {
     });
 });
 
+describe('PDF: cut short', () => {
+    it('keeps every field in a file that ends after an object’s header', async () => {
+        const whole = document('');
+        const cut = whole.slice(0, asText(whole).indexOf('5 0 obj') + 7);
+        const { parsed } = await read(cut);
+        for (const f of flatten(parsed.fields)) expect((f.offset ?? 0) + (f.length ?? 0), f.name).toBeLessThanOrEqual(cut.length);
+    });
+});
+
 describe('PDF: encryption', () => {
     it.each(['rc4', 'aes256'] as const)('decrypts %s with the empty user password', async (kind) => {
         const r = await read(document('', [], { encrypt: kind }));
@@ -175,11 +184,79 @@ describe('PDF: encryption', () => {
         expect(pageText(r.parsed)).toContain('Hello from Chimera.');
     });
 
-    it('says when it needs a password', async () => {
-        const locked = patch(document('', [], { encrypt: 'rc4' }), /\/U <[0-9a-f]{4}/, '/U <0000');
-        const r = await read(locked);
-        expect(r.parsed.warnings).toContain('It needs a password to open: neither the user’s nor the owner’s is empty, so its strings and streams can’t be read here.');
-        expect(summary(r.parsed, 'Encrypted')).toMatch(/^RC4, 128-bit \(revision 3\), not opened;/);
+    const utf8 = (x: string) => new TextEncoder().encode(x);
+    describe.each([
+        ['rc4', /^RC4, 128-bit \(revision 3\)/],
+        ['aes128', /^AES-128 \(revision 4\)/],
+        ['aes256', /^AES-256 \(revision 6\)/],
+    ] as const)('%s, with a password', (encrypt, method) => {
+        const locked = document('/OpenAction << /S /JavaScript /JS ' + text('app.alert(1)') + ' >>', [], { encrypt, password: utf8('chimera') });
+
+        it('asks for it, and says nothing it can’t know yet', async () => {
+            const { parsed } = await read(locked);
+            expect(parsed.locked).toEqual({ why: expect.stringMatching(/^It’s encrypted\. With its password/) });
+            expect(parsed.warnings).toEqual([]);
+            expect(summary(parsed, 'Encrypted')).toMatch(method);
+            expect(summary(parsed, 'Encrypted')).toContain('not opened');
+            expect(summary(parsed, 'Title')).toBeUndefined();
+            expect(pageText(parsed)).toBe('');
+            expect(parsed.entries!.filter((e) => e.meta?.Note === 'encrypted, as stored')).toHaveLength(2);
+            expect(flatten(parsed.fields).some((f) => String(f.value).startsWith('encrypted, '))).toBe(true);
+        });
+        it.each([
+            ['chimera', 'user'],
+            ['owner', 'owner'],
+        ])('opens with “%s”, the %s’s', async (password, whose) => {
+            const { parsed } = await read(locked, 'test.pdf', password);
+            expect(parsed.locked).toBeUndefined();
+            expect(parsed.warnings.filter((w) => !w.includes('JavaScript'))).toEqual([]);
+            expect(summary(parsed, 'Encrypted')).toContain(`opened with the ${whose} password`);
+            expect(summary(parsed, 'Title')).toBe('Chimera sample');
+            expect(pageText(parsed)).toContain('Hello from Chimera.');
+        });
+        it('refuses a wrong one', async () => {
+            const { parsed } = await read(locked, 'test.pdf', 'Chimera');
+            expect(parsed.locked).toMatchObject({ wrong: true });
+            expect(pageText(parsed)).toBe('');
+        });
+    });
+
+    it('says the pages can’t be counted while the catalog is encrypted, not that it’s missing', async () => {
+        const locked = buildPdf(plainDocument(), {
+            trailer: TRAILER,
+            xrefStream: 10,
+            objectStream: { num: 9, objects: [1, 2, 3, 5, 7, 8] },
+            encrypt: 'aes256',
+            password: utf8('chimera'),
+        });
+        const { parsed } = await read(locked);
+        expect(parsed.warnings).toEqual([]);
+        expect(summary(parsed, 'Pages')).toBe('not known until it’s decrypted');
+        expect(summary((await read(locked, 'test.pdf', 'chimera')).parsed, 'Pages')).toBe('2');
+    });
+
+    // Each password as it's typed, and the bytes a writer hashed.
+    it.each([
+        ['rc4', 'PDFDocEncoding', '€uro', Uint8Array.of(0xa0, 0x75, 0x72, 0x6f)],
+        ['rc4', 'Windows’ code page', '€uro', Uint8Array.of(0x80, 0x75, 0x72, 0x6f)],
+        ['aes128', 'UTF-8', 'æøå', utf8('æøå')],
+        ['rc4', 'its first 32 bytes', 'a'.repeat(40), utf8('a'.repeat(32))],
+        // RFC 4013's examples: a soft hyphen is left out, ª is a, Ⅸ is IX.
+        ['aes256', 'SASLprep', 'I\u00adX', utf8('IX')],
+        ['aes256', 'SASLprep', '\u00aa', utf8('a')],
+        ['aes256', 'SASLprep', '\u2168', utf8('IX')],
+        ['aes256', 'UTF-8 as it’s typed', '\u2168', utf8('\u2168')],
+        ['aes256', 'its first 127 bytes', 'a'.repeat(130), utf8('a'.repeat(127))],
+    ] as const)('takes a password hashed as %s does, in %s', async (encrypt, _how, typed, password) => {
+        const { parsed } = await read(document('', [], { encrypt, password }), 'test.pdf', typed);
+        expect(parsed.locked).toBeUndefined();
+        expect(pageText(parsed)).toContain('Hello from Chimera.');
+    });
+
+    it('doesn’t ask for a password one wouldn’t help with', async () => {
+        const { parsed } = await read(patch(document('', [], { encrypt: 'rc4' }), '/V 2', '/V 7'));
+        expect(parsed.locked).toBeUndefined();
+        expect(parsed.warnings).toContain('Its /V is 7, an encryption algorithm PDF doesn’t define (1, 2, 4 and 5 are).');
     });
 
     it('says when /P was changed after it was encrypted (AES-256’s /Perms)', async () => {

@@ -2,7 +2,7 @@ import { aesCbcDecrypt, aesCbcEncrypt } from '../../core/aes';
 import { md5 } from '../../core/md5';
 import { rc4 } from '../../core/rc4';
 import { sha256, sha384, sha512 } from '../../core/sha2';
-import { Dict, Str, type Value } from './syntax';
+import { Dict, pdfDocBytes, Str, type Value } from './syntax';
 
 /**
  * PDF's standard security handler (ISO 32000-2:2020 section 7.6.4, which keeps 32000-1's revisions 2 to 4 and adds
@@ -15,7 +15,7 @@ import { Dict, Str, type Value } from './syntax';
  *
  * Most encrypted files have an empty user password: they open without asking, and the encryption only stops a
  * scanner reading their strings and streams as they're stored. Malware does it for that. So the empty password is
- * tried as the user's, then as the owner's.
+ * tried as the user's, then as the owner's; then the one the person gives, the same way.
  */
 
 /** Algorithm 2's padding for passwords: 32 bytes from the spec. */
@@ -41,8 +41,12 @@ export interface Security {
     filters: Map<string, CryptMethod | string>;
     /** The file's key, once a password opened it. */
     key: Uint8Array | null;
-    /** Which empty password opened it. */
+    /** Whose password opened it. */
     opened: 'user' | 'owner' | null;
+    /** The password that opened it is the empty one, so it opens without asking. */
+    empty: boolean;
+    /** It takes a password, and none that was tried is it. */
+    locked: boolean;
     /** Why it couldn't be opened, or what's odd about how it's encrypted. */
     problem?: string;
     /** /Perms (AES-256) disagrees with /P: the permissions were changed after it was encrypted. */
@@ -79,8 +83,8 @@ export const PERMISSIONS: [number, string][] = [
     [12, 'print at full quality'],
 ];
 
-/** Reads the /Encrypt dictionary, and opens it with an empty password when one does. `id` is the first of the trailer's /ID. */
-export function openSecurity(encrypt: Dict, id: Uint8Array, get: (v: Value | undefined) => Value | undefined): Security {
+/** Reads the /Encrypt dictionary, and opens it with an empty password when one does, or with the one given. `id` is the first of the trailer's /ID. */
+export function openSecurity(encrypt: Dict, id: Uint8Array, get: Get, password?: string): Security {
     const num = (key: string, fallback: number) => {
         const v = get(encrypt.get(key));
         return typeof v === 'number' ? v : fallback;
@@ -97,7 +101,7 @@ export function openSecurity(encrypt: Dict, id: Uint8Array, get: (v: Value | und
         subFilter: name(encrypt.get('SubFilter')),
         v,
         r,
-        keyLength: v === 1 ? 5 : v >= 5 ? 32 : Math.floor(num('Length', 40) / 8),
+        keyLength: v === 1 ? 5 : v >= 5 ? 32 : Math.floor(num('Length', v === 4 ? 128 : 40) / 8),
         p: num('P', 0) | 0,
         encryptMetadata: get(encrypt.get('EncryptMetadata')) !== false,
         stringMethod: 'V2',
@@ -106,6 +110,8 @@ export function openSecurity(encrypt: Dict, id: Uint8Array, get: (v: Value | und
         filters: new Map(),
         key: null,
         opened: null,
+        empty: false,
+        locked: false,
     };
     if (filter !== 'Standard') {
         security.problem = `It’s encrypted by the ${filter || 'unnamed'} security handler, not the standard one: ${
@@ -137,78 +143,96 @@ export function openSecurity(encrypt: Dict, id: Uint8Array, get: (v: Value | und
         security.problem = `Its key is said to be ${security.keyLength * 8} bits, which can’t be (40 to 128, or 256).`;
         return security;
     }
+    if (r >= 5 && [bytes(get(encrypt.get('O'))), bytes(get(encrypt.get('U')))].some((x) => x.length < 48)) {
+        security.problem = 'Its /O and /U are too short for AES-256 (48 bytes each): it can’t be opened.';
+        return security;
+    }
+    if (v < 4) security.stringMethod = security.streamMethod = security.fileMethod = 'V2';
+
+    // The empty password first: a file it opens never asks for one.
+    const tries = [new Uint8Array(0), ...(password ? passwordBytes(password, r) : [])];
+    for (const [i, bytesOf] of tries.entries()) {
+        const found = r >= 5 ? open256(encrypt, get, r, bytesOf) : openOlder(encrypt, get, security, id, bytesOf);
+        if (!found) continue;
+        security.key = found.key;
+        security.opened = found.by;
+        security.empty = i === 0;
+        break;
+    }
+    // /Perms: /P again, encrypted with the key, so changing /P is found out (Algorithm 13).
+    const perms = bytes(get(encrypt.get('Perms')));
+    if (r >= 5 && security.key && perms.length >= 16) {
+        const plain = aesCbcDecrypt(security.key, new Uint8Array(16), perms.subarray(0, 16));
+        if (plain[9] === 0x61 && plain[10] === 0x64 && plain[11] === 0x62 && !same(plain, le32(security.p), 4)) security.permsMismatch = true;
+    }
+    security.locked = !security.key;
+    return security;
+}
+
+type Get = (v: Value | undefined) => Value | undefined;
+interface Found {
+    key: Uint8Array;
+    by: 'user' | 'owner';
+}
+
+/**
+ * A password as the bytes it may have been hashed as. For revisions 5 and 6 that's UTF-8, once it's prepared by SASLprep
+ * (RFC 4013: compatibility characters and spaces made plain, invisible ones left out), or as it is, for programs that don't;
+ * at most 127 bytes. For the ones before, it's PDFDocEncoding; programs also used Windows' code page, and UTF-8.
+ */
+export function passwordBytes(password: string, r: number): Uint8Array[] {
+    const utf8 = (s: string) => new TextEncoder().encode(s);
+    // RFC 3454's tables C.1.2 (spaces) and B.1 (characters mapped to nothing).
+    const prepared = password
+        .replace(/[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]/g, ' ')
+        .replace(/\u00ad|\u034f|\u1806|[\u180b-\u180d]|\u200c|\u200d|\u2060|[\ufe00-\ufe0f]|\ufeff/g, '')
+        .normalize('NFKC');
+    const windows = new TextDecoder('windows-1252').decode(Uint8Array.from({ length: 256 }, (_, i) => i));
+    const western = Array.from(password, (c) => windows.indexOf(c));
+    const all = r >= 5 ? [utf8(prepared), utf8(password)].map((b) => b.subarray(0, 127)) : [pdfDocBytes(password), western.includes(-1) ? null : Uint8Array.from(western), utf8(password)];
+    return all.filter((b, i): b is Uint8Array => b !== null && !all.slice(0, i).some((x) => x && x.length === b.length && same(x, b, b.length)));
+}
+
+/** Revisions 5 and 6 (Algorithms 11, 12 and 2.A): AES-256. Null when it's neither the user's password nor the owner's. */
+function open256(encrypt: Dict, get: Get, r: number, password: Uint8Array): Found | null {
+    const [o, u, oe, ue] = ['O', 'U', 'OE', 'UE'].map((k) => bytes(get(encrypt.get(k))));
+    const hash = (salt: Uint8Array, user: Uint8Array) => (r === 5 ? sha256(concat(password, salt, user)) : hash2B(password, salt, user));
+    const zero = new Uint8Array(16);
+    const none = new Uint8Array(0);
+    const user = u.subarray(0, 48);
+    if (ue.length >= 32 && same(hash(u.subarray(32, 40), none), u, 32)) return { key: aesCbcDecrypt(hash(u.subarray(40, 48), none), zero, ue.subarray(0, 32)), by: 'user' };
+    if (oe.length >= 32 && same(hash(o.subarray(32, 40), user), o, 32)) return { key: aesCbcDecrypt(hash(o.subarray(40, 48), user), zero, oe.subarray(0, 32)), by: 'owner' };
+    return null;
+}
+
+/** Revisions 2 to 4 (Algorithms 2, 6 and 7). Null when it's neither the user's password nor the owner's. */
+function openOlder(encrypt: Dict, get: Get, { r, p, keyLength, encryptMetadata }: Security, id: Uint8Array, password: Uint8Array): Found | null {
     const o = bytes(get(encrypt.get('O')));
     const u = bytes(get(encrypt.get('U')));
-    const empty = new Uint8Array(0);
-
-    if (r >= 5) {
-        if (o.length < 48 || u.length < 48) {
-            security.problem = 'Its /O and /U are too short for AES-256 (48 bytes each): it can’t be opened.';
-            return security;
-        }
-        const hash = (password: Uint8Array, salt: Uint8Array, user: Uint8Array) => (r === 5 ? sha256(concat(password, salt, user)) : hash2B(password, salt, user));
-        const ue = bytes(get(encrypt.get('UE')));
-        const oe = bytes(get(encrypt.get('OE')));
-        const zero = new Uint8Array(16);
-        if (same(hash(empty, u.subarray(32, 40), empty), u, 32) && ue.length >= 32) {
-            security.key = aesCbcDecrypt(hash(empty, u.subarray(40, 48), empty), zero, ue.subarray(0, 32));
-            security.opened = 'user';
-        } else if (same(hash(empty, o.subarray(32, 40), u.subarray(0, 48)), o, 32) && oe.length >= 32) {
-            security.key = aesCbcDecrypt(hash(empty, o.subarray(40, 48), u.subarray(0, 48)), zero, oe.subarray(0, 32));
-            security.opened = 'owner';
-        }
-        // /Perms: /P again, encrypted with the key, so changing /P is found out (Algorithm 13).
-        const perms = bytes(get(encrypt.get('Perms')));
-        if (security.key && perms.length >= 16) {
-            const plain = aesCbcDecrypt(security.key, zero, perms.subarray(0, 16));
-            if (plain[9] === 0x61 && plain[10] === 0x64 && plain[11] === 0x62) {
-                if (!same(plain, le32(security.p), 4)) security.permsMismatch = true;
-            }
-        }
-    } else {
-        const fileKey = (password: Uint8Array) => {
-            let h = md5(concat(padded(password), o.subarray(0, 32), le32(security.p), id, r >= 4 && !security.encryptMetadata ? Uint8Array.from([255, 255, 255, 255]) : empty));
-            const n = r === 2 ? 5 : security.keyLength;
-            if (r >= 3) for (let i = 0; i < 50; i++) h = md5(h.subarray(0, n));
-            return h.slice(0, n);
-        };
-        const userMatches = (key: Uint8Array) => {
-            if (r === 2) return same(rc4(key, PAD), u, 32);
-            let x = rc4(key, md5(concat(PAD, id)));
-            for (let i = 1; i <= 19; i++)
-                x = rc4(
-                    key.map((b) => b ^ i),
-                    x
-                );
-            return same(x, u, 16);
-        };
-        let key = fileKey(empty);
-        if (userMatches(key)) {
-            security.key = key;
-            security.opened = 'user';
-        } else {
-            // Algorithm 7: the owner's password decrypts /O to the user's.
-            let h = md5(padded(empty));
-            if (r >= 3) for (let i = 0; i < 50; i++) h = md5(h);
-            const ownerKey = h.subarray(0, r === 2 ? 5 : security.keyLength);
-            let user = o.subarray(0, 32);
-            if (r === 2) user = rc4(ownerKey, user);
-            else
-                for (let i = 19; i >= 0; i--)
-                    user = rc4(
-                        ownerKey.map((b) => b ^ i),
-                        user
-                    );
-            key = fileKey(user);
-            if (userMatches(key)) {
-                security.key = key;
-                security.opened = 'owner';
-            }
-        }
-        if (v < 4) security.stringMethod = security.streamMethod = security.fileMethod = 'V2';
-    }
-    if (!security.key) security.problem = 'It needs a password to open: neither the user’s nor the owner’s is empty, so its strings and streams can’t be read here.';
-    return security;
+    const size = r === 2 ? 5 : Math.min(16, keyLength);
+    /** RC4 with the key, and from revision 3 on, 19 times more, each with the key changed by the time's number. */
+    const often = (key: Uint8Array, data: Uint8Array, backward: boolean) => {
+        const times = Array.from({ length: r === 2 ? 1 : 20 }, (_, i) => i);
+        for (const i of backward ? times.reverse() : times)
+            data = rc4(
+                key.map((b) => b ^ i),
+                data
+            );
+        return data;
+    };
+    const fileKey = (user: Uint8Array) => {
+        let h = md5(concat(padded(user), o.subarray(0, 32), le32(p), id, r >= 4 && !encryptMetadata ? Uint8Array.of(255, 255, 255, 255) : new Uint8Array(0)));
+        if (r >= 3) for (let i = 0; i < 50; i++) h = md5(h.subarray(0, size));
+        return h.slice(0, size);
+    };
+    const opens = (key: Uint8Array) => (r === 2 ? same(rc4(key, PAD), u, 32) : same(often(key, md5(concat(PAD, id)), false), u, 16));
+    let key = fileKey(password);
+    if (opens(key)) return { key, by: 'user' };
+    // Algorithm 7: the owner's password decrypts /O to the user's.
+    let h = md5(padded(password));
+    if (r >= 3) for (let i = 0; i < 50; i++) h = md5(h);
+    key = fileKey(often(h.subarray(0, size), o.subarray(0, 32), true));
+    return opens(key) ? { key, by: 'owner' } : null;
 }
 
 /** Algorithm 2.B (revision 6): SHA-256, then rounds of AES-128 and SHA-2 until the last byte says stop, at least 64. */
@@ -237,12 +261,11 @@ function objectKey(security: Security, num: number, gen: number, aes: boolean): 
     return h.subarray(0, Math.min(key.length + 5, 16));
 }
 
-/** Decrypts one string's or stream's bytes, belonging to object `num`, by `method`; null when the method isn't one this knows. */
+/** Decrypts one string's or stream's bytes, belonging to object `num`, by `method`; null when there's no key, or the method isn't one this knows. */
 export function decrypt(security: Security, method: string, num: number, gen: number, data: Uint8Array): { data: Uint8Array; problem?: string } | null {
+    if (method === 'None') return { data };
     if (!security.key) return null;
     switch (method) {
-        case 'None':
-            return { data };
         case 'V2':
             return { data: rc4(objectKey(security, num, gen, false), data) };
         case 'AESV2':

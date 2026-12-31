@@ -1,7 +1,7 @@
 import { md5 } from '../../core/md5';
 import { signature } from '../identify';
 import type { IndirectObject, PdfFile, Resolver } from './file';
-import { Dict, Name, Ref, Str, Stream, dateString, textString, type Value } from './syntax';
+import { Dict, Name, Ref, Str, Stream, dateString, textString, type Value, SEALED } from './syntax';
 
 /**
  * What a PDF's objects make (ISO 32000-1 sections 7.7 and 12): the catalog, the page tree, the document information,
@@ -223,7 +223,10 @@ export function readDocument(file: PdfFile): PdfDocument {
     const richMedia: { where: string; when: string; plays: string[] }[] = [];
 
     const catalog = r.dict(file.trailer.get('Root'));
-    if (!catalog)
+    // A catalog in an object stream that's still encrypted isn't missing.
+    if (!catalog && r.sealedObjects) {
+        if (!file.trailer.has('Root')) warnings.push('Its trailer has no /Root: a reader has no document to show.');
+    } else if (!catalog)
         warnings.push(file.trailer.has('Root') ? 'Its trailer’s /Root doesn’t lead to a catalog: a reader has no document to show.' : 'Its trailer has no /Root: a reader has no document to show.');
     else if (catalog.name('Type') !== 'Catalog') warnings.push(`Its /Root is a ${catalog.name('Type') ?? 'dictionary with no /Type'}, not a catalog.`);
 
@@ -298,7 +301,8 @@ export function readDocument(file: PdfFile): PdfDocument {
             else if (v instanceof Dict) for (const e of v.entries) if (e.value instanceof Ref || e.value instanceof Dict || e.value instanceof Stream || Array.isArray(e.value)) pending.push(e.value);
         }
     }
-    const unreferenced = [...current.values()].filter((o) => !reached.has(o.num) && !byPlace(o)).sort((a, b) => a.num - b.num);
+    // While some objects are encrypted, nobody can say what they refer to.
+    const unreferenced = r.sealedObjects ? [] : [...current.values()].filter((o) => !reached.has(o.num) && !byPlace(o)).sort((a, b) => a.num - b.num);
 
     // The document.
     if (catalog) {
@@ -366,7 +370,7 @@ export function readDocument(file: PdfFile): PdfDocument {
             pages.push({ index: pages.length, object: ownerOf(v) ?? -1, dict: node, resources: here.resources, contents: streams, mediaBox: here.mediaBox, rotate: here.rotate });
         };
         if (root) walk(catalog!.get('Pages'), { resources: null, mediaBox: null, rotate: 0 }, 0);
-        if (claimedPages !== null && claimedPages !== pages.length)
+        if (claimedPages !== null && claimedPages !== pages.length && !r.sealedObjects)
             warnings.push(`Its page tree says it has ${n(claimedPages)} ${claimedPages === 1 ? 'page' : 'pages'}, but ${n(pages.length)} ${pages.length === 1 ? 'is' : 'are'} in it.`);
     }
 
@@ -502,6 +506,7 @@ export function readDocument(file: PdfFile): PdfDocument {
         const decoded = parts
             .filter((s): s is Stream => s !== null)
             .map((s) => r.decode(s, STREAM_LIMIT))
+            .filter((d) => !d.sealed)
             .map((d) => d.data);
         if (decoded.length) {
             const data = new Uint8Array(decoded.reduce((sum, d) => sum + d.length, 0));
@@ -576,17 +581,17 @@ export function readDocument(file: PdfFile): PdfDocument {
         } else {
             const decoded = r.decode(stream, STREAM_LIMIT);
             if (decoded.problem) a.problem = decoded.problem;
-            a.data = decoded.data;
+            a.data = decoded.sealed ? null : decoded.data;
             const params = r.dict(stream.dict.get('Params'));
             const size = r.number(params?.get('Size'));
             a.size = size;
             if (size !== null && size !== decoded.data.length && !decoded.problem) a.problem = `it’s ${n(decoded.data.length)} bytes, not the ${n(size)} its /Params say`;
             const sum = r.get(params?.get('CheckSum'));
-            if (sum instanceof Str && sum.bytes.length === 16 && !decoded.problem) {
+            if (sum instanceof Str && sum.sealed === undefined && sum.bytes.length === 16 && !decoded.problem) {
                 const actual = md5(decoded.data);
                 if (!actual.every((b, i) => b === sum.bytes[i])) a.problem = 'its MD5 isn’t the checksum its /Params give: it was changed after it was attached, or is damaged';
             }
-            const sig = signature(decoded.data);
+            const sig = decoded.sealed ? null : signature(decoded.data);
             if (sig?.runs) a.runs = sig.name;
         }
         attachments.push(a);
@@ -629,7 +634,10 @@ export function readDocument(file: PdfFile): PdfDocument {
                 if (js === undefined && type === 'Rendition') break;
                 let code = '';
                 if (js instanceof Str) code = textString(js.bytes);
-                else if (js instanceof Stream) code = textString(r.decode(js, STREAM_LIMIT).data);
+                else if (js instanceof Stream) {
+                    const decoded = r.decode(js, STREAM_LIMIT);
+                    code = decoded.sealed ? SEALED : textString(decoded.data);
+                }
                 scripts.push({ label: trigger ?? 'not run by anything in the document', trigger, code, object });
                 detail = code ? `JavaScript: ${first(code)}` : 'JavaScript, with no code';
                 danger = trigger !== null && code.trim().length > 0;
@@ -737,6 +745,7 @@ export function readDocument(file: PdfFile): PdfDocument {
     const infoDict = r.dict(file.trailer.get('Info'));
     for (const e of infoDict?.entries ?? []) {
         const v = r.get(e.value);
+        if (v instanceof Str && v.sealed !== undefined) continue;
         const text = v instanceof Str ? textString(v.bytes) : v instanceof Name ? v.value : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
         if (!text) continue;
         info.push([e.key, /Date$/.test(e.key) ? (dateString(text) ?? text) : text]);

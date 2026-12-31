@@ -170,6 +170,10 @@ export class Resolver {
     /** Makes a stream's string and stream decryption work: set once the security handler is known. */
     decryptString?: (s: Str, num: number, gen: number) => void;
     decryptStream?: (raw: Uint8Array, num: number, gen: number, stream: Stream, filters: FilterSpec[]) => { data: Uint8Array; filters: FilterSpec[] } | null;
+    /** Whether a stream is encrypted with no key to decrypt it: set when no password opened the file. */
+    sealed?: (stream: Stream) => boolean;
+    /** An object stream is, so there are objects that can't be read. */
+    sealedObjects = false;
 
     constructor(
         readonly file: PdfFile,
@@ -251,6 +255,7 @@ export class Resolver {
         let filters = this.filters(stream.dict);
         let raw = stream.raw;
         const owner = this.owners.get(stream);
+        if (owner && this.sealed?.(stream)) return { data: raw, applied: [], problem: 'it’s encrypted', sealed: true };
         if (owner && this.decryptStream) {
             const out = this.decryptStream(raw, owner.num, owner.gen, stream, filters);
             if (out) ({ data: raw, filters } = out);
@@ -305,6 +310,10 @@ export class Resolver {
         this.resolving.add(num);
         try {
             const decoded = this.decode(stream, 1 << 28);
+            if (decoded.sealed) {
+                this.sealedObjects = true;
+                return result;
+            }
             if (decoded.problem || decoded.image) {
                 result.problem = `object stream ${num} can’t be decoded: ${decoded.problem ?? 'it holds a picture'}`;
                 return result;
@@ -631,7 +640,7 @@ function walk(file: PdfFile, lengthOf: (v: Value | undefined) => number | null, 
                     streamProblems++;
                     if (streamExamples.length < 3) streamExamples.push(`object ${object.num}: ${object.stream.problem}`);
                 }
-                const end = Math.max(object.end, object.valueAt + 1);
+                const end = Math.min(data.length, Math.max(object.end, object.valueAt + 1));
                 object.end = trailingWhite(end);
                 found(object);
                 pieces.push({ kind: 'object', object });

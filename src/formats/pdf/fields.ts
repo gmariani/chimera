@@ -165,6 +165,7 @@ function words(v: Value, info: KeyInfo | undefined, ctx: FieldContext): string {
     }
     if (v instanceof Name) return info?.values?.[v.value] ?? String(v);
     if (v instanceof Str) {
+        if (v.sealed !== undefined) return stringText(v);
         if (info?.as === 'date') return dateString(textString(v.bytes)) ?? stringText(v);
         if (info?.as === 'bytes') return `${n(v.bytes.length)} bytes: ${hexOf(v.bytes)}`;
         return stringText(v);

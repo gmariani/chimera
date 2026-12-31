@@ -253,7 +253,7 @@ export function pageText(r: Resolver, page: Page): PageText {
                     if (!form || form.dict.name('Subtype') !== 'Form' || forms.has(form)) break;
                     const matrix = r.array(form.dict.get('Matrix')).map((x) => r.number(x) ?? 0);
                     const decoded = r.decode(form, STREAM_LIMIT);
-                    if (decoded.problem && !decoded.data.length) break;
+                    if (decoded.sealed || (decoded.problem && !decoded.data.length)) break;
                     forms.add(form);
                     run(decoded.data, r.dict(form.dict.get('Resources')) ?? resources, times(matrix.length === 6 ? (matrix as Matrix) : IDENTITY, gs.ctm), depth + 1, forms);
                     forms.delete(form);
@@ -300,6 +300,7 @@ export function pageText(r: Resolver, page: Page): PageText {
     let total = 0;
     for (const stream of page.contents) {
         const decoded = r.decode(stream, STREAM_LIMIT);
+        if (decoded.sealed) continue;
         if (decoded.problem) problem ??= `its content can’t all be decoded: ${decoded.problem}`;
         parts.push(decoded.data);
         total += decoded.data.length + 1;

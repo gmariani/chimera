@@ -42,7 +42,13 @@ export class Str {
         readonly at = -1,
         readonly end = -1
     ) {}
+
+    /** How many bytes are encrypted, when there's no password to decrypt them with: `bytes` only says that they are. */
+    sealed?: number;
 }
+
+/** What stands in for a string's text while it's encrypted. */
+export const SEALED = '(encrypted)';
 
 export interface DictEntry {
     key: string;
@@ -470,6 +476,7 @@ function describe(v: Value | undefined, room: number): string {
 
 /** A string as a person would read it: text in quotes, or its bytes in hex when it isn't text. */
 export function stringText(s: Str): string {
+    if (s.sealed !== undefined) return `encrypted, ${s.sealed.toLocaleString('en-US')} ${s.sealed === 1 ? 'byte' : 'bytes'}`;
     const text = textString(s.bytes);
     // eslint-disable-next-line no-control-regex
     if (!/[\u0000-\u0008\u000b\u000e-\u001f�]/.test(text)) return JSON.stringify(text);
@@ -498,6 +505,18 @@ export function textString(bytes: Uint8Array): string {
     let s = '';
     for (const b of bytes) s += String.fromCharCode(PDF_DOC[b] ?? b);
     return s;
+}
+
+/** Text in PDFDocEncoding, or null when it has a character that isn't in it. */
+export function pdfDocBytes(text: string): Uint8Array | null {
+    const out: number[] = [];
+    for (const c of text) {
+        const at = c.codePointAt(0)!;
+        const special = Object.keys(PDF_DOC).find((k) => PDF_DOC[Number(k)] === at);
+        if (special === undefined && (at > 0xff || PDF_DOC[at] !== undefined)) return null;
+        out.push(special === undefined ? at : Number(special));
+    }
+    return Uint8Array.from(out);
 }
 
 /** A date (section 7.9.4): D:YYYYMMDDHHmmSSOHH'mm, any part after the year left out. As "2024-05-01 12:00:00 +02:00", or null when it isn't one. */

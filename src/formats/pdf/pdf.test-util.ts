@@ -26,7 +26,10 @@ export interface PdfOptions {
     xrefStream?: number;
     /** Objects to pack in an object stream with this number (they mustn't be streams). */
     objectStream?: { num: number; objects: number[] };
-    encrypt?: 'rc4' | 'aes256';
+    /** RC4 (revision 3, 128-bit), AES-128 (revision 4) or AES-256 (revision 6). */
+    encrypt?: 'rc4' | 'aes128' | 'aes256';
+    /** The user's password, as the bytes it's hashed as; empty when it isn't given. */
+    password?: Uint8Array;
     /** Bytes put in front of the header. */
     prefix?: Uint8Array;
 }
@@ -131,20 +134,21 @@ interface Crypt {
     stream(data: Uint8Array, num: number, gen: number): Uint8Array;
 }
 
-function security(kind: 'rc4' | 'aes256'): Crypt {
+function security(kind: 'rc4' | 'aes128' | 'aes256', user: Uint8Array = new Uint8Array(0)): Crypt {
     const p = new Uint8Array(4);
     new DataView(p.buffer).setInt32(0, PERMISSIONS, true);
-    if (kind === 'rc4') {
-        // Revision 3, 128 bits: /O from the owner's password (Algorithm 3), the key and /U from the empty user's (Algorithms 2 and 5).
+    if (kind !== 'aes256') {
+        // Revisions 3 and 4, 128 bits: /O from the owner's password (Algorithm 3), the key and /U from the user's (Algorithms 2 and 5).
+        const padded = concat(user, PAD).slice(0, 32);
         let h = md5(concat(enc.encode(OWNER_PASSWORD), PAD.subarray(0, 32 - OWNER_PASSWORD.length)));
         for (let i = 0; i < 50; i++) h = md5(h);
-        let o: Uint8Array = PAD.slice();
+        let o: Uint8Array = padded.slice();
         for (let i = 0; i <= 19; i++)
             o = rc4(
                 h.map((b) => b ^ i),
                 o
             );
-        let key = md5(concat(PAD, o, p, FILE_ID));
+        let key = md5(concat(padded, o, p, FILE_ID));
         for (let i = 0; i < 50; i++) key = md5(key);
         let u: Uint8Array = md5(concat(PAD, FILE_ID));
         for (let i = 0; i <= 19; i++)
@@ -154,6 +158,19 @@ function security(kind: 'rc4' | 'aes256'): Crypt {
             );
         const objectKey = (num: number, gen: number) => md5(concat(key, Uint8Array.of(num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, gen >> 8))).subarray(0, 16);
         const both = (data: Uint8Array, num: number, gen: number) => rc4(objectKey(num, gen), data);
+        if (kind === 'aes128') {
+            const salted = (num: number, gen: number) => md5(concat(key, Uint8Array.of(num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, gen >> 8, 0x73, 0x41, 0x6c, 0x54)));
+            const aes = (data: Uint8Array, num: number, gen: number) => {
+                const iv = Uint8Array.from({ length: 16 }, (_, i) => (num * 17 + i * 3) & 0xff);
+                const pad = 16 - (data.length % 16);
+                return concat(iv, aesCbcEncrypt(salted(num, gen), iv, concat(data, new Uint8Array(pad).fill(pad))));
+            };
+            return {
+                dict: `<< /Filter /Standard /V 4 /R 4 /P ${PERMISSIONS} /O <${hex(o)}> /U <${hex(concat(u, new Uint8Array(16)))}> /CF << /StdCF << /CFM /AESV2 /AuthEvent /DocOpen /Length 16 >> >> /StmF /StdCF /StrF /StdCF >>`,
+                string: aes,
+                stream: aes,
+            };
+        }
         return { dict: `<< /Filter /Standard /V 2 /R 3 /Length 128 /P ${PERMISSIONS} /O <${hex(o)}> /U <${hex(concat(u, new Uint8Array(16)))}> >>`, string: both, stream: both };
     }
     // Revision 6, AES-256 (Algorithms 8, 9 and 10), with salts and a key fixed here so the file comes out the same each time.
@@ -162,8 +179,8 @@ function security(kind: 'rc4' | 'aes256'): Crypt {
     const [uv, uk, ov, ok] = [0, 8, 16, 24].map((at) => salts.subarray(at, at + 8));
     const empty = new Uint8Array(0);
     const zero = new Uint8Array(16);
-    const u = concat(hash6(empty, uv, empty), uv, uk);
-    const ue = aesCbcEncrypt(hash6(empty, uk, empty), zero, fileKey);
+    const u = concat(hash6(user, uv, empty), uv, uk);
+    const ue = aesCbcEncrypt(hash6(user, uk, empty), zero, fileKey);
     const owner = enc.encode(OWNER_PASSWORD);
     const o = concat(hash6(owner, ov, u), ov, ok);
     const oe = aesCbcEncrypt(hash6(owner, ok, u), zero, fileKey);
@@ -231,7 +248,7 @@ export function buildPdf(objects: PdfObject[], options: PdfOptions): Uint8Array 
     const version = options.version ?? '1.7';
     const prefix = options.prefix ?? new Uint8Array(0);
     const header = concat(prefix, latin1(`%PDF-${version}\n%\xe2\xe3\xcf\xd3\n`));
-    const crypt = options.encrypt ? security(options.encrypt) : null;
+    const crypt = options.encrypt ? security(options.encrypt, options.password) : null;
     let list = [...objects];
     let trailer = options.trailer;
     const encryptNum = crypt ? Math.max(...objects.map((o) => o.num), options.objectStream?.num ?? 0, options.xrefStream ?? 0) + 1 : 0;
