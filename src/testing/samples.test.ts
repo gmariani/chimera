@@ -14,7 +14,8 @@ describe('generated samples', () => {
         const r = await inspect(sample.data, { name: sample.name, names: [] });
         expect(r.format.id).toBe(sample.format);
         expect(r.parsed.warnings).toEqual(sample.warnings ?? []);
-        expect(r.checks.filter((c) => c.level !== 'info')).toEqual([]);
+        expect(r.parsed.alerts ?? []).toEqual(sample.alerts ?? []);
+        expect(r.checks.filter((c) => c.level !== 'info' && !sample.alerts?.includes(c.text))).toEqual([]);
     });
 
     // The committed files are what the generator makes today (npm run samples writes them again).

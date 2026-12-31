@@ -20,6 +20,8 @@ function css(style: DocumentStyle | undefined): CSSProperties {
         textDecorationLine: [style.underline && 'underline', style.strike && 'line-through'].filter(Boolean).join(' ') || 'none',
         textDecorationStyle: style.underline === 'dotted' ? 'dotted' : style.underline === 'double' ? 'double' : undefined,
         color: style.color,
+        background: style.back,
+        ...(style.raise ? { verticalAlign: style.raise === 'up' ? 'super' : 'sub', fontSize: style.size ? `${style.size * 0.65}pt` : '0.65em' } : {}),
     };
 }
 
@@ -167,7 +169,7 @@ function Table({ table, preview, go }: { table: Extract<DocumentBlock, { kind: '
     const size = (v: number) => (table.relative ? `${(Math.max(0, v) / total) * 100}%` : `${Math.max(0, v)}pt`);
     const columns = table.columns.length || Math.max(1, ...table.rows.map((r) => r.length));
     return (
-        <table className='doc-table' style={{ marginLeft: table.columns[0] ? size(table.columns[0].gap) : undefined, width: table.relative ? '100%' : undefined }}>
+        <table className={`doc-table${table.lines ? ' has-lines' : ''}`} style={{ marginLeft: table.columns[0] ? size(table.columns[0].gap) : undefined, width: table.relative ? '100%' : undefined }}>
             <colgroup>
                 {Array.from({ length: columns }, (_, i) => (
                     <col key={i} style={{ width: table.columns[i] ? size(table.columns[i].width + (table.columns[i + 1]?.gap ?? 0)) : undefined }} />
@@ -176,11 +178,13 @@ function Table({ table, preview, go }: { table: Extract<DocumentBlock, { kind: '
             <tbody>
                 {table.rows.map((row, r) => (
                     <tr key={r}>
-                        {Array.from({ length: columns }, (_, c) => (
-                            <td key={c} style={{ paddingRight: table.columns[c + 1] ? size(table.columns[c + 1].gap) : 0 }}>
-                                {(row[c] ?? []).map((p, i) => (
-                                    <Paragraph key={i} paragraph={p} preview={preview} go={go} />
-                                ))}
+                        {Array.from({ length: table.spans ? row.length : columns }, (_, c) => (
+                            <td
+                                key={c}
+                                colSpan={table.spans?.[r]?.[c]?.[0]}
+                                rowSpan={table.spans?.[r]?.[c]?.[1]}
+                                style={{ background: table.fills?.[r]?.[c], ...(table.lines ? {} : { paddingRight: table.columns[c + 1] ? size(table.columns[c + 1].gap) : 0 }) }}>
+                                <Blocks blocks={row[c] ?? []} preview={preview} go={go} />
                             </td>
                         ))}
                     </tr>
@@ -219,6 +223,7 @@ function Paragraph({ paragraph: p, preview, go }: { paragraph: DocumentParagraph
     const line = b ? `${b.double ? 3 : b.thick ? 2 : 1}px ${b.double ? 'double' : 'solid'} currentColor` : undefined;
     const style: CSSProperties = {
         textAlign: p.align,
+        background: p.background,
         marginTop: p.spaceBefore ? `${p.spaceBefore}pt` : undefined,
         marginBottom: p.spaceAfter ? `${p.spaceAfter}pt` : undefined,
         lineHeight: p.lineSpacing && p.lineSpacing < 0 ? `${-p.lineSpacing}pt` : undefined,

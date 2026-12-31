@@ -394,6 +394,8 @@ export interface DocumentParagraph {
     /** From the left indent, for the first line: negative hangs it out. */
     indentFirst?: number;
     tabs?: { at: number; align: 'left' | 'right' | 'center' }[];
+    /** A CSS color behind it. */
+    background?: string;
     border?: { top: boolean; left: boolean; bottom: boolean; right: boolean; thick: boolean; double: boolean };
 }
 
@@ -402,8 +404,14 @@ export interface DocumentTable {
     /** Each column's width and the gap before it; in points, or in shares of the page's width when `relative`. */
     columns: { width: number; gap: number }[];
     relative: boolean;
-    /** Each row's cells, each cell's paragraphs. */
-    rows: DocumentParagraph[][][];
+    /** Each row's cells, each cell's paragraphs, and tables inside it. */
+    rows: DocumentBlock[][][];
+    /** For each of those cells, how many columns and rows it covers, when any covers more than one. Cells it covers aren't in `rows`. */
+    spans?: [across: number, down: number][][];
+    /** Lines around its cells. */
+    lines?: boolean;
+    /** The color behind each of those cells, as CSS has it; none for the page's. */
+    fills?: (string | undefined)[][];
 }
 
 export type DocumentRun =
@@ -433,6 +441,10 @@ export interface DocumentStyle {
     italic?: boolean;
     underline?: 'single' | 'double' | 'dotted';
     strike?: boolean;
+    /** Smaller, above the line or below it: a footnote's number, H₂O's 2. */
+    raise?: 'up' | 'down';
+    /** A CSS color behind the text: a highlighter's. */
+    back?: string;
     /** A CSS color. */
     color?: string;
 }

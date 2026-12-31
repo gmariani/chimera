@@ -126,6 +126,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `archive.zip` | ZIP archive: stored, Deflate and DCL-imploded files, a folder, a name in UTF-8, sizes in a descriptor, a comment | 879 bytes |
 | `archive-zip64.zip` | ZIP archive with ZIP64’s end record, locator, and header offsets in ZIP64 extra fields | 1,005 bytes |
 | `archive-extras.zip` | ZIP archive with extra fields: Unix times and owners, Windows times, a name in UTF-8, Android’s alignment; and a symbolic link | 736 bytes |
+| `document.docx` | Word document: styles, a two-level list, a table with merged cells, a picture, a link, a footnote, a header, a comment, a tracked change, hidden text | 24,247 bytes |
+| `macros.docm` | Word document with macros, and a template, a DDE field and an object that reach outside it (to addresses that lead nowhere) | 8,748 bytes |
 | `drawing.shg` | Windows Help picture: a metafile, with a hotspot that opens a popup | 728 bytes |
 | `help.hlp` | Windows Help file (Windows 3.1): two topics, one with a table in its non-scrolling band, two fonts, phrase-compressed and LZ77, indexes, a window, a picture with a hotspot | 5,147 bytes |
 | `patch.rtp` | RTPatch patch, laid out as Counterstrike’s: a file added, one deleted, and one changed by a program using every operation | 355 bytes |

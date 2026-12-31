@@ -31,6 +31,7 @@ import {
     STRENGTHS,
 } from './zip-fields';
 import { sniffZip } from './zip-sniff';
+import { readOffice } from './ooxml';
 import { stepBudget } from '../core/steps';
 import { spriteSequence } from './meg/sprite-sequence';
 
@@ -459,7 +460,7 @@ const parser: FormatParser = {
         }
         if (disagree.length)
             warnings.push(
-                `${plural(disagree.length, 'file')}’ own headers disagree with the directory, so programs that read one or the other see different files: ${disagree.slice(0, 3).join('; ')}${disagree.length > 3 ? `; and ${disagree.length - 3} more` : ''}.`
+                `${plural(disagree.length, 'file')}${disagree.length === 1 ? '’s' : '’'} own headers disagree with the directory, so programs that read one or the other see different files: ${disagree.slice(0, 3).join('; ')}${disagree.length > 3 ? `; and ${disagree.length - 3} more` : ''}.`
             );
         if (counts.crc)
             warnings.push(`${plural(counts.crc, 'file')} ${counts.crc === 1 ? 'doesn’t' : 'don’t'} match ${counts.crc === 1 ? 'its' : 'their'} CRC: damaged, or changed after the archive was made.`);
@@ -558,18 +559,18 @@ const parser: FormatParser = {
         const has = (file: string) => items.some((x) => x.name === file);
         // Apps signed as .jar files are have a META-INF/MANIFEST.MF too. The SDK's android.jar has an app's manifest, but
         // Java's classes: an app has them as .dex.
-        const kind =
-            has('AndroidManifest.xml') && !items.some((x) => x.name.endsWith('.class'))
-                ? has('classes.jar')
-                    ? 'Android library (.aar)'
-                    : 'Android app (.apk)'
-                : has('META-INF/MANIFEST.MF')
-                  ? 'Java archive (.jar)'
-                  : has('[Content_Types].xml')
-                    ? 'Office document (Office Open XML)'
-                    : items[0]?.name === 'mimetype'
-                      ? `OpenDocument or EPUB (${new TextDecoder().decode(entries.find((e) => e.name === 'mimetype')?.data.subarray(0, 80) ?? new Uint8Array(0)) || 'its type unread'})`
-                      : '';
+        const office = has('[Content_Types].xml') ? readOffice(entries, context) : null;
+        const kind = office
+            ? office.kind
+            : has('AndroidManifest.xml') && !items.some((x) => x.name.endsWith('.class'))
+              ? has('classes.jar')
+                  ? 'Android library (.aar)'
+                  : 'Android app (.apk)'
+              : has('META-INF/MANIFEST.MF')
+                ? 'Java archive (.jar)'
+                : items[0]?.name === 'mimetype'
+                  ? `OpenDocument or EPUB (${new TextDecoder().decode(entries.find((e) => e.name === 'mimetype')?.data.subarray(0, 80) ?? new Uint8Array(0)) || 'its type unread'})`
+                  : '';
         // A sprite's frames (the Remastered Collection's TGAs and their placements): played as the animation they are.
         const sequence = spriteSequence(entries);
         if (sequence) warnings.push(...sequence.warnings);
@@ -590,9 +591,16 @@ const parser: FormatParser = {
             groups: ['Files'],
             rows,
         };
+        if (office) {
+            warnings.push(...office.warnings);
+            for (const r of rows) r.cells.note ||= office.notes.get(r.cells.name) ?? '';
+            for (const f of fileFields.fields) if (office.notes.has(f.name)) f.note = `One file: ${office.notes.get(f.name)}. Its header, then its data.`;
+        }
+        const views = [...(office?.items ?? []), ...(sequence ? [{ title: 'Animation', preview: sequence.preview }] : [])];
         return {
-            title: 'ZIP archive',
+            title: office?.title ?? 'ZIP archive',
             summary: [
+                ...(office?.summary ?? []),
                 ...(kind ? [['Kind', kind] as [string, string]] : []),
                 ['Files', `${items.filter((x) => !x.name.endsWith('/')).length.toLocaleString('en-US')}, ${bytesLabel(items.reduce((n, x) => n + x.size, 0))} unpacked`],
                 ['Compression', methods.join(', ') || 'none'],
@@ -607,16 +615,9 @@ const parser: FormatParser = {
                 ...(sequence ? [sequence.summary] : []),
             ],
             fields: fillGaps(data, fields, 0, end, 'Not pointed to').map(explained),
-            preview: sequence
-                ? {
-                      kind: 'stack',
-                      items: [
-                          { title: 'Animation', preview: sequence.preview },
-                          { title: 'Files', preview: files },
-                      ],
-                  }
-                : files,
-            entries,
+            preview: views.length ? { kind: 'stack', items: [...views, { title: 'Files', preview: files }] } : files,
+            entries: [...(office?.entries ?? []), ...entries],
+            ...(office?.alerts.length ? { alerts: office.alerts } : {}),
             end: Math.max(end, directoryEnd),
             warnings,
         };

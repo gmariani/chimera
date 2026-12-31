@@ -1,17 +1,15 @@
 import { bytesLabel, field } from '../../core/bytes';
 import type { DocumentLink, DocumentPicture, Entry, Field, FormatParser, Parsed, Preview, TableRow } from '../../core/types';
-import bmp from '../bmp';
 import { decoder } from '../cfb/properties';
 import { CHARSETS } from '../charsets';
 import { dibToBmp } from '../dib';
-import jpeg from '../jpeg';
-import png from '../png';
 import { DocumentBuilder, plainChar, plainPara, type CharFormat, type Font, type ParaFormat } from './document';
 import { compoundClass, linkedUrl, readOle1, readPackage, RUNS } from './ole1';
 import { sniffRtf } from './sniff';
 import { outline } from './outline';
 import { isSymbolFont, symbolText } from '../metafile/symbols';
 import { MetafileDrawer } from '../metafile/inside';
+import { decodePicture } from '../pictures';
 import { WORDS } from './words';
 
 /**
@@ -1018,16 +1016,8 @@ function drawPicture(p: Picture, drawer: MetafileDrawer): DocumentPicture | null
         const drawing = drawer.draw(bytes.slice());
         return drawing && { ...(shown ?? { width: drawing.width, height: drawing.height }), drawing, about, hotspots: [] };
     }
-    const reader = kind === 'PNG' ? png : kind === 'JPEG' ? jpeg : kind === 'DIB' ? bmp : null;
-    if (!reader || !drawer.open) return null;
-    try {
-        const r = reader.parse(kind === 'DIB' ? dibToBmp(bytes) : bytes.slice(), { name: 'picture', names: [] });
-        const drawn = r.preview?.kind === 'stack' ? r.preview.items.find((i) => i.preview.kind === 'picture')?.preview : r.preview;
-        if (drawn?.kind === 'picture' && drawer.spend(drawn.width * drawn.height)) return { width: drawn.width, height: drawn.height, rgba: drawn.rgba, shown, about, hotspots: [] };
-    } catch {
-        // Said in words instead.
-    }
-    return null;
+    const picture = decodePicture(kind === 'DIB' ? dibToBmp(bytes) : bytes.slice(), drawer);
+    return picture && { ...picture, shown, about, hotspots: [] };
 }
 
 export default parser;

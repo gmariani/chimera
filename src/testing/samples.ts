@@ -31,6 +31,8 @@ export interface Sample {
     data: Uint8Array;
     /** The warnings it's made to give (a document with macros warns that it has them); none unless it says. */
     warnings?: string[];
+    /** The alerts it's made to give, the same way. */
+    alerts?: string[];
 }
 
 const enc = new TextEncoder();
@@ -3002,9 +3004,9 @@ export function zipArchive(files: ZipFile[], { comment = '', prefix = [], zip64 
             ...u16(name.length),
             ...u16(f.extra?.length ?? 0),
             ...name,
-            ...(f.extra ?? []),
-            ...packed
+            ...(f.extra ?? [])
         );
+        for (const b of packed) local.push(b);
         if (f.descriptor) local.push(...text('PK\x07\x08'), ...u32(crc), ...u32(packed.length), ...u32(f.data.length));
         const extra = [...(zip64 ? [...u16(1), ...u16(8), ...u32(at), ...u32(0)] : []), ...(f.directoryExtra ?? [])];
         central.push(
@@ -3070,6 +3072,163 @@ export function zipSample(options: { comment?: string; prefix?: number[]; zip64?
         ],
         options
     );
+}
+
+const OOXML = 'http://schemas.openxmlformats.org';
+/** An Office Open XML package: `parts` by name, each with its type when it isn't plain XML or relationships, and what each part uses. */
+export function officePackage(
+    parts: { name: string; type?: string; data: string | Uint8Array }[],
+    related: Record<string, { type: string; target: string; external?: boolean }[]>,
+    method: 0 | 8 = 8
+): Uint8Array {
+    const enc = new TextEncoder();
+    const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
+    const types = parts.filter((p) => p.type).map((p) => `<Override PartName="/${p.name}" ContentType="${p.type}"/>`);
+    const files: ZipFile[] = [
+        {
+            name: '[Content_Types].xml',
+            data: enc.encode(
+                `${head}<Types xmlns="${OOXML}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>${types.join('')}</Types>`
+            ),
+            method,
+        },
+    ];
+    for (const [source, list] of Object.entries(related)) {
+        const at = source.lastIndexOf('/') + 1;
+        const lines = list.map(
+            (r, i) =>
+                `<Relationship Id="rId${i + 1}" Type="${r.type.includes('/') ? r.type : `${OOXML}/officeDocument/2006/relationships/${r.type}`}" Target="${r.target}"${r.external ? ' TargetMode="External"' : ''}/>`
+        );
+        files.push({
+            name: `${source.slice(0, at)}_rels/${source.slice(at)}.rels`,
+            data: enc.encode(`${head}<Relationships xmlns="${OOXML}/package/2006/relationships">${lines.join('')}</Relationships>`),
+            method,
+        });
+    }
+    for (const p of parts) files.push({ name: p.name, data: typeof p.data === 'string' ? enc.encode(head + p.data) : p.data, method });
+    return zipArchive(files);
+}
+
+const WORD_TYPES = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
+export interface WordSample {
+    /** What's in w:body. */
+    body: string;
+    /** Parts the document uses, by what for: their XML, or their bytes. */
+    parts?: { rel: string; name: string; data: string | Uint8Array; type?: string }[];
+    /** Places outside it, after those. */
+    outside?: { rel: string; target: string }[];
+    /** Its main part's type, when it isn't a plain document's. */
+    type?: string;
+    core?: string;
+    /** What its parts use themselves, by the part. */
+    more?: Parameters<typeof officePackage>[1];
+}
+/** A Word document around `body`: its parts are rId1 on, in order, then what's outside it. */
+export function wordDocument({ body, parts = [], outside = [], type = `${WORD_TYPES}document.main+xml`, core = '', more = {} }: WordSample): Uint8Array {
+    const spaces = `xmlns:w="${OOXML}/wordprocessingml/2006/main" xmlns:r="${OOXML}/officeDocument/2006/relationships"`;
+    const kinds: Record<string, string> = Object.fromEntries(['styles', 'numbering', 'footnotes', 'endnotes', 'comments', 'header', 'footer', 'settings'].map((k) => [k, `${WORD_TYPES}${k}+xml`]));
+    return officePackage(
+        [
+            {
+                name: 'docProps/core.xml',
+                type: 'application/vnd.openxmlformats-package.core-properties+xml',
+                data: `<cp:coreProperties xmlns:cp="${OOXML}/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">${core}</cp:coreProperties>`,
+            },
+            {
+                name: 'word/document.xml',
+                type,
+                data: `<w:document ${spaces} xmlns:wp="${OOXML}/drawingml/2006/wordprocessingDrawing" xmlns:a="${OOXML}/drawingml/2006/main" xmlns:pic="${OOXML}/drawingml/2006/picture"><w:body>${body}</w:body></w:document>`,
+            },
+            ...parts.map((p) => ({ name: `word/${p.name}`, type: p.type ?? kinds[p.rel], data: typeof p.data === 'string' ? p.data.replace(/^<w:\w+/, (tag) => `${tag} ${spaces}`) : p.data })),
+        ],
+        {
+            '': [
+                { type: 'officeDocument', target: 'word/document.xml' },
+                { type: `${OOXML}/package/2006/relationships/metadata/core-properties`, target: 'docProps/core.xml' },
+            ],
+            'word/document.xml': [...parts.map((p) => ({ type: p.rel, target: p.name })), ...outside.map((o) => ({ type: o.rel, target: o.target, external: true }))],
+            ...more,
+        }
+    );
+}
+
+const wordRun = (s: string, look = '') => `<w:r>${look ? `<w:rPr>${look}</w:rPr>` : ''}<w:t xml:space="preserve">${s}</w:t></w:r>`;
+const wordPara = (inside: string, look = '') => `<w:p>${look ? `<w:pPr>${look}</w:pPr>` : ''}${inside}</w:p>`;
+
+/** The sample Word document: styles, a list, a table with merged cells, a picture, a link, a footnote, a header, a comment, a tracked change and hidden text. */
+export function wordSample(): Uint8Array {
+    const level = (at: number, format: string, pattern: string) =>
+        `<w:lvl w:ilvl="${at}"><w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${pattern}"/><w:pPr><w:ind w:left="${720 * (at + 1)}" w:hanging="360"/></w:pPr></w:lvl>`;
+    const item = (at: number, s: string) => wordPara(wordRun(s), `<w:numPr><w:ilvl w:val="${at}"/><w:numId w:val="1"/></w:numPr>`);
+    const cell = (inside: string, look = '') => `<w:tc><w:tcPr><w:tcW w:w="2880" w:type="dxa"/>${look}</w:tcPr>${inside}</w:tc>`;
+    const edge = (side: string) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`;
+    const by = 'w:author="Chimera" w:date="2026-12-30T12:00:00Z"';
+    return wordDocument({
+        core: '<dc:title>A sample document</dc:title><dc:creator>Chimera</dc:creator><dcterms:created>2026-12-30T12:00:00Z</dcterms:created>',
+        body: [
+            wordPara(wordRun('A sample document'), '<w:pStyle w:val="Heading1"/>'),
+            wordPara(
+                `${wordRun('Plain, ')}${wordRun('bold', '<w:b/>')}${wordRun(', ')}${wordRun('italic', '<w:i/>')}${wordRun(' and ')}${wordRun('red', '<w:color w:val="C00000"/>')}${wordRun(' text, and a ')}<w:hyperlink r:id="rId7">${wordRun('link', '<w:color w:val="0563C1"/><w:u w:val="single"/>')}</w:hyperlink>${wordRun('.')}<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>`
+            ),
+            item(0, 'First'),
+            item(1, 'Inside the first'),
+            item(1, 'Also inside'),
+            item(0, 'Second'),
+            `<w:tbl><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(edge).join('')}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/></w:tblGrid>`,
+            `<w:tr>${cell(wordPara(wordRun('Two rows')), '<w:vMerge w:val="restart"/>')}${cell(wordPara(wordRun('Two columns')), '<w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/>')}</w:tr>`,
+            `<w:tr>${cell(wordPara(''), '<w:vMerge/>')}${cell(wordPara(wordRun('One')))}${cell(wordPara(wordRun('Two')))}</w:tr></w:tbl>`,
+            wordPara(
+                `<w:r><w:drawing><wp:inline><wp:extent cx="609600" cy="609600"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="${OOXML}/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId6"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="609600" cy="609600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+            ),
+            wordPara(
+                `${wordRun('Changed: ')}<w:del w:id="1" ${by}><w:r><w:delText>the old words</w:delText></w:r></w:del><w:ins w:id="2" ${by}>${wordRun('the new words')}</w:ins>${wordRun('.')}${wordRun(' Not meant to be seen.', '<w:vanish/>')}<w:r><w:commentReference w:id="0"/></w:r>`
+            ),
+            '<w:sectPr><w:headerReference w:type="default" r:id="rId4"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>',
+        ].join(''),
+        parts: [
+            {
+                rel: 'styles',
+                name: 'styles.xml',
+                data: '<w:styles><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:color w:val="2F5496"/><w:sz w:val="32"/></w:rPr></w:style></w:styles>',
+            },
+            {
+                rel: 'numbering',
+                name: 'numbering.xml',
+                data: `<w:numbering><w:abstractNum w:abstractNumId="0">${level(0, 'decimal', '%1.')}${level(1, 'lowerLetter', '%1.%2)')}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+            },
+            {
+                rel: 'footnotes',
+                name: 'footnotes.xml',
+                data: `<w:footnotes><w:footnote w:type="separator" w:id="-1">${wordPara('<w:r><w:separator/></w:r>')}</w:footnote><w:footnote w:id="1">${wordPara(`<w:r><w:footnoteRef/></w:r>${wordRun(' At the foot of the page.')}`)}</w:footnote></w:footnotes>`,
+            },
+            { rel: 'header', name: 'header1.xml', data: `<w:hdr>${wordPara(wordRun('Chimera sample'))}</w:hdr>` },
+            { rel: 'comments', name: 'comments.xml', data: `<w:comments><w:comment w:id="0" ${by}>${wordPara(wordRun('Is this right?'))}</w:comment></w:comments>` },
+            { rel: 'image', name: 'media/image1.png', data: png(64, 64, (x, y) => [x * 4, y * 4, 255 - (x + y) * 2]) },
+        ],
+        outside: [{ rel: 'hyperlink', target: 'https://example.com/' }],
+    });
+}
+
+/** A Word document with macros, its template on a web server, a DDE field and an object linked to one: what documents made to attack have. */
+export function wordMacroSample(): Uint8Array {
+    const code = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
+    return wordDocument({
+        type: 'application/vnd.ms-word.document.macroEnabled.main+xml',
+        body: wordPara(
+            `${wordRun('Enable content to see this document.')}${code('begin')}<w:r><w:instrText xml:space="preserve"> DDEAUTO c:\\\\example.exe "" </w:instrText></w:r>${code('separate')}${wordRun('!')}${code('end')}`
+        ),
+        parts: [
+            {
+                rel: 'http://schemas.microsoft.com/office/2006/relationships/vbaProject',
+                name: 'vbaProject.bin',
+                type: 'application/vnd.ms-office.vbaProject',
+                data: compoundFile(vbaProject(VBA_MODULES)),
+            },
+            { rel: 'settings', name: 'settings.xml', data: '<w:settings><w:attachedTemplate r:id="rId1"/></w:settings>' },
+        ],
+        outside: [{ rel: 'oleObject', target: 'http://example.com/page.html!' }],
+        more: { 'word/settings.xml': [{ type: 'attachedTemplate', target: 'http://example.com/template.dotm', external: true }] },
+    });
 }
 
 /** A ZIP with the extra fields programs write: Info-ZIP's times and owners on Unix, Windows' times, a name in UTF-8, Android's alignment; and a symbolic link. */
@@ -6581,6 +6740,26 @@ export function samples(): Sample[] {
             format: 'zip',
             about: 'ZIP archive with extra fields: Unix times and owners, Windows times, a name in UTF-8, Android’s alignment; and a symbolic link',
             data: zipExtrasSample(),
+        },
+        {
+            name: 'document.docx',
+            format: 'zip',
+            about: 'Word document: styles, a two-level list, a table with merged cells, a picture, a link, a footnote, a header, a comment, a tracked change, hidden text',
+            data: wordSample(),
+        },
+        {
+            name: 'macros.docm',
+            format: 'zip',
+            about: 'Word document with macros, and a template, a DDE field and an object that reach outside it (to addresses that lead nowhere)',
+            data: wordMacroSample(),
+            warnings: [
+                'It has macros: “Module1” holds code, which the program that opens it may run, if it’s allowed to. The source is shown under Preview, and under Contents as .bas and .cls files.',
+            ],
+            alerts: [
+                'A field asks another program for data (“DDEAUTO c:\\\\example.exe ""”): Word starts the program it names when the document opens, after asking, and documents used it in 2017 to run commands.',
+                'Its template is on another computer (http://example.com/template.dotm), and Word fetches it when the document opens: a way to bring in macros that aren’t in the file (template injection).',
+                'An object in it is kept on another computer (http://example.com/page.html!), and Word fetches it when it’s shown or updated. An address like that, ending in “!” or starting with “mhtml:”, is how documents made Windows run a web page’s code (CVE-2021-40444, CVE-2022-30190).',
+            ],
         },
         { name: 'drawing.shg', format: 'shg', about: 'Windows Help picture: a metafile, with a hotspot that opens a popup', data: helpDrawing() },
         {

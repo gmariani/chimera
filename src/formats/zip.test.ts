@@ -84,7 +84,7 @@ describe('ZIP archives', () => {
         const end = find(data, END);
         // A name changed in a file's own header: programs going by one or the other see different names.
         expect(warningsOf((_v, d) => (d[find(d, LOCAL) + 30] = 0x52))).toEqual([
-            '1 file’ own headers disagree with the directory, so programs that read one or the other see different files: readme.txt: its own header gives its name ("Readme.txt").',
+            '1 file’s own headers disagree with the directory, so programs that read one or the other see different files: readme.txt: its own header gives its name ("Readme.txt").',
         ]);
         // Its header then isn't listed either: both are said.
         expect(warningsOf((v, d) => v.setUint32(find(d, CENTRAL) + 42, 7, true))).toEqual([

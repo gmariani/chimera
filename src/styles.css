@@ -1907,6 +1907,11 @@ html {
     padding: 0;
 }
 
+.doc-table.has-lines > tbody > tr > td {
+    border: 1px solid #888;
+    padding: 0 5.4pt;
+}
+
 /* Hotspots are buttons, to reach from the keyboard, drawn as nothing but what's in them. */
 .doc-hotspot,
 .doc-picture-hotspot {
