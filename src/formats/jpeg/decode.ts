@@ -174,6 +174,9 @@ export interface Decoded {
     width: number;
     height: number;
     rgba: Uint8Array;
+    /** With `plain`: how many components it has, and their values side by side, in place of `rgba`. */
+    components?: number;
+    samples?: Uint8Array;
 }
 
 /** Start-of-frame markers: 0xC0 to 0xCF but for DHT (C4), JPG (C8) and DAC (CC). */
@@ -188,8 +191,8 @@ export function processOf(marker: number): string {
 /** Can the decoder draw pictures of this SOF marker: Huffman-coded, not lossless, not hierarchical. */
 export const decodable = (marker: number) => marker === 0xc0 || marker === 0xc1 || marker === 0xc2;
 
-/** Decodes the picture to RGBA. Throws on what it can't read. `ycc` says whether three components are YCbCr, when something outside the JPEG says (a TIFF's PhotometricInterpretation). */
-export function decodeJpeg(data: Uint8Array, segments: Segment[], ycc?: boolean): Decoded {
+/** Decodes the picture to RGBA. Throws on what it can't read. `ycc` says whether three components are YCbCr, when something outside the JPEG says (a TIFF's PhotometricInterpretation). `plain` gives the components themselves. */
+export function decodeJpeg(data: Uint8Array, segments: Segment[], ycc?: boolean, plain = false): Decoded {
     const quant: Int32Array[] = [];
     const dcTables: Uint16Array[] = [];
     const acTables: Uint16Array[] = [];
@@ -289,6 +292,7 @@ export function decodeJpeg(data: Uint8Array, segments: Segment[], ycc?: boolean)
     if (!frame) throw new Error("There's no frame header (SOF).");
 
     const planes = frame.components.map((c) => samples(c, quant[c.tq] ?? new Int32Array(64).fill(1), frame!.precision));
+    if (plain) return { width: frame.width, height: frame.height, rgba: new Uint8Array(0), ...plainSamples(frame, planes, adobeTransform, ycc) };
     return { width: frame.width, height: frame.height, rgba: toRgba(frame, planes, adobeTransform, jfif, ycc) };
 }
 
@@ -466,16 +470,13 @@ function taps(size: number, factor: number, planeSize: number): { a: Int32Array;
     return { a, b, w };
 }
 
-function toRgba(
-    frame: { width: number; height: number; components: Component[]; maxH: number; maxV: number },
-    planes: { width: number; height: number; pixels: Uint8Array }[],
-    adobeTransform: number | null,
-    jfif: boolean,
-    given?: boolean
-): Uint8Array {
+type Frame = { width: number; height: number; components: Component[]; maxH: number; maxV: number };
+type Plane = { width: number; height: number; pixels: Uint8Array };
+
+/** Each component brought up to the picture's size. */
+function fullPlanes(frame: Frame, planes: Plane[]): Uint8Array[] {
     const { width, height } = frame;
-    // Each component brought up to the picture's size.
-    const full = planes.map((plane, i) => {
+    return planes.map((plane, i) => {
         const c = frame.components[i];
         if (c.h === frame.maxH && c.v === frame.maxV) {
             if (plane.width === width) return plane.pixels;
@@ -500,7 +501,36 @@ function toRgba(
         }
         return out;
     });
+}
 
+/**
+ * The components as they are, side by side: for a PDF, whose own color space says what they mean. Only luminance and
+ * chrominance are turned back into the red, green and blue (or cyan, magenta and yellow) they were made from.
+ */
+function plainSamples(frame: Frame, planes: Plane[], adobeTransform: number | null, given?: boolean): { components: number; samples: Uint8Array } {
+    const full = fullPlanes(frame, planes);
+    const n = full.length;
+    const samples = pixelBuffer(frame.width, frame.height, n);
+    const ycc = n >= 3 && (adobeTransform !== null ? adobeTransform !== 0 : (given ?? n === 3));
+    const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+    for (let i = 0, o = 0; i < frame.width * frame.height; i++, o += n) {
+        for (let k = 0; k < n; k++) samples[o + k] = full[k][i];
+        if (!ycc) continue;
+        const y = samples[o];
+        const cb = samples[o + 1] - 128;
+        const cr = samples[o + 2] - 128;
+        samples[o] = clamp(y + 1.402 * cr);
+        samples[o + 1] = clamp(y - 0.344136 * cb - 0.714136 * cr);
+        samples[o + 2] = clamp(y + 1.772 * cb);
+        // With black, they're cyan, magenta and yellow: what red, green and blue leave (YCCK).
+        if (n === 4) for (let k = 0; k < 3; k++) samples[o + k] = 255 - samples[o + k];
+    }
+    return { components: n, samples };
+}
+
+function toRgba(frame: Frame, planes: Plane[], adobeTransform: number | null, jfif: boolean, given?: boolean): Uint8Array {
+    const { width, height } = frame;
+    const full = fullPlanes(frame, planes);
     const rgba = pixelBuffer(width, height, 4);
     const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
     const n = full.length;

@@ -392,7 +392,7 @@ export class Engine {
                 case 'slides': {
                     const { draw, ...rest } = p;
                     handles.push(draw);
-                    return { ...rest, draw: (i: number) => this.call<DrawingPreview>(`Drawing slide ${i + 1}`, draw, generation, [i]) };
+                    return { ...rest, draw: (i: number) => this.call<DrawingPreview>(`Drawing ${p.of ?? 'slide'} ${i + 1}`, draw, generation, [i]) };
                 }
                 case 'stack':
                     return { kind: 'stack', items: p.items.map((item) => ({ title: item.title, preview: preview(item.preview) })) };

@@ -4765,12 +4765,97 @@ function pdfSample(): PdfObject[] {
 }
 
 /**
+ * A PDF of two pages that use most of what a page can be drawn with. The first: a shading along a line and one between
+ * two circles, a tiling pattern, shapes over each other (see-through, and multiplied), a picture with a soft mask, a
+ * stencil, dashes, and text in a font the file carries (the CFF sample, whose A is a square), in one it draws itself
+ * (Type 3) and in one it doesn't have. The second is turned a quarter, and cut to a crop box, with a stamp and a
+ * checked box (annotations), and a layer that starts hidden.
+ */
+function pdfDrawingSample(): PdfObject[] {
+    const curve = '<< /FunctionType 2 /Domain [0 1] /C0 [0.05 0.2 0.45] /C1 [0.55 0.85 0.95] /N 1 >>';
+    const first = [
+        '/Sky sh',
+        'q 1 0 0 1 60 560 cm /Sun sh Q',
+        '/Pattern cs /Tiles scn 40 40 220 120 re f',
+        'q 0.9 0.2 0.2 rg /Half gs 330 60 90 90 re f 0.2 0.4 0.9 rg 370 100 90 90 re f Q',
+        'q 1 0.8 0.2 rg 480 60 60 60 re f /Times gs 0.2 0.8 1 rg 510 90 60 60 re f Q',
+        'q 180 0 0 180 60 340 cm /Fading Do Q',
+        'q 1 1 1 rg 90 0 0 90 280 380 cm /Stencil Do Q',
+        'q 1 1 1 RG 6 w 1 J [1 14] 0 d 280 350 m 560 350 l S Q',
+        '1 1 1 rg BT /Carried 48 Tf 400 400 Td (A) Tj /Drawn 60 Tf 60 0 Td (ab) Tj ET',
+        '1 1 1 rg BT /Absent 30 Tf 60 220 Td (Drawn by .chimera) Tj ET',
+    ].join('\n');
+    const second = [
+        '0.93 0.96 1 rg 0 0 400 300 re f',
+        '0 0.2 0.5 rg BT /Absent 24 Tf 60 220 Td (This page is turned.) Tj ET',
+        '/OC /Hidden BDC 1 0 0 rg 60 60 200 100 re f EMC',
+        '/OC /Shown BDC 0 0.55 0.3 rg 60 100 60 60 re f EMC',
+    ].join('\n');
+    const square = Uint8Array.from({ length: 16 * 16 * 3 }, (_, i) => [((i / 3) % 16) * 16, Math.floor(i / 48) * 16, 160][i % 3] | 0);
+    return [
+        { num: 1, value: '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [16 0 R] >> /OCProperties << /OCGs [17 0 R 18 0 R] /D << /Name (Layers) /OFF [17 0 R] /Order [17 0 R 18 0 R] >> >> >>' },
+        { num: 2, value: '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>' },
+        {
+            num: 3,
+            value: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /Carried 9 0 R /Drawn 12 0 R /Absent 7 0 R >> /XObject << /Fading 19 0 R /Stencil 21 0 R >> /Pattern << /Tiles 22 0 R >> /ExtGState << /Half << /ca 0.5 >> /Times << /BM /Multiply >> >> /Shading << /Sky << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 0 792] /Function ${curve} >> /Sun << /ShadingType 3 /ColorSpace /DeviceCMYK /Coords [80 80 10 80 80 80] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0.2 0] /C1 [0 0.4 1 0] /N 1 >> /Extend [true false] >> >> >> >>`,
+        },
+        { num: 4, value: '<< /Filter /FlateDecode >>', stream: deflate(enc.encode(first)) },
+        {
+            num: 5,
+            value: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /CropBox [20 20 380 280] /Rotate 90 /Contents 6 0 R /Annots [14 0 R 16 0 R] /Resources << /Font << /Absent 7 0 R >> /Properties << /Hidden 17 0 R /Shown 18 0 R >> >> >>',
+        },
+        { num: 6, value: '<< /Filter /FlateDecode >>', stream: deflate(enc.encode(second)) },
+        { num: 7, value: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>' },
+        { num: 8, value: `<< /Title ${pdfText('Drawing')} /Producer ${pdfText('Chimera’s sample generator')} >>` },
+        { num: 9, value: '<< /Type /Font /Subtype /Type1 /BaseFont /ChimeraSample /FirstChar 65 /LastChar 65 /Widths [500] /Encoding /WinAnsiEncoding /FontDescriptor 10 0 R >>' },
+        {
+            num: 10,
+            value: '<< /Type /FontDescriptor /FontName /ChimeraSample /Flags 32 /FontBBox [0 0 500 700] /ItalicAngle 0 /Ascent 700 /Descent 0 /CapHeight 700 /StemV 80 /FontFile3 11 0 R >>',
+        },
+        { num: 11, value: '<< /Subtype /Type1C /Filter /FlateDecode >>', stream: deflate(cffFont()) },
+        {
+            num: 12,
+            value: '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 98 /Widths [800 800] /Encoding << /Type /Encoding /Differences [97 /triangle /diamond] >> /CharProcs << /triangle 13 0 R /diamond 15 0 R >> /Resources << >> >>',
+        },
+        { num: 13, value: '<< >>', stream: '800 0 0 0 700 700 d1 0 0 m 700 0 l 350 700 l f' },
+        { num: 14, value: '<< /Type /Annot /Subtype /Stamp /Rect [260 120 360 200] /F 4 /AP << /N 23 0 R >> >>' },
+        { num: 15, value: '<< >>', stream: '800 0 d0 1 0.8 0.2 rg 350 0 m 700 350 l 350 700 l 0 350 l f' },
+        { num: 16, value: '<< /Type /Annot /Subtype /Widget /FT /Btn /T (Box) /V /Yes /AS /Yes /Rect [300 60 340 100] /F 4 /P 5 0 R /AP << /N << /Yes 24 0 R /Off 25 0 R >> >> >>' },
+        { num: 17, value: '<< /Type /OCG /Name (Hidden at first) >>' },
+        { num: 18, value: '<< /Type /OCG /Name (Shown) >>' },
+        {
+            num: 19,
+            value: '<< /Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Interpolate true /SMask 20 0 R /Filter /FlateDecode >>',
+            stream: deflate(square),
+        },
+        {
+            num: 20,
+            value: '<< /Type /XObject /Subtype /Image /Width 16 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode >>',
+            stream: deflate(Uint8Array.from({ length: 16 }, (_, i) => i * 17)),
+        },
+        {
+            num: 21,
+            value: '<< /Type /XObject /Subtype /Image /ImageMask true /Width 8 /Height 8 /BitsPerComponent 1 >>',
+            stream: Uint8Array.of(0xc3, 0x81, 0x24, 0x00, 0x3c, 0x81, 0xc3, 0xff),
+        },
+        {
+            num: 22,
+            value: '<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >> >>',
+            stream: '1 0.95 0.6 rg 0 0 20 20 re f 0.9 0.5 0.1 rg 0 0 10 10 re f 10 10 10 10 re f',
+        },
+        { num: 23, value: '<< /Type /XObject /Subtype /Form /BBox [0 0 50 40] /Resources << >> >>', stream: '1 0.85 0.3 rg 0 0 50 40 re f 0.8 0.1 0.1 RG 4 w 2 2 46 36 re S' },
+        { num: 24, value: '<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> >>', stream: '1 g 0 0 20 20 re f 0 0.4 0.2 RG 3 w 4 10 m 9 4 l 17 16 l S' },
+        { num: 25, value: '<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << >> >>', stream: '1 g 0 0 20 20 re f' },
+    ];
+}
+
+/**
  * A CFF font on its own, as a PDF embeds one (Type1C): the name ChimeraSample, its full name in the String INDEX,
  * .notdef and a square named A (standard string 34) in a charset of format 0, and an empty Private DICT but for its
  * default width. Offsets in the Top DICT are 5-byte integers, so its size is known before they are. Tests may give it
- * global subroutines, and a charstring of their own for A.
+ * global subroutines, a charstring of their own for A, and more glyphs.
  */
-export function cffFont({ globalSubrs = [] as number[][], glyph }: { globalSubrs?: number[][]; glyph?: number[] } = {}): Uint8Array {
+export function cffFont({ globalSubrs = [], glyph, more = [] }: { globalSubrs?: number[][]; glyph?: number[]; more?: [stringId: number, charstring: number[]][] } = {}): Uint8Array {
     const index = (items: number[][]) => {
         if (!items.length) return [0, 0];
         const offsets = [1];
@@ -4781,8 +4866,8 @@ export function cffFont({ globalSubrs = [] as number[][], glyph }: { globalSubrs
     const small = (v: number) => [v + 139];
     const short = (v: number) => [28, (v >> 8) & 0xff, v & 0xff];
     const square = glyph ?? [...short(100), ...short(0), 21, ...short(400), ...short(0), 5, ...short(0), ...short(600), 5, ...short(-400), ...short(0), 5, 14];
-    const glyphs = index([[14], square]);
-    const charset = [0, 0, 34];
+    const glyphs = index([[14], square, ...more.map(([, c]) => c)]);
+    const charset = [0, 0, 34, ...more.flatMap(([id]) => [id >> 8, id & 0xff])];
     const privateDict = [...small(0), 20];
     const header = [1, 0, 4, 1];
     const names = index([text('ChimeraSample')]);
@@ -7386,6 +7471,12 @@ export function samples(): Sample[] {
             format: 'pdf',
             about: 'PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table',
             data: buildPdf(pdfSample(), { trailer: '/Root 1 0 R /Info 8 0 R' }),
+        },
+        {
+            name: 'drawing.pdf',
+            format: 'pdf',
+            about: 'PDF 1.7 with pages to draw: shadings, a tiling pattern, see-through and multiplied shapes, a picture with a soft mask, a stencil, an embedded CFF font and a Type 3 one; a turned, cropped page with annotations and a hidden layer',
+            data: buildPdf(pdfDrawingSample(), { trailer: '/Root 1 0 R /Info 8 0 R' }),
         },
         {
             name: 'document-objstm.pdf',

@@ -1,4 +1,5 @@
 import type { Resolver } from './file';
+import { LETTERS, SYMBOLS } from './standard-widths';
 import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, type Value } from './syntax';
 
 /**
@@ -66,6 +67,45 @@ export function glyphText(name: string): string | null {
     return null;
 }
 
+/** The name of each character's glyph: the first that stands for it, which is the plain one. */
+const NAMES = new Map<string, string>([
+    ['ﬁ', 'fi'],
+    ['ﬂ', 'fl'],
+]);
+for (const [g, t] of GLYPHS) if (!NAMES.has(t)) NAMES.set(t, g);
+
+/** What the Symbol font's codes stand for (Annex D.5), from 0x20 and from 0xA1. */
+const SYMBOL_LOW = ' !∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼';
+const SYMBOL_HIGH = 'ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪ 〉∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭';
+/** And ZapfDingbats' (Annex D.6): Unicode has them in the same order from U+2700 on, but for those it already had elsewhere. */
+const DINGBATS: Record<number, number> = {
+    0x25: 0x260e, 0x2a: 0x261b, 0x2b: 0x261e, 0x48: 0x2605, 0x6c: 0x25cf, 0x6e: 0x25a0, 0x73: 0x25b2, 0x74: 0x25bc, 0x75: 0x25c6, 0x77: 0x25d7,
+    0xa8: 0x2663, 0xa9: 0x2666, 0xaa: 0x2665, 0xab: 0x2660, 0xd5: 0x2192, 0xd6: 0x2194, 0xd7: 0x2195,
+}; // prettier-ignore
+
+function specialEncoding(name: string): string[] | null {
+    const base = name.replace(/^[A-Z]{6}\+/, '').toLowerCase();
+    const out = new Array<string>(256).fill('');
+    if (/^symbol/.test(base)) {
+        Array.from(SYMBOL_LOW).forEach((c, i) => (out[0x20 + i] = c));
+        // 0xF0 is Apple's logo, which Unicode doesn't have: left as a space.
+        Array.from(SYMBOL_HIGH).forEach((c, i) => (out[0xa1 + i] = c));
+        out[0xa0] = '€';
+        return out;
+    }
+    if (/^(itc)?zapfdingbats/.test(base)) {
+        for (let c = 0x20; c < 0xff; c++) {
+            if ((c > 0x7e && c < 0xa1) || c === 0xf0) continue;
+            const at = DINGBATS[c] ?? (c >= 0xac && c <= 0xb5 ? 0x2460 + c - 0xac : c < 0x80 ? 0x26e0 + c : 0x26c0 + c);
+            out[c] = c === 0x20 ? ' ' : String.fromCodePoint(at);
+        }
+        return out;
+    }
+    return null;
+}
+
+const embedded = (descriptor: Dict | null) => descriptor !== null && ['FontFile', 'FontFile2', 'FontFile3'].some((k) => descriptor.has(k));
+
 const cp1252 = new TextDecoder('windows-1252');
 const macRoman = (() => {
     try {
@@ -87,6 +127,8 @@ function baseEncoding(name: string): string[] {
     if (name === 'WinAnsiEncoding') for (const c of [0x7f, 0x81, 0x8d, 0x8f, 0x90, 0x9d]) out[c] = '•';
     return out;
 }
+
+const STANDARD = baseEncoding('StandardEncoding');
 
 /** A ToUnicode or encoding CMap (section 9.7.5): code space ranges, and codes to text or CIDs. */
 export class CMap {
@@ -200,15 +242,60 @@ export function readCMap(data: Uint8Array): CMap {
 }
 
 /** A font as text extraction needs it: how to split its strings into codes, each code's text, and how wide each is. */
+export interface TextGlyph {
+    code: number;
+    /** Which glyph of a composite font it is; the code itself in a simple one. */
+    cid: number;
+    text: string;
+    /** In text space units, before the size. */
+    width: number;
+    space: boolean;
+}
+
 export interface TextFont {
-    /** Splits a string into codes: each code, its text, and its width (in text space units, before the size). */
-    glyphs(bytes: Uint8Array): { text: string; width: number; space: boolean }[];
+    /** Splits a string into codes: each code, its text, and its width. */
+    glyphs(bytes: Uint8Array): TextGlyph[];
+    /** A simple font's glyph name for each code, and whether the document says it (/Encoding) or only the font can. */
+    names: (string | null)[];
+    encoded: boolean;
+    /** Whether /Differences names this code. */
+    differs(code: number): boolean;
+    /** How wide a composite font's glyph is, as `glyphs` has it. */
+    widthOf(cid: number): number;
     /** A composite font with no way to tell its text: its codes are glyph numbers only. */
     unmapped: boolean;
     vertical: boolean;
 }
 
 const cache = new WeakMap<Dict, TextFont>();
+
+/** The glyphs standard-widths.ts has, in its order. */
+const WIDTH_NAMES = new Map([...new Set([...ASCII_NAMES.split(' '), ...LATIN1_NAMES.split(' '), ...Object.keys(OTHER_NAMES)])].map((name, i) => [name, i]));
+
+/** The width of each code of a font that doesn't say: one of the standard 14, or as the nearest of them has it. */
+function standardWidth(base: string, names: (string | null)[]): (code: number) => number {
+    const plain = base.toLowerCase();
+    if (/cour|mono/.test(plain)) return () => 600;
+    const special = /^symbol/.test(plain) ? SYMBOLS.symbol : /dingbat/.test(plain) ? SYMBOLS.dingbats : null;
+    const at = (table: string, i: number) => parseInt(table.slice(i * 2, i * 2 + 2) || '0', 36);
+    if (special) return (code) => (code < 32 ? 0 : at(special, code - 32));
+    const [bold, italic] = [/bold|black/.test(plain), /ital|obli/.test(plain)];
+    const table = /times|roman|serif/.test(plain)
+        ? bold
+            ? italic
+                ? LETTERS.serifBoldItalic
+                : LETTERS.serifBold
+            : italic
+              ? LETTERS.serifItalic
+              : LETTERS.serif
+        : bold
+          ? LETTERS.sansBold
+          : LETTERS.sans;
+    return (code) => at(table, WIDTH_NAMES.get(names[code] ?? '') ?? -1) || 0;
+}
+
+/** The name the standard encoding gives a code's glyph: what Type 1 and CFF fonts go by themselves. */
+export const standardName = (code: number): string | undefined => NAMES.get(STANDARD[code] || '\0');
 
 export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
     const known = cache.get(font);
@@ -256,15 +343,19 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
         const codeSpace = cmap ?? (toUnicode?.spaces.length ? toUnicode : null);
         result = {
             unmapped: !toUnicode,
+            names: [],
+            differs: () => false,
+            widthOf: (cid) => widthOf(cid) / 1000,
+            encoded: encoding instanceof Name ? encoding.value.startsWith('Identity') : cmap !== null,
             vertical,
             glyphs(bytes) {
-                const out: { text: string; width: number; space: boolean }[] = [];
+                const out: TextGlyph[] = [];
                 for (let at = 0; at < bytes.length;) {
                     const { code, bytes: size } = codeSpace ? codeSpace.code(bytes, at, 2) : { code: ((bytes[at] << 8) | (bytes[at + 1] ?? 0)) >>> 0, bytes: 2 };
                     const mapped = cmap?.lookup(code);
                     const cid = typeof mapped === 'number' ? mapped : code;
                     const t = toUnicode?.lookup(code);
-                    out.push({ text: typeof t === 'string' ? t : '', width: widthOf(cid) / 1000, space: size === 1 && code === 32 });
+                    out.push({ code, cid, text: typeof t === 'string' ? t : '', width: widthOf(cid) / 1000, space: size === 1 && code === 32 });
                     at += size;
                 }
                 return out;
@@ -277,30 +368,43 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
         const symbolic = ((r.number(descriptor?.get('Flags')) ?? 0) & 4) !== 0;
         const baseName = encoding instanceof Name ? encoding.value : encoding instanceof Dict ? encoding.name('BaseEncoding') : null;
         const fallback = subtype === 'TrueType' && !symbolic ? 'WinAnsiEncoding' : 'StandardEncoding';
-        const table = baseEncoding(baseName ?? fallback);
-        if (!baseName && symbolic) for (let c = 0x20; c < 0x100; c++) if (!table[c] && c !== 0x7f) table[c] = String.fromCharCode(c);
+        // Two of the standard fonts aren't letters, and have encodings of their own (Annex D.5 and D.6).
+        const differences = new Set<number>();
+        const special = !embedded(descriptor) && specialEncoding(font.name('BaseFont') ?? '');
+        const table = special || baseEncoding(baseName ?? fallback);
+        const names: (string | null)[] = table.map((t) => NAMES.get(t) ?? null);
+        if (!baseName && symbolic && !special) for (let c = 0x20; c < 0x100; c++) if (!table[c] && c !== 0x7f) table[c] = String.fromCharCode(c);
         if (encoding instanceof Dict) {
             let code = 0;
             for (const v of r.array(encoding.get('Differences')).slice(0, 4096)) {
                 const x = r.get(v);
                 if (typeof x === 'number') code = x;
-                else if (x instanceof Name && code >= 0 && code < 256) table[code++] = glyphText(x.value) ?? '';
+                else if (x instanceof Name && code >= 0 && code < 256) {
+                    names[code] = x.value;
+                    differences.add(code);
+                    table[code++] = glyphText(x.value) ?? '';
+                }
             }
         }
         const firstChar = r.number(font.get('FirstChar')) ?? 0;
         const widthList = r.array(font.get('Widths')).map((x) => r.number(x) ?? 0);
-        const missing = r.number(descriptor?.get('MissingWidth')) ?? (widthList.length ? 0 : 500);
+        const missing = r.number(descriptor?.get('MissingWidth')) ?? 0;
+        const unsaid = widthList.length ? null : standardWidth(font.name('BaseFont') ?? '', names);
+        const widthOf = (code: number) => (unsaid ? unsaid(code) : (widthList[code - firstChar] ?? missing));
         // Type 3 glyphs are measured in glyph space, which its /FontMatrix maps to text space.
         const matrix = subtype === 'Type3' ? r.array(font.get('FontMatrix')).map((x) => r.number(x) ?? 0) : null;
         const scale = matrix && matrix.length === 6 ? matrix[0] : 0.001;
         result = {
             unmapped: false,
+            names,
+            differs: (code) => differences.has(code),
+            widthOf: (code) => widthOf(code) * scale,
+            encoded: baseName !== null || !symbolic,
             vertical: false,
             glyphs(bytes) {
                 return Array.from(bytes, (code) => {
                     const t = toUnicode?.lookup(code);
-                    const w = widthList[code - firstChar] ?? missing;
-                    return { text: typeof t === 'string' ? t : table[code], width: w * scale, space: code === 32 };
+                    return { code, cid: code, text: typeof t === 'string' ? t : table[code], width: widthOf(code) * scale, space: code === 32 };
                 });
             },
         };

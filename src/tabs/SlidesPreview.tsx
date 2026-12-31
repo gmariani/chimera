@@ -6,11 +6,13 @@ import { download, safeName } from '../lib/download';
 import { drawDrawing } from '../lib/draw';
 
 /**
- * A presentation's slides, one at a time, with a list of them to pick from and the speaker's notes beneath. Each is
+ * A presentation's slides (or a document's pages), one at a time, with a list of them to pick from and the speaker's notes beneath. Each is
  * asked of the parsing worker when it's looked at; the one before stays up until it comes.
  */
 export function SlidesPreview({ preview, fileName }: { preview: Extract<UiPreview, { kind: 'slides' }>; fileName: string }) {
-    const { slides, width, height } = preview;
+    const { slides } = preview;
+    const one = preview.of ?? 'slide';
+    const One = one === 'page' ? 'Page' : 'Slide';
     const [at, setAt] = useState(0);
     const [drawn, setDrawn] = useState<{ preview: unknown; at: number; drawing: DrawingPreview | null; error?: string } | null>(null);
     const canvas = useRef<HTMLCanvasElement>(null);
@@ -34,6 +36,8 @@ export function SlidesPreview({ preview, fileName }: { preview: Extract<UiPrevie
     }, [preview, at]);
     const mine = drawn?.preview === preview ? drawn : null;
     const drawing = mine?.drawing;
+    // The last one's shape stays until the next is drawn.
+    const { width, height } = drawing ?? preview;
 
     useEffect(() => {
         const el = canvas.current;
@@ -62,7 +66,7 @@ export function SlidesPreview({ preview, fileName }: { preview: Extract<UiPrevie
         const c = document.createElement('canvas');
         drawDrawing(c, drawing, 2);
         const blob = await new Promise<Blob | null>((done) => c.toBlob(done, 'image/png'));
-        if (blob) download(blob, `${safeName(fileName.replace(/\.[^.]+$/, ''))} slide ${at + 1}.png`);
+        if (blob) download(blob, `${safeName(fileName.replace(/\.[^.]+$/, ''))} ${one} ${at + 1}.png`);
     };
     const slide = slides[at];
 
@@ -74,9 +78,13 @@ export function SlidesPreview({ preview, fileName }: { preview: Extract<UiPrevie
                         ref={canvas}
                         className={`slide-canvas${mine && mine.at !== at ? ' is-waiting' : ''}`}
                         style={{ aspectRatio: `${width} / ${height}`, maxWidth: `calc(75vh * ${width / height})` }}>
-                        {`Slide ${at + 1}${slide?.title ? `: ${slide.title}` : ''}`}
+                        {`${One} ${at + 1}${slide?.title ? `: ${slide.title}` : ''}`}
                     </canvas>
-                    {mine?.error && <p className='small text-danger mt-3 mb-0'>This slide couldn’t be drawn: {mine.error}</p>}
+                    {mine?.error && (
+                        <p className='small text-danger mt-3 mb-0'>
+                            This {one} couldn’t be drawn: {mine.error}
+                        </p>
+                    )}
                 </div>
                 {slide?.notes && (
                     <div className='slide-notes'>
@@ -88,15 +96,15 @@ export function SlidesPreview({ preview, fileName }: { preview: Extract<UiPrevie
             <div className='cell cell--side'>
                 <div className='d-flex align-items-center gap-3 mb-3'>
                     <ButtonGroup size='sm'>
-                        <Button variant='outline-light' disabled={at === 0} onClick={() => go(at - 1)} aria-label='Slide before'>
+                        <Button variant='outline-light' disabled={at === 0} onClick={() => go(at - 1)} aria-label={`${One} before`}>
                             <i className='bi bi-chevron-left' />
                         </Button>
-                        <Button variant='outline-light' disabled={at >= slides.length - 1} onClick={() => go(at + 1)} aria-label='Next slide'>
+                        <Button variant='outline-light' disabled={at >= slides.length - 1} onClick={() => go(at + 1)} aria-label={`Next ${one}`}>
                             <i className='bi bi-chevron-right' />
                         </Button>
                     </ButtonGroup>
                     <span className='small'>
-                        Slide {(at + 1).toLocaleString('en-US')} of {slides.length.toLocaleString('en-US')}
+                        {One} {(at + 1).toLocaleString('en-US')} of {slides.length.toLocaleString('en-US')}
                     </span>
                     <Button size='sm' variant='outline-light' className='ms-auto' onClick={save} disabled={!drawing}>
                         <i className='bi bi-image me-1' /> Save PNG
@@ -108,7 +116,7 @@ export function SlidesPreview({ preview, fileName }: { preview: Extract<UiPrevie
                             <li key={i}>
                                 <button type='button' className={i === at ? 'is-current' : ''} aria-current={i === at} onClick={() => go(i)} onKeyDown={keys}>
                                     <span className='slide-list-number'>{(i + 1).toLocaleString('en-US')}</span>
-                                    <span className='slide-list-title'>{s.title || 'No title'}</span>
+                                    <span className='slide-list-title'>{s.title || (one === 'page' ? 'No text' : 'No title')}</span>
                                     {s.notes && <i className='bi bi-chat-left-text' title='Has notes' />}
                                     {s.hidden && <i className='bi bi-eye-slash' title='Hidden in the show' />}
                                 </button>

@@ -1,4 +1,4 @@
-import type { DrawingPaint, DrawingPreview, Matrix } from '../core/types';
+import type { DrawingMask, DrawingPaint, DrawingPreview, Matrix } from '../core/types';
 import { drawWords } from './draw-words';
 import { fontFamily } from './fonts';
 
@@ -19,6 +19,9 @@ const MOST_PIXELS = 32_000_000;
 const MOST_SIDE = 8192;
 /** Hatches are drawn with their lines this far apart, in pixels, as Windows does. */
 const HATCH = 8;
+/** A pattern's step in pixels, and how many steps its parts may reach past it, at most. */
+const MOST_TILE = 2048;
+const MOST_REACH = 3;
 
 const times = (o: Matrix, i: Matrix): Matrix => [
     o[0] * i[0] + o[2] * i[1],
@@ -50,10 +53,13 @@ function canvasOf(width: number, height: number): [Canvas, Context] {
 /** Text that's shaped as a whole: its letters join or change with their neighbors, so they can't be placed one by one. */
 const JOINED = /[\u0590-\u08ff\u0900-\u0dff\ufb1d-\ufdff\ufe70-\ufeff]/;
 
+const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
+
 class Painter {
-    private readonly pictures: (Canvas | undefined)[] = [];
     private readonly clips = new Map<number, Path2D>();
     private clip: number | undefined;
+    /** The last mask used, as big as this canvas: what's drawn in a row often has the same one. */
+    private masked: { mask: DrawingMask; canvas: Canvas } | null = null;
     /** Where the last text ended, on the canvas. */
     private end: [number, number] = [0, 0];
 
@@ -64,16 +70,19 @@ class Painter {
         private readonly base: Matrix,
         /** The canvas's pixels for each of the picture's natural ones, and for each of the screen's. */
         private readonly zoom: number,
-        private readonly density: number
+        private readonly density: number,
+        /** The pictures made so far: drawings inside others share them. */
+        private readonly pictures = new WeakMap<object, Canvas>()
     ) {}
 
     private picture(i: number): Canvas {
-        let c = this.pictures[i];
+        const picture = this.drawing.pictures[i];
+        let c = this.pictures.get(picture);
         if (!c) {
-            const { width, height, rgba } = this.drawing.pictures[i];
+            const { width, height, rgba } = picture;
             const [made, ctx] = canvasOf(width, height);
             ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
-            this.pictures[i] = c = made;
+            this.pictures.set(picture, (c = made));
         }
         return c;
     }
@@ -130,10 +139,28 @@ class Painter {
     private style(paint: DrawingPaint): CanvasPattern | string {
         if (paint.kind === 'color') return paint.color;
         if (paint.kind === 'hatch') return this.hatch(paint);
+        if (paint.kind === 'pattern') return this.pattern(paint) ?? '#808080';
         if (paint.kind === 'gradient') return paint.stops[Math.floor(paint.stops.length / 2)]?.[1] ?? '#808080';
         const pattern = this.ctx.createPattern(this.picture(paint.picture), 'repeat');
         pattern?.setTransform(dom(times(this.base, paint.matrix)));
         return pattern ?? '#808080';
+    }
+
+    /** One step of the pattern, drawn aside at the size it shows at, then repeated. */
+    private pattern(paint: Extract<DrawingPaint, { kind: 'pattern' }>): CanvasPattern | null {
+        const [left, top, width, height] = paint.drawing.view;
+        const m = times(this.base, paint.matrix);
+        const side = (length: number, x: number, y: number) => Math.max(1, Math.min(MOST_TILE, Math.round(length * Math.hypot(x, y)) || 1));
+        const [w, h] = [side(width, m[0], m[1]), side(height, m[2], m[3])];
+        const [c, ctx] = canvasOf(w, h);
+        const reach = Math.max(0, Math.min(MOST_REACH, Math.ceil(paint.reach ?? 0)));
+        // What reaches past the step is in the ones beside it.
+        for (let y = -reach; y <= reach; y++)
+            for (let x = -reach; x <= reach; x++)
+                new Painter(ctx, paint.drawing, [w / width, 0, 0, h / height, (x - left / width) * w, (y - top / height) * h], this.zoom, this.density, this.pictures).draw();
+        const pattern = this.ctx.createPattern(c, 'repeat');
+        pattern?.setTransform(dom(times(m, [width / w, 0, 0, height / h, left, top])));
+        return pattern;
     }
 
     private shape(item: ShapeItem): void {
@@ -148,8 +175,12 @@ class Painter {
                 const [x2, y2] = fill.to;
                 // A radial one's ellipse is a circle of 1, stretched.
                 const round = fill.shape === 'radial';
-                const m: Matrix = round ? times(turned, [x2 || 1, 0, 0, y2 || 1, x1, y1]) : turned;
-                const g = round ? ctx.createRadialGradient(0, 0, 0, 0, 0, 1) : ctx.createLinearGradient(x1, y1, x2, y2);
+                const m: Matrix = round && !fill.radii ? times(turned, [x2 || 1, 0, 0, y2 || 1, x1, y1]) : turned;
+                const g = fill.radii
+                    ? ctx.createRadialGradient(x1, y1, fill.radii[0], x2, y2, fill.radii[1])
+                    : round
+                      ? ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
+                      : ctx.createLinearGradient(x1, y1, x2, y2);
                 for (const [at, color] of fill.stops) g.addColorStop(Math.max(0, Math.min(1, at || 0)), color);
                 const undo = inverse(m) ?? back;
                 const p = new Path2D();
@@ -164,16 +195,49 @@ class Painter {
             }
         }
         if (stroke) {
-            const width = Math.max(this.density, stroke.width * scaleOf(this.base));
-            ctx.strokeStyle = this.style(stroke.paint);
+            const pen = stroke.pen && times(this.base, [...stroke.pen, 0, 0]);
+            const flat = pen && inverse(pen);
+            const scale = scaleOf(pen && flat ? pen : this.base);
+            // In the pen's own space, a line is as wide everywhere.
+            const width = Math.max(pen && flat ? this.density / scale : this.density, pen && flat ? stroke.width : stroke.width * scale);
+            ctx.strokeStyle = (stroke.paint.kind === 'gradient' && !flat && this.along(stroke.paint)) || this.style(stroke.paint);
             ctx.lineWidth = width;
             ctx.lineCap = stroke.cap;
             ctx.lineJoin = stroke.join;
             ctx.miterLimit = Math.max(1, stroke.miter);
-            ctx.setLineDash(stroke.dash?.map((d) => Math.max(0, d * width)) ?? []);
-            ctx.lineDashOffset = (stroke.dashFrom ?? 0) * width;
-            ctx.stroke(path);
+            const unit = pen && flat ? 1 : stroke.measured ? scale : width;
+            ctx.setLineDash(stroke.dash?.map((d) => Math.max(0, d * unit)) ?? []);
+            ctx.lineDashOffset = (stroke.dashFrom ?? 0) * unit;
+            if (pen && flat) {
+                const p = new Path2D();
+                p.addPath(path, dom(flat));
+                ctx.setTransform(...pen);
+                ctx.stroke(p);
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+            } else ctx.stroke(path);
         }
+    }
+
+    /** A gradient with its points on the canvas itself, for a line, whose width a turned canvas would turn too. */
+    private along(paint: Extract<DrawingPaint, { kind: 'gradient' }>): CanvasGradient | null {
+        const m = times(this.base, paint.matrix ?? [1, 0, 0, 1, 0, 0]);
+        const back = inverse(m);
+        const at = ([x, y]: [number, number]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+        const [x1, y1] = at(paint.from);
+        let g: CanvasGradient;
+        if (paint.shape === 'linear') {
+            const [dx, dy] = [paint.to[0] - paint.from[0], paint.to[1] - paint.from[1]];
+            if (!back || !(dx || dy)) return null;
+            // Its colors change across lines at right angles to it, which a slanted space slants: the line that has them at right angles again.
+            const [hx, hy] = [back[0] * dx + back[1] * dy, back[2] * dx + back[3] * dy];
+            const k = (dx * dx + dy * dy) / (hx * hx + hy * hy);
+            g = this.ctx.createLinearGradient(x1, y1, x1 + hx * k, y1 + hy * k);
+        } else if (paint.radii) {
+            const [x2, y2] = at(paint.to);
+            g = this.ctx.createRadialGradient(x1, y1, paint.radii[0] * scaleOf(m), x2, y2, paint.radii[1] * scaleOf(m));
+        } else return null;
+        for (const [stop, color] of paint.stops) g.addColorStop(Math.max(0, Math.min(1, stop || 0)), color);
+        return g;
     }
 
     private image(item: PictureItem): void {
@@ -193,12 +257,10 @@ class Painter {
             h = -h;
         }
         ctx.setTransform(...m);
-        ctx.globalAlpha = item.opacity ?? 1;
         // Smoothed when it's made smaller; its own pixels when it's made larger, as Windows shows them, unless it says.
         ctx.imageSmoothingEnabled = item.smooth || scaleOf(m) < Math.sqrt(w * h);
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(this.picture(item.picture), x, y, w, h, 0, 0, 1, 1);
-        ctx.globalAlpha = 1;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
 
@@ -208,14 +270,62 @@ class Painter {
         if (!width || !height) return;
         const m = times(times(this.base, item.matrix), [1 / width, 0, 0, 1 / height, -left / width, -top / height]);
         const { ctx } = this;
+        if (item.group || item.mask) return this.aside(item, m);
         ctx.save();
         const box = new Path2D();
         box.rect(left, top, width, height);
         const p = new Path2D();
         p.addPath(box, dom(m));
         ctx.clip(p);
-        new Painter(ctx, item.drawing, m, this.zoom, this.density).draw();
+        new Painter(ctx, item.drawing, m, this.zoom, this.density, this.pictures).draw();
         ctx.restore();
+    }
+
+    /** Drawn on a canvas of its own, as big as the part of it that shows, then cut by its mask and put on this one. */
+    private aside(item: InnerItem, m: Matrix): void {
+        const { ctx } = this;
+        const [left, top, width, height] = item.drawing.view;
+        const corners = [
+            [left, top],
+            [left + width, top],
+            [left, top + height],
+            [left + width, top + height],
+        ].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+        const [xs, ys] = [corners.map((c) => c[0]), corners.map((c) => c[1])];
+        const x = Math.max(0, Math.floor(Math.min(...xs)) - 1);
+        const y = Math.max(0, Math.floor(Math.min(...ys)) - 1);
+        const w = Math.min(ctx.canvas.width, Math.ceil(Math.max(...xs)) + 1) - x;
+        const h = Math.min(ctx.canvas.height, Math.ceil(Math.max(...ys)) + 1) - y;
+        if (!(w > 0) || !(h > 0)) return;
+        const moved = times([1, 0, 0, 1, -x, -y], m);
+        const [c, own] = canvasOf(w, h);
+        new Painter(own, item.drawing, moved, this.zoom, this.density, this.pictures).draw();
+        if (item.mask) {
+            own.globalCompositeOperation = 'destination-in';
+            if (this.masked?.mask !== item.mask) this.masked = { mask: item.mask, canvas: this.mask(item.mask) };
+            own.drawImage(this.masked.canvas, -x, -y);
+        }
+        ctx.drawImage(c, x, y);
+    }
+
+    /** A mask as a canvas whose alpha is how much shows. */
+    private mask(mask: DrawingMask): Canvas {
+        const { width: w, height: h } = this.ctx.canvas;
+        const [c, ctx] = canvasOf(w, h);
+        if (mask.by === 'luminosity') {
+            ctx.fillStyle = mask.back;
+            ctx.fillRect(0, 0, w, h);
+        }
+        new Painter(ctx, mask.drawing, this.base, this.zoom, this.density, this.pictures).draw();
+        if (mask.by === 'alpha' && !mask.levels) return c;
+        const pixels = ctx.getImageData(0, 0, w, h);
+        const d = pixels.data;
+        for (let i = 0; i < d.length; i += 4) {
+            const v = mask.by === 'alpha' ? d[i + 3] : Math.round(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11);
+            d[i + 3] = mask.levels ? (mask.levels[v] ?? v) : v;
+        }
+        ctx.putImageData(pixels, 0, 0);
+        return c;
     }
 
     /** Text is set at its size on the canvas, so its letters are as sharp as they can be. */
@@ -257,14 +367,26 @@ class Painter {
                 ctx.fillRect(x, y - ascent, width, ascent + descent);
             }
             ctx.fillStyle = paint;
+            if (item.stroke) {
+                ctx.strokeStyle = item.stroke.color;
+                ctx.lineWidth = Math.max(this.density / (scaleOf(m) * k), item.stroke.width / k);
+                ctx.lineJoin = 'miter';
+                ctx.miterLimit = 10;
+                ctx.setLineDash([]);
+            }
+            const put = (words: string, at: number, most?: number) => {
+                ctx.fillText(words, at, y, most);
+                if (item.stroke) ctx.strokeText(words, at, y, most);
+            };
             if (places && !JOINED.test(text)) {
                 let unit = 0;
                 for (const c of chars) {
-                    if (c.trim()) ctx.fillText(c, x + (places[unit] ?? width), y);
+                    // Signs that are also emoji (a hand, a telephone) are the plain ones here.
+                    if (c.trim()) put(PICTOGRAPH.test(c) ? `${c}\ufe0e` : c, x + (places[unit] ?? width));
                     unit += c.length;
                 }
-            } else if (places && width > 0) ctx.fillText(text, x, y, width);
-            else ctx.fillText(text, x, y);
+            } else if (places && width > 0) put(text, x, width);
+            else put(text, x);
             const along = (x + width) * k;
             this.end = [m[0] * along + m[4], m[1] * along + m[5]];
             const thick = Math.max(size / 16, 0.75);
@@ -306,6 +428,7 @@ class Painter {
         for (const item of drawing.items) {
             this.cut(item.clip);
             ctx.globalCompositeOperation = item.blend ?? 'source-over';
+            ctx.globalAlpha = item.opacity ?? 1;
             if (item.kind === 'shape') this.shape(item);
             else if (item.kind === 'picture') this.image(item);
             else if (item.kind === 'drawing') this.inside(item);
@@ -314,6 +437,7 @@ class Painter {
         }
         ctx.restore();
         ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
     }
 }
 

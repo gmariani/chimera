@@ -304,12 +304,27 @@ export type DrawingPaint =
           /** The line's other end, or how far out it goes, across and down. */ to: [number, number];
           stops: [number, string][];
           matrix?: Matrix;
-      };
+          /** Between two circles instead, around `from` and `to`, with these radii (a radial one only). */
+          radii?: [number, number];
+      }
+    /** A drawing repeated, its view the step from one to the next, placed by `matrix`. `reach` is how much of it shows past its view, in steps. */
+    | { kind: 'pattern'; drawing: DrawingPreview; matrix: Matrix; reach?: number };
 
 /** How it's put over what's there: 'multiply' and the like are how metafiles' raster operations are done. */
-export type DrawingBlend = 'multiply' | 'screen' | 'difference';
+export type DrawingBlend =
+    'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' | 'color-dodge' | 'color-burn' | 'hard-light' | 'soft-light' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity';
 
-export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
+/** Another drawing, in the units of the drawing the item is in, that says how much of one shows: by how solid it is there, or how light. */
+export interface DrawingMask {
+    drawing: DrawingPreview;
+    by: 'alpha' | 'luminosity';
+    /** What's behind it, for `luminosity`: CSS's color. */
+    back: string;
+    /** What each of the 256 levels becomes, when they're not taken as they are. */
+    levels?: Uint8Array;
+}
+
+export type DrawingItem = { clip?: number; blend?: DrawingBlend; /** 1 is solid. */ opacity?: number } & (
     | {
           kind: 'shape';
           /** As in SVG: M, L, C and Z, absolute. */
@@ -317,7 +332,18 @@ export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
           rule?: 'nonzero' | 'evenodd';
           fill?: DrawingPaint;
           /** A width of 0 is the thinnest line there is. */
-          stroke?: { paint: DrawingPaint; width: number; dash?: number[]; dashFrom?: number; cap: 'butt' | 'round' | 'square'; join: 'miter' | 'round' | 'bevel'; miter: number };
+          stroke?: {
+              paint: DrawingPaint;
+              width: number;
+              /** In widths of the line, or in the drawing's units when `measured`. */ dash?: number[];
+              dashFrom?: number;
+              measured?: boolean;
+              /** The pen's shape, when it isn't round: the space `width` and the dashes are measured in, stretched or slanted by this (a matrix's first four). */
+              pen?: [number, number, number, number];
+              cap: 'butt' | 'round' | 'square';
+              join: 'miter' | 'round' | 'bevel';
+              miter: number;
+          };
       }
     | {
           kind: 'picture';
@@ -326,13 +352,19 @@ export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
           source: [number, number, number, number];
           /** Where that part goes: a square of 1 by 1, its corner at 0, 0, placed by this. */
           matrix: Matrix;
-          opacity?: number;
           /** Smoothed when it's made larger too, as Office shows pictures; Windows shows a metafile's own pixels. */
           smooth?: boolean;
       }
     | DrawingWords
     /** Another drawing, its whole view placed as a picture is. */
-    | { kind: 'drawing'; drawing: DrawingPreview; matrix: Matrix }
+    | {
+          kind: 'drawing';
+          drawing: DrawingPreview;
+          matrix: Matrix;
+          /** Drawn aside, then put over what's there as one thing: its own parts don't mix with it. */
+          group?: boolean;
+          mask?: DrawingMask;
+      }
     | {
           kind: 'text';
           text: string;
@@ -347,6 +379,8 @@ export type DrawingItem = { clip?: number; blend?: DrawingBlend } & (
           underline?: boolean;
           strike?: boolean;
           paint: DrawingPaint;
+          /** A line round each letter, its width in the units `size` is in. */
+          stroke?: { color: string; width: number };
           /** A color behind it. */
           back?: string;
           align?: 'left' | 'center' | 'right';
@@ -415,10 +449,12 @@ export interface DrawingRun {
     back?: string;
 }
 
-/** A presentation: its slides, each drawn when it's asked for. */
+/** A presentation's slides, or a document's pages: each drawn when it's asked for. */
 export interface SlidesPreview {
     kind: 'slides';
-    /** In pixels, at 96 to the inch. */
+    /** What they're called: slides, unless it says. */
+    of?: 'page';
+    /** The first one's, in pixels at 96 to the inch: a page can have a size of its own, which its drawing says. */
     width: number;
     height: number;
     slides: { title: string; hidden?: boolean; /** What the speaker sees. */ notes?: string }[];

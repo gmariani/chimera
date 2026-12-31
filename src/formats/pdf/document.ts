@@ -94,6 +94,7 @@ export interface Page {
     resources: Dict | null;
     contents: Stream[];
     mediaBox: number[] | null;
+    cropBox: number[] | null;
     rotate: number;
 }
 
@@ -341,7 +342,7 @@ export function readDocument(file: PdfFile): PdfDocument {
         const root = r.dict(catalog?.get('Pages'));
         claimedPages = root ? r.number(root.get('Count')) : null;
         const seen = new Set<Dict>();
-        const walk = (v: Value | undefined, inherited: { resources: Dict | null; mediaBox: number[] | null; rotate: number }, depth: number) => {
+        const walk = (v: Value | undefined, inherited: { resources: Dict | null; mediaBox: number[] | null; cropBox: number[] | null; rotate: number }, depth: number) => {
             const node = r.dict(v);
             if (!node || seen.size >= MAX_NODES) return;
             if (seen.has(node)) {
@@ -349,10 +350,14 @@ export function readDocument(file: PdfFile): PdfDocument {
                 return;
             }
             seen.add(node);
-            const box = r.array(node.get('MediaBox')).map((x) => r.number(x));
+            const box = (key: string) => {
+                const b = r.array(node.get(key)).map((x) => r.number(x));
+                return b.length === 4 && b.every((x) => x !== null) ? (b as number[]) : null;
+            };
             const here = {
                 resources: r.dict(node.get('Resources')) ?? inherited.resources,
-                mediaBox: box.length === 4 && box.every((x) => x !== null) ? (box as number[]) : inherited.mediaBox,
+                mediaBox: box('MediaBox') ?? inherited.mediaBox,
+                cropBox: box('CropBox') ?? inherited.cropBox,
                 rotate: r.number(node.get('Rotate')) ?? inherited.rotate,
             };
             const type = node.name('Type');
@@ -367,9 +372,18 @@ export function readDocument(file: PdfFile): PdfDocument {
             }
             const contents = r.get(node.get('Contents'));
             const streams = (contents instanceof Stream ? [contents] : Array.isArray(contents) ? contents.map((c) => r.stream(c)) : []).filter((s): s is Stream => s !== null);
-            pages.push({ index: pages.length, object: ownerOf(v) ?? -1, dict: node, resources: here.resources, contents: streams, mediaBox: here.mediaBox, rotate: here.rotate });
+            pages.push({
+                index: pages.length,
+                object: ownerOf(v) ?? -1,
+                dict: node,
+                resources: here.resources,
+                contents: streams,
+                mediaBox: here.mediaBox,
+                cropBox: here.cropBox,
+                rotate: here.rotate,
+            });
         };
-        if (root) walk(catalog!.get('Pages'), { resources: null, mediaBox: null, rotate: 0 }, 0);
+        if (root) walk(catalog!.get('Pages'), { resources: null, mediaBox: null, cropBox: null, rotate: 0 }, 0);
         if (claimedPages !== null && claimedPages !== pages.length && !r.sealedObjects)
             warnings.push(`Its page tree says it has ${n(claimedPages)} ${claimedPages === 1 ? 'page' : 'pages'}, but ${n(pages.length)} ${pages.length === 1 ? 'is' : 'are'} in it.`);
     }

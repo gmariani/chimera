@@ -120,6 +120,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `font.ttf` | TrueType font: a square, a curved diamond and a composite of the two; format 4 and 12 cmaps, post names, a kerning pair, a liga ligature | 1,088 bytes |
 | `font.otf` | OpenType font with CFF outlines: the CFF sample with head, hhea, maxp, OS/2, name, post, cmap and hmtx around it | 808 bytes |
 | `document.pdf` | PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table | 2,492 bytes |
+| `drawing.pdf` | PDF 1.7 with pages to draw: shadings, a tiling pattern, see-through and multiplied shapes, a picture with a soft mask, a stencil, an embedded CFF font and a Type 3 one; a turned, cropped page with annotations and a hidden layer | 6,537 bytes |
 | `document-objstm.pdf` | PDF 1.5: the same two pages, most objects packed in an object stream, found through a cross-reference stream with a PNG predictor | 1,344 bytes |
 | `encrypted-rc4.pdf` | PDF encrypted with RC4, 128-bit (revision 3), its user password empty and the owner’s “owner”: it opens without asking | 1,515 bytes |
 | `encrypted-aes256.pdf` | PDF encrypted with AES-256 (revision 6), its user password empty and the owner’s “owner” | 2,052 bytes |

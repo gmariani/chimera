@@ -11,6 +11,7 @@ import type { FilterSpec } from './filters';
 import { pictureFile } from './images';
 import { DICTS, dictKind, roles } from './keys';
 import { Dict, Name, Ref, SEALED, Str, Stream, WHITE, DELIMITER, type Value } from './syntax';
+import { drawPage, pageSize } from './page';
 import { pageText } from './text';
 
 /**
@@ -36,6 +37,13 @@ const plural = (count: number, one: string, many = `${one}s`) => `${n(count)} ${
 const ENTRY_BUDGET = 256 << 20;
 /** Pages whose text is read, at most. */
 const TEXT_PAGES = 2000;
+/** Pages listed to draw, at most. */
+const DRAWN_PAGES = 5000;
+/** A page's first words, for the list of pages. */
+const glimpse = (text: string) => {
+    const line = text.slice(0, 400).replace(/\s+/g, ' ').trim();
+    return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+};
 /** Rows in the objects table, at most. */
 const TABLE_ROWS = 20_000;
 /** What kindOf says of objects it can't tell more about: what refers to them can. */
@@ -440,6 +448,25 @@ const parser: FormatParser = {
 
         // The previews.
         const items: { title: string; preview: Preview }[] = [];
+        if (doc.pages.length && !security?.locked && !security?.problem) {
+            const [width, height] = pageSize(r, doc.pages[0]);
+            items.push({
+                title: `Pages${doc.pages.length > DRAWN_PAGES ? ` (the first ${n(DRAWN_PAGES)} of ${n(doc.pages.length)})` : ''}`,
+                preview: {
+                    kind: 'slides',
+                    of: 'page',
+                    width: Math.round(width),
+                    height: Math.round(height),
+                    slides: doc.pages.slice(0, DRAWN_PAGES).map((_, i) => ({ title: i < texts.length ? glimpse(texts[i]) : `Page ${n(i + 1)}` })),
+                    draw(index: number) {
+                        const page = doc.pages[index];
+                        if (!page) throw new Error('This page isn’t in the file.');
+                        return drawPage(r, doc.catalog, page);
+                    },
+                    note: 'Drawn from the file here, not by a PDF program: nothing in it is run. Colors made for print (CMYK, ICC profiles) are close, not exact.',
+                },
+            });
+        }
         const textPages = texts.map((t, i) => `Page ${i + 1}\n\n${t || '(no text)'}`);
         if (texts.some(Boolean))
             items.push({

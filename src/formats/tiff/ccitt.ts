@@ -54,7 +54,8 @@ const MODES = new Map<number, number>([
     [(7 << 16) | 0b0000010, -3],
 ]);
 
-export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: number, rows: number, options: number): Uint8Array {
+/** Rows of black and white, a bit each, black as 1. `partly` keeps the rows before damage, instead of refusing. */
+export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: number, rows: number, options: number, partly = false): Uint8Array {
     const rowBytes = Math.ceil(width / 8);
     const out = new Uint8Array(rowBytes * rows);
     let pos = 0;
@@ -103,15 +104,16 @@ export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: num
     let reference: number[] = [width, width];
     const twoD = compression === 4 || (compression === 3 && (options & 1) === 1);
 
-    for (let y = 0; y < rows; y++) {
+    const readRow = (y: number): boolean => {
         let changes: number[] = [];
         let oneD = !twoD;
-        if (compression === 2) pos = Math.ceil(pos / 8) * 8;
+        // Bit 3 isn't a TIFF's: a PDF can say every row starts on a byte, in any of the three.
+        if (compression === 2 || options & 8) pos = Math.ceil(pos / 8) * 8;
         if (compression === 3) {
             endOfLine();
             if (twoD) oneD = take(1) === 1;
         }
-        if (pos >= totalBits) break;
+        if (pos >= totalBits) return false;
 
         if (oneD) {
             for (let x = 0, black = false; x < width; black = !black) {
@@ -153,6 +155,15 @@ export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: num
             for (let x = from; x < to; x++) out[row + (x >> 3)] |= 0x80 >> (x & 7);
         }
         reference = [...changes, width, width];
+        return true;
+    };
+    for (let y = 0; y < rows; y++) {
+        try {
+            if (!readRow(y)) break;
+        } catch (e) {
+            if (!partly) throw e;
+            break;
+        }
     }
     return out;
 }

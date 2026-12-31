@@ -650,12 +650,29 @@ export function readCff(data: Uint8Array, base: number, budget = new Fields(), s
         glyphCount: glyphs,
         glyphNames,
         glyph: (index) => {
-            const item = charStrings.items[index];
-            if (!item) return [];
-            const p = privates[fdSelect(index)] ?? privates[0];
-            return charstring(view, item, globalSubrs, p.subrs);
+            const draw = (g: number, part: (code: number) => PathCommand[]) => {
+                const item = charStrings.items[g];
+                return item ? charstring(view, item, globalSubrs, (privates[fdSelect(g)] ?? privates[0]).subrs, part) : [];
+            };
+            // A glyph made of two others, a letter and its accent, by their names: those can't be made of others again.
+            return draw(index, (code) => {
+                const id = standardId(code);
+                const g = id ? glyphNames.indexOf(CFF_STANDARD_STRINGS[id]) : -1;
+                return g < 0 ? [] : draw(g, () => []);
+            });
         },
     };
+}
+
+/** The string ID of the standard encoding's glyph for a code (appendix B): they're numbered in the order of their codes, so it's how many codes before it have one. */
+function standardId(code: number): number {
+    if (code >= 32 && code <= 126) return code - 31;
+    let id = 96;
+    for (const [from, to] of [[161, 175], [177, 180], [182, 189], [191, 191], [193, 200], [202, 203], [205, 208], [225, 225], [227, 227], [232, 235], [241, 241], [245, 245], [248, 251]]) {
+        if (code >= from && code <= to) return id + code - from;
+        id += to - from + 1;
+    } // prettier-ignore
+    return 0;
 }
 
 /** A CID-keyed font: its Top DICT starts with ROS (registry, ordering, supplement). */
@@ -664,7 +681,7 @@ const cidFont = (top: DictEntry[]) => top.some((e) => e.op === 'ROS');
 const bias = (index: Index) => (index.items.length < 1240 ? 107 : index.items.length < 33900 ? 1131 : 32768);
 
 /** Runs a Type 2 charstring, collecting its outline. */
-function charstring(data: Uint8Array, item: [number, number], globals: Index, locals: Index): PathCommand[] {
+function charstring(data: Uint8Array, item: [number, number], globals: Index, locals: Index, part: (code: number) => PathCommand[]): PathCommand[] {
     const path: PathCommand[] = [];
     const stack: number[] = [];
     let x = 0;
@@ -836,6 +853,12 @@ function charstring(data: Uint8Array, item: [number, number], globals: Index, lo
                     width((n) => n === 0 || n === 4);
                     if (open) path.push(['Z']);
                     open = false;
+                    if (stack.length >= 4) {
+                        // The old way to accent a letter (appendix C): where the accent goes, then both glyphs, by code.
+                        const [dx, dy, letter, accent] = stack;
+                        path.push(...part(letter));
+                        for (const c of part(accent)) path.push(c.map((v, i) => (i === 0 ? v : (v as number) + (i % 2 ? dx : dy))) as PathCommand);
+                    }
                     return true;
                 case 12: {
                     const op = data[at++];
