@@ -1,4 +1,4 @@
-import { iccToSrgb, type IccProfile } from '../../core/icc';
+import type { IccProfile } from '../../core/icc';
 import { checkBytes, checkPixels, pixelBuffer } from '../../core/limits';
 import { MATRICES } from '../../core/video-colors';
 import { cmykToRgb } from '../pdf/colors';
@@ -8,8 +8,8 @@ import type { Decoded, Plane } from './decode';
 /**
  * From a codestream's components to colors (ITU T.800 section I.3): a palette may turn one into three, a list says
  * which is which, and a color space says what they mean. The color spaces of Part 2 (T.801 Annex M), which JP2 files
- * also turn up with, are drawn where they're simple, and JPH's (T.814 Annex D). An ICC profile is applied when it's
- * of the kind a JP2 file may have: curves and a matrix, or a curve for gray.
+ * also turn up with, are drawn where they're simple, and JPH's (T.814 Annex D). An ICC profile is
+ * applied when it's of a kind that src/core/icc.ts reads.
  */
 
 export interface Palette {
@@ -223,13 +223,13 @@ export function drawPicture(size: Size, decoded: Decoded, info: ColorInfo): { wi
     const used = colors.slice(0, colorsIn(space ?? 17));
     const count = used.length + (alpha ? 1 : 0);
     const { profile } = info;
-    if (profile && typeof space === 'string' && used.length === profile.curves.length) {
+    if (profile && typeof space === 'string' && used.length === profile.channels) {
         const { width, height, samples } = gatherWide(size, decoded, alpha ? [...used, alpha] : used);
         const rgba = pixelBuffer(width, height, 4);
         for (let i = 0, from = 0, to = 0; i < width * height; i++, from += count, to += 4) {
             const opaque = alpha ? samples[from + used.length] : 65535;
             if (multiplied && opaque) for (let k = 0; k < used.length; k++) samples[from + k] = Math.min(65535, (samples[from + k] * 65535) / opaque);
-            iccToSrgb(profile, samples, from, rgba, to);
+            profile.toSrgb(samples, from, rgba, to);
             rgba[to + 3] = Math.round(opaque / 257);
         }
         return { width, height, rgba, note };

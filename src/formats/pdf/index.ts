@@ -463,7 +463,7 @@ const parser: FormatParser = {
                         if (!page) throw new Error('This page isn’t in the file.');
                         return drawPage(r, doc.catalog, page);
                     },
-                    note: 'Drawn from the file here, not by a PDF program: nothing in it is run. Colors made for print (CMYK, ICC profiles) are close, not exact.',
+                    note: 'Drawn from the file here, not by a PDF program: nothing in it is run. Colors made for print (CMYK) are shown by the color profile the file gives for them; without one, they’re close, not exact.',
                 },
             });
         }

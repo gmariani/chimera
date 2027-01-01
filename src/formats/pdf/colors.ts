@@ -1,13 +1,15 @@
+import { readIcc } from '../../core/icc';
 import type { Resolver } from './file';
 import { readFunction } from './functions';
 import { Dict, Name, Str, Stream, type Value } from './syntax';
 
 /**
- * PDF's color spaces (ISO 32000-1 section 8.6), each as how its numbers become red, green and blue. ICC profiles aren't
- * run: their colors are taken as the gray, RGB or CMYK they have as many numbers as. An ink of its own (Separation,
+ * PDF's color spaces (ISO 32000-1 section 8.6), each as how its numbers become red, green and blue. Colors with an
+ * ICC profile go through it (src/core/icc.ts); when it can't be read, they're taken as what the file gives in its place,
+ * or as the gray, RGB or CMYK they have as many numbers as. An ink of its own (Separation,
  * DeviceN) goes through the function the file gives for showing it in ordinary colors.
  *
- * CMYK is shown as inks on paper: each of the sixteen ways to lay the four over each other has a color, and a mix is
+ * CMYK with no profile is shown as inks on paper: each of the sixteen ways to lay the four over each other has a color, and a mix is
  * those by how much of the paper each covers (Neugebauer's equations). The solid inks' colors are the ones Adobe's
  * programs show for them with U.S. web printing's profile (pure cyan is #00AEEF, pure black #231F20).
  */
@@ -85,6 +87,41 @@ function lab(range: number[]): Space {
     };
 }
 
+/** The most a file's profiles may be together, far more than real ones are (half a megabyte for print); past it, colors are taken as if there were none. */
+const MAX_PROFILE_BYTES = 1 << 25;
+const MAX_PROFILES = 64;
+/** Each file's profiles as color spaces, null for those that can't be read: a page names the same one over and over. */
+const profiles = new WeakMap<Resolver, { spaces: Map<Stream, Space | null>; left: number }>();
+
+/** The color space an ICC profile makes, `plain` being the one without it. */
+function byProfile(r: Resolver, stream: Stream, plain: Space): Space | null {
+    let known = profiles.get(r);
+    if (!known) profiles.set(r, (known = { spaces: new Map(), left: MAX_PROFILE_BYTES }));
+    const before = known.spaces.get(stream);
+    if (before !== undefined) return before;
+    if (known.spaces.size >= MAX_PROFILES) return null;
+    const { data } = r.decode(stream, known.left);
+    known.left = Math.max(0, known.left - data.length);
+    const profile = readIcc(data);
+    let space: Space | null = null;
+    if (profile?.channels === plain.components) {
+        const samples = new Uint16Array(profile.channels);
+        space = profile.plain
+            ? plain
+            : {
+                  components: plain.components,
+                  name: `${plain.name} by an ICC profile`,
+                  start: plain.start,
+                  rgb(s, o, at) {
+                      for (let i = 0; i < samples.length; i++) samples[i] = Math.round(unit(s[i]) * 65535);
+                      profile.toSrgb(samples, 0, o, at);
+                  },
+              };
+    }
+    known.spaces.set(stream, space);
+    return space;
+}
+
 /** The color space a value names, `resources` holding those a page names itself; null when it can't be read. */
 export function readSpace(r: Resolver, v: Value | undefined, resources: Dict | null = null, depth = 0): Space | null {
     const cs = r.get(v);
@@ -107,10 +144,14 @@ export function readSpace(r: Resolver, v: Value | undefined, resources: Dict | n
         case 'ICCBased': {
             const stream = r.stream(cs[1]);
             const count = r.number(stream?.dict.get('N'));
-            const plain = count === 1 ? GRAY : count === 4 ? CMYK : RGB;
+            const device = count === 1 ? GRAY : count === 4 ? CMYK : RGB;
+            // It starts with every number 0, even for CMYK, where that's no ink at all (table 74).
+            const plain = count === 4 ? { ...CMYK, start: [0, 0, 0, 0] } : device;
+            const own = stream && byProfile(r, stream, plain);
+            if (own) return own;
             const other = stream && readSpace(r, stream.dict.get('Alternate'), resources, depth + 1);
             // An alternate with another number of components can't be what the numbers are for.
-            return other && other.components === plain.components ? other : plain;
+            return other && other !== device && other.components === plain.components ? other : plain;
         }
         case 'Indexed':
         case 'I': {

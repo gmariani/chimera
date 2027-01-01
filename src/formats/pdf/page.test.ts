@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { encodeCodestream, box, jp2 } from '../jpeg2000/encoder.test-util';
 import { pageInfo, segment, symbols, text } from '../jbig2/encoders.test-util';
 import type { DrawingItem, DrawingPreview, Preview } from '../../core/types';
+import { APPLE_RGB, CMYK_TABLES, GRAY_FORMULA } from '../../core/icc.test-util';
 import { cffFont } from '../../testing/samples';
 import { readCff } from '../font/cff';
 import { Fields } from '../font/table';
@@ -112,6 +113,38 @@ describe('PDF: colors', () => {
         const spaces = '/ColorSpace << /Spot [/Separation /Rust /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.6 0.2 0] /N 1 >>] /Lab [/Lab << /WhitePoint [0.9505 1 1.089] >>] >>';
         const d = draw('/Spot cs 1 scn 0 0 50 50 re f 0.5 scn 50 0 50 50 re f /Lab cs 100 0 0 scn 0 50 50 50 re f', { resources: spaces });
         expect(d.items.map(color)).toEqual(['#993300', '#cc9980', '#ffffff']);
+    });
+    it('shows colors by the ICC profile the file gives for them', () => {
+        const profile = (num: number, n: number, stream: Uint8Array, more = '') => ({ num, value: `<< /N ${n} ${more} >>`, stream });
+        const objects = [profile(10, 3, APPLE_RGB), profile(11, 4, CMYK_TABLES), profile(12, 1, GRAY_FORMULA)];
+        const resources = '/ColorSpace << /A [/ICCBased 10 0 R] /C [/ICCBased 11 0 R] /G [/ICCBased 12 0 R] /I [/Indexed [/ICCBased 10 0 R] 1 <000000c83214>] >>';
+        const box = '0 0 9 9 re f';
+        const d = draw(`/A cs 0.7843 0.1961 0.0784 sc ${box} /C cs ${box} 0.7843 0.1176 0.3529 0.2353 sc ${box} /G cs 0.5 sc ${box} /I cs 1 sc ${box}`, { resources, objects });
+        // As LittleCMS has them (src/core/icc.test.ts). Inks start as none at all, and the gray is sRGB's own.
+        expect(d.items.map(color)).toEqual(['#d8491d', '#ffffff', '#33887d', '#808080', '#d8491d']);
+
+        const image = {
+            num: 13,
+            value: '<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace [/ICCBased 11 0 R] >>',
+            stream: Uint8Array.of(200, 30, 90, 60, 0, 0, 0, 0),
+        };
+        const drawn = draw('/P Do', { resources: '/XObject << /P 13 0 R >>', objects: [...objects, image] });
+        expect(Array.from(drawn.pictures[0].rgba)).toEqual([51, 136, 125, 255, 255, 255, 255, 255]);
+    });
+    it('takes a color as what the file gives in the profile’s place, when it can’t be used', () => {
+        const spot = '[/Separation /Rust /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.6 0.2 0] /N 1 >>]';
+        const fill = (n: number, data: Uint8Array, numbers: string, alternate = '') =>
+            color(
+                draw(`/A cs ${numbers} sc 0 0 9 9 re f`, {
+                    resources: '/ColorSpace << /A [/ICCBased 10 0 R] >>',
+                    objects: [{ num: 10, value: `<< /N ${n} ${alternate} >>`, stream: data }],
+                }).items[0]
+            );
+        // Damaged; for other colors than the file says; and with a color of its own to use instead.
+        expect(fill(3, APPLE_RGB.subarray(0, 150), '1 0.2 0')).toBe('#ff3300');
+        expect(fill(3, CMYK_TABLES, '1 0.2 0')).toBe('#ff3300');
+        expect(fill(4, APPLE_RGB, '0 0 0 1')).toBe('#231f20');
+        expect(fill(1, Uint8Array.of(1, 2, 3), '1', `/Alternate ${spot}`)).toBe('#993300');
     });
     it('gives nothing for a space inside itself', () => {
         const { r, ref } = holding('[/Indexed 2 0 R 1 <000000ffffff>]');

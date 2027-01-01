@@ -16,7 +16,7 @@ import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, WHITE, type Value } fro
  * and shadings, transparency (section 11: groups, soft masks, blend modes), layers that start hidden, and what
  * annotations and form fields look like (section 12.5.5).
  *
- * Taken more simply: ICC profiles (see colors.ts), overprinting, knockout groups, and lines drawn with a gradient, which get the color in its middle.
+ * Taken more simply: overprinting, knockout groups, and lines drawn with a gradient, which get the color in its middle.
  */
 
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
