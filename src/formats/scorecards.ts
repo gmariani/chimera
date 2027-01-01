@@ -571,6 +571,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'pictures aren’t fetched, math and diagrams are shown as written, and code isn’t colored',
         against: 'all 652 of CommonMark’s examples and the 23 of GitHub’s additions',
     },
+    csv: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every row and value, whatever separates them (commas, semicolons, tabs, bars), quoted values over several lines, Excel’s “sep=” line and UTF-16 exports; headings told from values; formulas a spreadsheet program would run',
+        missing: 'quotes other than ", and lines meant as comments, which are shown as rows',
+        against: 'Python’s csv module',
+    },
     text: {
         depth: 'solid',
         checked: 'real files',

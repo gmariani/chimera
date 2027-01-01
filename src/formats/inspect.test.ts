@@ -194,7 +194,7 @@ describe.skipIf(!existsSync(SAMPLES))('samples, real and disguised', () => {
                     label
                 ).toBe(true);
             // Text-based formats take base64 as text too: the disguise is nothing to catch there.
-            if (['raw', 'text', 'ini', 'markdown'].includes(real.format.id) || data.length < 64) return;
+            if (['raw', 'text', 'ini', 'markdown', 'csv'].includes(real.format.id) || data.length < 64) return;
 
             const fake = await open(concat(data.subarray(0, 16), base64(data.subarray(16))), name);
             // Caught: called out, or not taken for the real thing (its parser refused it), or taken for it but with something to say.

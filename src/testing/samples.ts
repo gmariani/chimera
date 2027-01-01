@@ -7887,6 +7887,18 @@ export function samples(): Sample[] {
         { name: 'font.pfa', format: 'type1', about: 'The same Type 1 font with its encrypted part in hexadecimal (.pfa)', data: type1Font({ form: 'pfa' }) },
         { name: 'font.t1', format: 'type1', about: 'The same Type 1 font as it is, its encrypted part in binary (.t1)', data: type1Font({ form: 't1' }) },
         { name: 'font.afm', format: 'afm', about: 'The Type 1 font’s metrics (AFM): widths, bounds, two kerning pairs, a track, an accented letter', data: fontMetrics() },
+        {
+            name: 'table.csv',
+            format: 'csv',
+            about: 'Table separated by commas: headings, numbers, and values in quotes with a comma, a quote and a line break in them',
+            data: Uint8Array.from(text('Name,Cost,Speed,Notes\r\nHarvester,1400,12,"Slow, but tough"\r\nQuad,400,40,"The ""scout"""\r\nCarryall,800,60,"Flies\r\non its own"\r\nMCV,900,8,\r\n')),
+        },
+        {
+            name: 'table.tsv',
+            format: 'csv',
+            about: 'A table separated by tabs, as Excel writes “Unicode text”: UTF-16',
+            data: Uint8Array.from([0xff, 0xfe, ...Array.from('Name\tCost\tSpeed\r\nHarvester\t1400\t12\r\nQuad\t400\t40\r\n').flatMap((c) => [c.charCodeAt(0), 0])]),
+        },
         { name: 'font.pfm', format: 'pfm', about: 'The Type 1 font’s metrics as Windows has them (PFM): a width for each code, two kerning pairs, a track', data: windowsFontMetrics() },
         {
             name: 'document.md',

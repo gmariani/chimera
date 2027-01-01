@@ -47,7 +47,7 @@ const exhausting = (e: unknown) => e instanceof TooBig || (e instanceof RangeErr
 const unique = <T>(list: T[]) => [...new Set(list)];
 
 /** The formats any text is read as. */
-const PLAIN = ['text', 'markdown'];
+const PLAIN = ['text', 'markdown', 'csv'];
 
 /** True when a format here reads these bytes: by its signature, not just because it's text. */
 function recognized(data: Uint8Array): FormatDescriptor | null {

@@ -123,6 +123,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `font.pfa` | The same Type 1 font with its encrypted part in hexadecimal (.pfa) | 3,269 bytes |
 | `font.t1` | The same Type 1 font as it is, its encrypted part in binary (.t1) | 2,283 bytes |
 | `font.afm` | The Type 1 font’s metrics (AFM): widths, bounds, two kerning pairs, a track, an accented letter | 891 bytes |
+| `table.csv` | Table separated by commas: headings, numbers, and values in quotes with a comma, a quote and a line break in them | 138 bytes |
+| `table.tsv` | A table separated by tabs, as Excel writes “Unicode text”: UTF-16 | 100 bytes |
 | `font.pfm` | The Type 1 font’s metrics as Windows has them (PFM): a width for each code, two kerning pairs, a track | 709 bytes |
 | `document.md` | Markdown document: headings, lists, a task list, a quote, a notice, code, a table, links, HTML, a footnote, a comment that doesn’t show | 852 bytes |
 | `font.ttf` | TrueType font: a square, a curved diamond and a composite of the two; format 4 and 12 cmaps, post names, a kerning pair, a liga ligature | 1,088 bytes |
