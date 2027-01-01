@@ -3,8 +3,10 @@ import { dosAttributes, dosDate, dosTime } from '../core/dos-fields';
 import { deflateFields } from '../core/deflate-steps';
 import { type BitPart, FieldReader, h, n } from '../core/field-reader';
 import { inflate } from '../core/inflate';
-import { checkBytes } from '../core/limits';
+import { MAX_BYTES } from '../core/limits';
 import { Listed, type Room } from '../core/listed';
+import { Lzx, type LzxBlock } from '../core/lzx';
+import { Quantum } from '../core/quantum';
 import { stepBudget } from '../core/steps';
 import type { Entry, Field, FormatParser, TableRow } from '../core/types';
 import { sniffCab } from './cab-sniff';
@@ -19,7 +21,8 @@ import { readSignature, signedBy } from './pkcs7';
  * LZX), that its files are stretches of. Each block has a checksum, its compressed size and its size unpacked.
  *
  * MSZIP: each block "CK" and raw Deflate, unpacking to at most 32 KB, its back-references able to reach into the 32 KB
- * before it, in the blocks before. Quantum and LZX folders are listed, but not unpacked here.
+ * before it, in the blocks before. Quantum (core/quantum.ts) and LZX (core/lzx.ts) reach back further, in a window the
+ * folder's entry gives the size of.
  *
  * A signed cabinet (DirectX's redistributables) carries an Authenticode signature right after its end, and 20 bytes set
  * aside in its header say where: 0, 16 (the size of what follows), where the signature starts and its size, and 8
@@ -30,6 +33,9 @@ import { readSignature, signedBy } from './pkcs7';
  * (https://learn.microsoft.com/openspecs/exchange_server_protocols/ms-mci): the Structure view's names are theirs, and
  * tcomp's those of the Cabinet SDK's fci.h, which has the parts of typeCompress.
  */
+
+/** A window of 2 to the power of `bits`: "32 KB", "2 MB". */
+const windowLabel = (bits: number) => (bits >= 20 ? `${2 ** (bits - 20)} MB` : `${2 ** (bits - 10)} KB`);
 
 const COMPRESSION = ['none', 'MSZIP', 'Quantum', 'LZX'];
 const PREV = 0x01;
@@ -189,7 +195,7 @@ const parser: FormatParser = {
             const f = { at: b.u32(p), blocks: b.u16(p + 4), type: b.u16(p + 6) };
             folders.push(f);
             const method = COMPRESSION[f.type & 15] ?? `method ${f.type & 15}`;
-            const window = (f.type & 15) >= 2 ? `, a ${2 ** ((f.type >> 8) & 31) / 1024} KB window` : '';
+            const window = (f.type & 15) >= 2 ? `, a ${windowLabel((f.type >> 8) & 31)} window` : '';
             const q = new FieldReader(data, p);
             q.u32('Data’s place', 'coffCabStart', { note: 'Where the folder’s first block of data is, in bytes from the cabinet’s start.' });
             q.u16('Blocks', 'cCFData', { note: 'How many blocks of data the folder has in this cabinet.' });
@@ -274,6 +280,13 @@ const parser: FormatParser = {
                     2,
                     [
                         ...dosAttributes(['_A_RDONLY', '_A_HIDDEN', '_A_SYSTEM', null, null, '_A_ARCH']),
+                        [
+                            11,
+                            1,
+                            'Compressed on disk',
+                            undefined,
+                            'Windows kept the file compressed on the disk it was packed from: Internet Explorer 4’s cabinets have it. It’s not one of cabinets’ own.',
+                        ],
                         [6, 1, 'Run after extracting', '_A_EXEC', 'The program extracting it is to run it then.'],
                         [7, 1, 'Name in UTF-8', '_A_NAME_IS_UTF', 'The name is in UTF-8. When it isn’t set, it’s in whatever code page the computer used.'],
                     ],
@@ -282,7 +295,8 @@ const parser: FormatParser = {
                 q.push(field('Name', q.at, next - q.at, f.name || '(empty)', 'The file’s name, and the folders it’s in with “\\” between them. Ends in a zero.', 'szName', f.name));
                 return q.fields;
             });
-            if (attributes & ~0xe7) warnings.push(`${f.name} has attributes the format doesn’t define (0x${hex(attributes & ~0xe7, 4)}).`);
+            // (0x800 is Windows' own "compressed", which some packers copied in with the rest.)
+            if (attributes & ~0x8e7) warnings.push(`${f.name} has attributes the format doesn’t define (0x${hex(attributes & ~0x8e7, 4)}).`);
             if (f.folder < 0xfffd && f.folder >= folderCount)
                 warnings.push(`${f.name} says it’s in folder ${f.folder + 1}, but there ${folderCount === 1 ? 'is' : 'are'} ${folderCount.toLocaleString('en-US')}.`);
             p = name.next;
@@ -305,6 +319,11 @@ const parser: FormatParser = {
             let q = f.at;
             let failed = '';
             let history: Uint8Array = new Uint8Array(0);
+            /** What unpacks a Quantum or LZX folder, from its first block on. */
+            let decoder: Lzx | Quantum | null = null;
+            let lzxBlocks: LzxBlock[] = [];
+            /** The size an LZX folder's CALLs were translated with. */
+            let translated: number | null = null;
             let short = 0;
             // Its first block's start, and the size of what's before it, are in the cabinet before.
             const headless = i === 0 && files.some((x) => x.folder === 0xfffd || x.folder === 0xffff);
@@ -327,6 +346,67 @@ const parser: FormatParser = {
                     break;
                 }
                 const bytes = data.subarray(at, at + packed);
+                const before = history;
+                lzxBlocks = [];
+                const unpack = () => {
+                    // A block split between two cabinets: half of it is here, and the cabinet with the rest has its size.
+                    if (!unpackedSize && packed && k === f.blocks - 1 && flags & NEXT) return;
+                    if (failed || headless || method > 3) return;
+                    if (unpackedSize > BLOCK) {
+                        failed = `its block ${k + 1} says it unpacks to ${bytesLabel(unpackedSize)}, more than the 32 KB a block can`;
+                        return;
+                    }
+                    // Big installers pass this honestly: what fits is still taken out, and the structure shown.
+                    if (total + unpackedSize > MAX_BYTES) {
+                        failed = `its block ${k + 1} takes what’s unpacked past the ${bytesLabel(MAX_BYTES)} the app allows, so it stops there`;
+                        return;
+                    }
+                    total += unpackedSize;
+                    if (method === 0) {
+                        if (packed !== unpackedSize) failed = `its block ${k + 1} is ${bytesLabel(packed)}, but says it’s ${bytesLabel(unpackedSize)} unpacked, and it isn’t compressed`;
+                        else parts.push(bytes);
+                        return;
+                    }
+                    if (method > 1) {
+                        try {
+                            decoder ??= method === 2 ? new Quantum((f.type >> 8) & 31) : new Lzx((f.type >> 8) & 31);
+                            if (decoder instanceof Lzx) {
+                                const made = decoder.frame(bytes, unpackedSize);
+                                lzxBlocks = made.blocks;
+                                translated = decoder.translation;
+                                parts.push(made.data);
+                            } else parts.push(decoder.frame(bytes, unpackedSize));
+                            // The blocks are counted on being 32 KB, where each starts afresh.
+                            if (k < f.blocks - 1 && unpackedSize < BLOCK) short++;
+                        } catch (e) {
+                            failed = `its block ${k + 1} can’t be unpacked: ${e instanceof Error ? e.message.replace(/\.$/, '') : e}`;
+                        }
+                        return;
+                    }
+                    if (bytes[0] !== 0x43 || bytes[1] !== 0x4b) {
+                        failed = `its block ${k + 1} doesn’t start with "CK", as an MSZIP block does`;
+                        return;
+                    }
+                    try {
+                        const out = inflate(bytes.subarray(2), unpackedSize, BLOCK, { raw: true, dictionary: history });
+                        if (out.length !== unpackedSize) failed = `its block ${k + 1} unpacks to ${bytesLabel(out.length)}, not the ${bytesLabel(unpackedSize)} it says`;
+                        // Every block but the last is a full 32 KB in every real cabinet: the history is then the same
+                        // whether a program keeps it as a 32 KB window (libmspack, cabextract) or as what came before.
+                        if (k < f.blocks - 1 && out.length < BLOCK) short++;
+                        parts.push(out);
+                        // What the next block can reach back into: the last 32 KB, of this block and those before.
+                        const next = new Uint8Array(Math.min(BLOCK, history.length + out.length));
+                        const fromOut = Math.min(out.length, next.length);
+                        next.set(history.subarray(history.length - (next.length - fromOut)));
+                        next.set(out.subarray(out.length - fromOut), next.length - fromOut);
+                        history = next;
+                    } catch (e) {
+                        failed = `its block ${k + 1} can’t be unpacked: ${e instanceof Error ? e.message : e}`;
+                    }
+                };
+                unpack();
+                const starts = lzxBlocks;
+                const translation = k === 0 ? translated : null;
                 const start = q;
                 blockFields.add(
                     field(
@@ -346,46 +426,19 @@ const parser: FormatParser = {
                         if (method === 1 && packed > 2 && bytes[0] === 0x43 && bytes[1] === 0x4b) {
                             w.fixed('Mark', 'MSZIP signature', 2, 'Always “CK”, for Phil Katz, who made ZIP: it starts every MSZIP block.');
                             w.bytes('Data', 'Compressed data', packed - 2, 'The block’s data, in Deflate. A repeat can reach back into the blocks before.');
-                            w.fields.at(-1)!.children = deflateFields(data, at + 2, at + packed, steps, { dictionary: history });
-                        } else w.bytes('Data', 'ab', packed, method ? `The block’s data, packed with ${COMPRESSION[method] ?? 'a method that isn’t known'}.` : 'The block’s data, as it is.');
+                            w.fields.at(-1)!.children = deflateFields(data, at + 2, at + packed, steps, { dictionary: before });
+                        } else {
+                            w.bytes('Data', 'ab', packed, method ? `The block’s data, packed with ${COMPRESSION[method] ?? 'a method that isn’t known'}.` : 'The block’s data, as it is.');
+                            const facts: [string, string][] = starts.slice(0, 50).map((x) => ['LZX block starts', `${x.kind}, unpacks to ${bytesLabel(x.size)}`]);
+                            if (translation !== null)
+                                facts.unshift(['Program code', translation ? `The targets of CALLs are made absolute, for a size of ${bytesLabel(translation)}` : 'Packed as it is']);
+                            if (facts.length && w.fields.length) w.fields.at(-1)!.facts = facts;
+                        }
                         return w.fields;
                     }
                 );
                 if (sum && cabChecksum(data.subarray(q + 4, q + 8), cabChecksum(bytes)) !== sum) badSums++;
                 q = at + packed;
-                // A block split between two cabinets: half of it is here, and the cabinet with the rest has its size.
-                if (!unpackedSize && packed && k === f.blocks - 1 && flags & NEXT) continue;
-                if (failed || headless || method > 1) continue;
-                if (unpackedSize > BLOCK) {
-                    failed = `its block ${k + 1} says it unpacks to ${bytesLabel(unpackedSize)}, more than the 32 KB a block can`;
-                    continue;
-                }
-                total = checkBytes(total + unpackedSize, 'The cabinet’s files, unpacked');
-                if (method === 0) {
-                    if (packed !== unpackedSize) failed = `its block ${k + 1} is ${bytesLabel(packed)}, but says it’s ${bytesLabel(unpackedSize)} unpacked, and it isn’t compressed`;
-                    else parts.push(bytes);
-                    continue;
-                }
-                if (bytes[0] !== 0x43 || bytes[1] !== 0x4b) {
-                    failed = `its block ${k + 1} doesn’t start with "CK", as an MSZIP block does`;
-                    continue;
-                }
-                try {
-                    const out = inflate(bytes.subarray(2), unpackedSize, BLOCK, { raw: true, dictionary: history });
-                    if (out.length !== unpackedSize) failed = `its block ${k + 1} unpacks to ${bytesLabel(out.length)}, not the ${bytesLabel(unpackedSize)} it says`;
-                    // Every block but the last is a full 32 KB in every real cabinet: the history is then the same
-                    // whether a program keeps it as a 32 KB window (libmspack, cabextract) or as what came before.
-                    if (k < f.blocks - 1 && out.length < BLOCK) short++;
-                    parts.push(out);
-                    // What the next block can reach back into: the last 32 KB, of this block and those before.
-                    const next = new Uint8Array(Math.min(BLOCK, history.length + out.length));
-                    const fromOut = Math.min(out.length, next.length);
-                    next.set(history.subarray(history.length - (next.length - fromOut)));
-                    next.set(out.subarray(out.length - fromOut), next.length - fromOut);
-                    history = next;
-                } catch (e) {
-                    failed = `its block ${k + 1} can’t be unpacked: ${e instanceof Error ? e.message : e}`;
-                }
             }
             room = blockFields.spare;
             if (blockFields.fields.length)
@@ -398,7 +451,7 @@ const parser: FormatParser = {
                     `${plural(short, 'block')} of folder ${i + 1} ${short === 1 ? 'unpacks' : 'unpack'} to less than 32 KB, though not the last: programs differ on what the blocks after reach back into, so its files may come out differently elsewhere.`
                 );
             if (failed) warnings.push(`Folder ${i + 1} can’t be unpacked in full: ${failed}. The files past where it stops aren’t taken out.`);
-            if (method > 1 || headless) {
+            if (method > 3 || headless) {
                 unpacked.push(null);
                 continue;
             }
@@ -420,7 +473,6 @@ const parser: FormatParser = {
         let skipped = 0;
         for (const f of files) {
             const folder = f.folder >= 0xfffd ? null : unpacked[f.folder];
-            const method = f.folder < folders.length ? COMPRESSION[folders[f.folder].type & 15] : undefined;
             if (f.folder >= 0xfffd) continued++;
             const inside = folder && f.offset + f.size <= folder.length ? folder.subarray(f.offset, f.offset + f.size) : null;
             if (folder && !inside) skipped++;
@@ -435,10 +487,7 @@ const parser: FormatParser = {
                     attributes: ATTRIBUTES.filter(([bit]) => f.attributes & bit)
                         .map(([, text]) => text)
                         .join(', '),
-                    folder:
-                        f.folder >= 0xfffd
-                            ? 'spans cabinets'
-                            : `${f.folder + 1}${method && method !== 'none' && method !== 'MSZIP' ? ` (${method}, not unpacked here)` : f.folder === 0 && continues ? ' (starts in the cabinet before)' : ''}`,
+                    folder: f.folder >= 0xfffd ? 'spans cabinets' : `${f.folder + 1}${f.folder === 0 && continues ? ' (starts in the cabinet before)' : ''}`,
                 },
             });
         }
@@ -482,15 +531,11 @@ const parser: FormatParser = {
         }
 
         const methods = [...new Set(folders.map((f) => COMPRESSION[f.type & 15] ?? 'unknown'))];
-        const unpackable = folders.filter((f) => (f.type & 15) > 1).length;
         return {
             title: 'Microsoft cabinet (CAB)',
             summary: [
                 ['Files', `${fileCount.toLocaleString('en-US')}, ${bytesLabel(files.reduce((n, f) => n + f.size, 0))} unpacked`],
                 ['Compression', methods.join(', ') || 'none'],
-                ...(unpackable
-                    ? [['Not unpacked', `${plural(unpackable, 'folder')} in ${methods.filter((m) => m !== 'none' && m !== 'MSZIP').join(' and ')}, which isn’t unpacked here`] as [string, string]]
-                    : []),
                 ...(flags & (PREV | NEXT)
                     ? [
                           [

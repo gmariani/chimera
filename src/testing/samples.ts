@@ -13,6 +13,8 @@
 import { emfPicture, emfPlusPicture, wmfPicture } from './metafiles.ts';
 import { crc32 } from '../core/crc32.ts';
 import { implode } from '../core/implode.test-util.ts';
+import { packLzx, unpackSteps, type LzxStep } from '../core/lzx.test-util.ts';
+import { packQuantum, type QuantumStep } from '../core/quantum.test-util.ts';
 import { refPack } from '../core/refpack.test-util.ts';
 import { dune2Compress, lcwLiterals, lcwRuns, lzw, rle } from '../formats/westwood/encoders.test-util.ts';
 import { MIS } from '../formats/dune2000/mission-sniff.ts';
@@ -2028,6 +2030,55 @@ export function cabinet({ signed = false, short = false }: { signed?: boolean; s
     ];
     const folders = [...u32(dataAt[0]), ...u16(1), ...u16(0), ...u32(dataAt[1]), ...u16(2), ...u16(1)];
     return bytes(header, folders, fileBytes, blockBytes, signature);
+}
+
+/**
+ * A cabinet of one file in one folder in LZX or Quantum: 40,000 bytes, so a second block goes on from the first. Text,
+ * CALL instructions for LZX to translate, and repeats near and far; LZX's has all three kinds of block.
+ */
+export function packedCabinet(method: 'LZX' | 'Quantum'): Uint8Array {
+    const sentence = [...text(`The same words again, in ${method}. `)];
+    /** A program's CALLs to one place, as LZX packs them: all the same, whatever each was before. */
+    const calls = Array.from({ length: 20 }, () => [0xe8, ...u32(20_000)]).flat();
+    const start = [...sentence, ...calls];
+    let steps: LzxStep[] = [...start];
+    const size = () => steps.reduce<number>((n, s) => n + (typeof s === 'number' ? 1 : s[0]), 0);
+    steps.push([3, start.length], [4, start.length], [5, start.length]);
+    while (size() + 250 < 32768) steps.push([250, start.length]);
+    steps.push([32768 - size(), 1000]);
+    const first = steps;
+    steps = [[200, 32768], ...text(' Then '), [6, 2], [40, 32000]];
+    while (size() + 200 <= 7000) steps.push([200, 500]);
+    steps.push([7000 - size(), 499]);
+    const second = steps;
+    const last = Array.from({ length: 232 }, (_, i) => (i * 7) & 255);
+    const unpacked = unpackSteps([{ steps: first }, { steps: second }, { steps: last }]);
+    const packed =
+        method === 'LZX'
+            ? packLzx(
+                  [
+                      { kind: 'verbatim', steps: first },
+                      { kind: 'aligned', steps: second },
+                      { kind: 'uncompressed', steps: last, recent: [1, 1, 1] },
+                  ],
+                  { translation: 40_000 }
+              )
+            : packQuantum([...first, ...second, ...last] as QuantumStep[]);
+    const name = [...text('words.bin'), 0];
+    const [date, time] = [(17 << 9) | (4 << 5) | 23, (14 << 11) | (2 << 5) | 5];
+    const filesAt = 36 + 8;
+    const dataAt = filesAt + 16 + name.length;
+    const sizes = [32768, unpacked.length - 32768];
+    const blocks = packed.flatMap((p, i) => {
+        const head = [...u16(p.length), ...u16(sizes[i])];
+        return [...u32(cabSum(head, cabSum(Array.from(p)))), ...head, ...p];
+    });
+    return bytes(
+        text('MSCF'), u32(0), u32(dataAt + blocks.length), u32(0), u32(filesAt), u32(0), [3, 1], u16(1), u16(1), u16(0), u16(0x1997), u16(0),
+        u32(dataAt), u16(packed.length), u16(method === 'LZX' ? 0x1503 : 0x1572),
+        u32(unpacked.length), u32(0), u16(0), u16(date), u16(time), u16(0x20), name,
+        blocks
+    ); // prettier-ignore
 }
 
 /** A stream (with data) or a storage (with what's in it) for compoundFile. */
@@ -7350,6 +7401,13 @@ export function samples(): Sample[] {
             data: as3SharedObject(),
         },
         { name: 'cabinet.cab', format: 'cab', about: 'Microsoft cabinet: a folder stored, a folder in MSZIP whose second block reaches back into the first, checksums', data: cabinet() },
+        {
+            name: 'cabinet-lzx.cab',
+            format: 'cab',
+            about: 'Microsoft cabinet in LZX: verbatim, aligned offset and uncompressed blocks, CALLs translated, repeats across blocks',
+            data: packedCabinet('LZX'),
+        },
+        { name: 'cabinet-quantum.cab', format: 'cab', about: 'Microsoft cabinet in Quantum: every kind of repeat, its models put in order, repeats across blocks', data: packedCabinet('Quantum') },
         {
             name: 'cabinet-signed.cab',
             format: 'cab',

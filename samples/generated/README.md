@@ -55,6 +55,8 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `save-as2.sol` | Flash shared object from ActionScript 2, in AMF0: every type, a typed object, a sparse array, a dated time zone, an object referring to itself | 271 bytes |
 | `save-as3.sol` | Flash shared object from ActionScript 3, in AMF3: every type, a class described once and used again, strings and objects by reference, vectors, a dictionary, a byte array | 398 bytes |
 | `cabinet.cab` | Microsoft cabinet: a folder stored, a folder in MSZIP whose second block reaches back into the first, checksums | 482 bytes |
+| `cabinet-lzx.cab` | Microsoft cabinet in LZX: verbatim, aligned offset and uncompressed blocks, CALLs translated, repeats across blocks | 796 bytes |
+| `cabinet-quantum.cab` | Microsoft cabinet in Quantum: every kind of repeat, its models put in order, repeats across blocks | 833 bytes |
 | `cabinet-signed.cab` | Microsoft cabinet, signed: the same files, an Authenticode signature after it that its header points to | 1,330 bytes |
 | `certificate-v1.cer` | X.509 certificate, version 1: no version written, no extensions, as the first roots were | 357 bytes |
 | `certificates.spc` | A bag of certificates: PKCS #7 signed data alone with two certificates and no signer, as Internet Explorer 3 keeps one | 772 bytes |

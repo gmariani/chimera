@@ -136,7 +136,9 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
     const wrapped = format.wraps && parsed?.entries?.length === 1 ? detect(parsed.entries[0].data, context.name ?? shownName ?? null) : null;
     // (An encrypted .docx is a compound file, not the ZIP its name says; a program that holds what its name says is told apart below.)
     const heldName = !!ext && !sig?.runs && !sig?.codeless && !!parsed?.alsoNamed?.includes(ext);
-    const nameHolds = !ext || !claimed.length || heldName || fits.includes(format) || (!!wrapped && fits.includes(wrapped)) || (textual && claimed.some((f) => f.id === 'text'));
+    // (A kind known only by its first bytes goes by the name as well: LEADTOOLS' .cmp, which isn't Westwood's.)
+    const knownByName = !!sig && !sig.format && !sig.runs && !sig.codeless && namedAs(sig, ext);
+    const nameHolds = !ext || !claimed.length || heldName || knownByName || fits.includes(format) || (!!wrapped && fits.includes(wrapped)) || (textual && claimed.some((f) => f.id === 'text'));
     const signatureHolds = !signed || signed === format;
     const readsAlso: FormatDescriptor[] = [];
     if (!forced) {

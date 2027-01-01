@@ -343,9 +343,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     cab: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'stored and MSZIP folders, checksums, signatures',
-        missing: 'Quantum and LZX folders are listed, not unpacked',
-        against: 'cabextract, and IE 3’s and TS’s cabinets',
+        reads: 'stored, MSZIP, Quantum and LZX folders, checksums, signatures',
+        missing: 'LZX’s and Quantum’s codes aren’t shown one by one; files split between cabinets aren’t joined',
+        against: 'cabextract and 7-Zip (every file in 65 of DirectX’s LZX cabinets, and in Windows 95’s and IE 4’s Quantum ones), and IE 3’s and TS’s cabinets',
     },
     cfb: {
         depth: 'solid',

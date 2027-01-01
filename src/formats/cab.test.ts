@@ -2,10 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Parsed } from '../core/types';
 import { gameDir } from '../testing/game-data';
-import { cabinet } from '../testing/samples';
+import { cabinet, packedCabinet } from '../testing/samples';
 import cab from './cab';
 import { detect } from './index';
 import { inspect } from './inspect';
@@ -153,6 +153,80 @@ describe.skipIf(!cabextract)('what cabextract takes out', () => {
                 edited((_v, d) => (d[block(0) + 8] ^= 1))
             );
             expect(spawnSync('cabextract', ['-t', file], { encoding: 'utf-8' }).stdout).toContain('checksum error');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('cabinets in LZX and Quantum', () => {
+    it.each(['LZX', 'Quantum'] as const)('takes the file out of one in %s, every byte marked', async (method) => {
+        const data = packedCabinet(method);
+        const { parsed: r, checks } = await inspect(data, { name: 'words.cab', names: [] });
+        expect([checks, r.warnings]).toEqual([[], []]);
+        expect(r.summary).toEqual([
+            ['Files', '1, 40,000 bytes unpacked'.replace('40,000', r.entries![0].size.toLocaleString('en-US'))],
+            ['Compression', method],
+        ]);
+        expect(r.fields.reduce((n, f) => n + f.length, 0)).toBe(data.length);
+        const file = r.entries![0].data;
+        expect(latin1(file)).toMatch(new RegExp(`^The same words again, in ${method}\\. `));
+        // The CALLs, which LZX made absolute: 20,000 less where each is.
+        const view = new DataView(file.buffer, file.byteOffset);
+        const first = `The same words again, in ${method}. `.length;
+        expect([view.getInt32(first + 1, true), view.getInt32(first + 6, true)]).toEqual(method === 'LZX' ? [20_000 - first, 20_000 - first - 5] : [20_000, 20_000]);
+        // And what the structure says of LZX's blocks.
+        const blocks = r.fields.find((f) => f.name === 'Folder 1’s data')!.children!;
+        const facts = blocks.map((b) => b.children!.at(-1)!.facts?.map(([name, v]) => `${name}: ${v}`) ?? []);
+        if (method === 'LZX') expect(facts[0][0]).toBe('Program code: The targets of CALLs are made absolute, for a size of 40,000 bytes');
+        expect(
+            facts
+                .flat()
+                .filter((f) => f.startsWith('LZX block starts'))
+                .map((f) => f.split(/[:,] /)[1])
+        ).toEqual(method === 'LZX' ? ['Verbatim', 'Aligned offset', 'Uncompressed'] : []);
+    });
+
+    it('stops at the most the app unpacks, and still shows the rest', async () => {
+        // As if the app allowed 35,000 bytes: a real one over 512 MB would take seconds.
+        vi.resetModules();
+        vi.doMock('../core/limits', async (original) => ({ ...(await original<typeof import('../core/limits')>()), MAX_BYTES: 35_000 }));
+        try {
+            const r = (await import('./cab')).default.parse(packedCabinet('LZX'), { name: 'words.cab', names: [] });
+            expect(r.warnings[0]).toBe(
+                'Folder 1 can’t be unpacked in full: its block 2 takes what’s unpacked past the 35,000 bytes the app allows, so it stops there. The files past where it stops aren’t taken out.'
+            );
+            expect(r.fields.find((f) => f.name === 'Folder 1’s data')!.children!.length).toBe(2);
+        } finally {
+            vi.doUnmock('../core/limits');
+            vi.resetModules();
+        }
+    });
+
+    it('says what’s wrong with one that doesn’t unpack, and takes out nothing past it', () => {
+        for (const method of ['LZX', 'Quantum'] as const) {
+            const data = packedCabinet(method);
+            // No checksum, and the folder's window one the method doesn't have.
+            data[43] = 0x1f;
+            const r = parse(data);
+            expect(r.entries).toEqual([]);
+            expect(r.warnings[0]).toMatch(
+                new RegExp(
+                    `^Folder 1 can’t be unpacked in full: its block 1 can’t be unpacked: its window would be 2 to the power of 31 bytes: ${method}’s go from \\d+ to 21\\. The files past where it stops aren’t taken out\\.$`
+                )
+            );
+        }
+    });
+
+    it.skipIf(spawnSync('cabextract', ['--version']).status !== 0)('comes to what cabextract takes out', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'chimera-cab-'));
+        try {
+            for (const method of ['LZX', 'Quantum'] as const) {
+                const data = packedCabinet(method);
+                writeFileSync(join(dir, 'a.cab'), data);
+                expect(spawnSync('cabextract', ['-q', '-d', dir, join(dir, 'a.cab')]).status).toBe(0);
+                expect(Buffer.compare(readFileSync(join(dir, 'words.bin')), parse(data).entries![0].data)).toBe(0);
+            }
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

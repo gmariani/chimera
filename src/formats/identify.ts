@@ -111,6 +111,8 @@ export function signature(data: Uint8Array): Signature | null {
     if (bytes(data, 0, [0x13, 0x5d, 0x65, 0x8c])) return { name: 'InstallShield 3 archive', ext: 'z', exts: ['z', 'lib'], format: 'installshield-z', length: 4 };
     if (bytes(data, 0, [0xb8, 0xc9, 0x0c, 0x00])) return { name: 'InstallShield script', ext: 'ins', format: 'installshield-ins', length: 4 };
     if (bytes(data, 0, [0x2a, 0xab, 0x79, 0xd8])) return { name: 'InstallShield 3 setup files', ext: 'ex_', format: 'installshield-engine', length: 4 };
+    // LEADTOOLS' own pictures go by .cmp, as Westwood's do.
+    if (ascii(data, 0, 'LEAD\0')) return { name: 'LEADTOOLS picture (CMP)', ext: 'cmp', length: 5 };
     if (ascii(data, 0, 'BIK') || ascii(data, 0, 'KB2')) return { name: 'Bink video', ext: 'bik', format: 'bink', length: 3 };
 
     // Programs.

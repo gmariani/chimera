@@ -141,6 +141,18 @@ describe('checks every file gets', () => {
     });
 });
 
+describe('a name two kinds of file go by', () => {
+    it('isn’t called a disguise when the first bytes are the other kind’s: LEADTOOLS’ .cmp pictures', async () => {
+        const lead = new Uint8Array(400).map((_, i) => (i * 73) & 255);
+        lead.set([0x4c, 0x45, 0x41, 0x44, 0, 0, 0x20, 0]);
+        const r = await inspect(lead, { name: 'picture.cmp', names: [] });
+        expect(r.checks).toEqual([{ level: 'info', text: "This is a LEADTOOLS picture (CMP); there's no parser for it here, so it's shown as bytes." }]);
+        // Under the name, but neither kind: still said.
+        lead[0] = 0x41;
+        expect((await inspect(lead, { name: 'picture.cmp', names: [] })).checks[0]).toMatchObject({ level: 'danger', text: expect.stringMatching(/^It's named \.cmp, but it isn't /) });
+    });
+});
+
 /**
  * Every sample, as is and disguised: its first 16 bytes, then the rest as
  * base64 (what a fake file looks like). A parser that took the disguised one
