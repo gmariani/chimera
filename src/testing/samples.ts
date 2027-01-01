@@ -7794,8 +7794,8 @@ export function samples(): Sample[] {
         {
             name: 'picture.j2k',
             format: 'jpeg2000',
-            about: 'JPEG 2000 codestream alone: 64 × 40 in gray, lossless, two sizes',
-            data: encodeCodestream(64, 40, [Array.from({ length: 64 * 40 }, (_, i) => ((i % 64) * 3 + Math.floor(i / 64) * 2) & 255)], 1, 'Made by hand for .chimera'),
+            about: 'JPEG 2000 codestream alone: 64 × 40, a gradient from black to white, lossless, two sizes',
+            data: encodeCodestream(64, 40, [Array.from({ length: 64 * 40 }, (_, i) => Math.round((((i % 64) * 3 + Math.floor(i / 64) * 2) * 255) / 267))], 1, 'Made by hand for .chimera'),
         },
         { name: 'page.jb2', format: 'jbig2', about: 'JBIG2: a page of 96 × 40, its letters from a dictionary of four symbols, and a drawing coded pixel by pixel', data: jbig2File() },
         {

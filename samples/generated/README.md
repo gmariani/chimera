@@ -196,7 +196,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `installshield.z` | InstallShield 3 archive: two directories, two files imploded and one stored, three of these | 2,504 bytes |
 | `mp3-id3v24.mp3` | MPEG-1 layer III: an ID3v2.4 tag with a footer, then two silent 417-byte frames at 128 kbit/s and 44,100 Hz | 874 bytes |
 | `picture.jp2` | JPEG 2000: 96 × 60 in sRGB, lossless (5/3 wavelet, color mixing), three sizes, 300 points per inch, and a note in XML | 4,783 bytes |
-| `picture.j2k` | JPEG 2000 codestream alone: 64 × 40 in gray, lossless, two sizes | 607 bytes |
+| `picture.j2k` | JPEG 2000 codestream alone: 64 × 40, a gradient from black to white, lossless, two sizes | 740 bytes |
 | `page.jb2` | JBIG2: a page of 96 × 40, its letters from a dictionary of four symbols, and a drawing coded pixel by pixel | 337 bytes |
 | `installshield.ins` | InstallShield 3 script: two system strings and two of its own, a number, a structure, a function of its own and one in a DLL, four bytes of code | 198 bytes |
 | `installshield.ex_` | InstallShield 3 setup files: two of these, imploded, each with the second name setup unpacks it as | 1,456 bytes |
