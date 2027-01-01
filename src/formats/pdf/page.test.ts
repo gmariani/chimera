@@ -348,6 +348,25 @@ describe('PDF: drawing pages', () => {
         expect(Array.from(d.pictures[0].rgba)).toEqual([255, 0, 0, 255, 0, 0, 255, 255]);
         expect(d.items.map((i) => i.kind)).toEqual(['picture', 'shape']);
     });
+    it('finds where a picture in the page ends: EI right after its data, or in its data', () => {
+        const after = ' Q 0 0 5 5 re f';
+        const kinds = (d: DrawingPreview) => d.items.map((i) => i.kind);
+        // No whitespace before EI, as some writers leave it: by its size, and compressed.
+        const glued = draw(`q 10 0 0 10 0 0 cm BI/W 8/H 2/BPC 1/D[1 0]/IM true ID \xf0\xffEI${after}`);
+        expect(kinds(glued)).toEqual(['picture', 'shape']);
+        expect(Array.from(glued.pictures[0].rgba).filter((_, i) => i % 4 === 3)).toEqual([255, 255, 255, 255, 0, 0, 0, 0, ...Array<number>(8).fill(255)]);
+        const hex = draw(`q 10 0 0 10 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID FF0000>EI${after}`);
+        expect(kinds(hex)).toEqual(['picture', 'shape']);
+        expect(Array.from(hex.pictures[0].rgba)).toEqual([255, 0, 0, 255]);
+        // Gray pixels that spell " EI q q q q q q q".
+        const spelled = ' EI q q q q q q q';
+        const inside = draw(`q 10 0 0 10 0 0 cm BI /W ${spelled.length} /H 1 /BPC 8 /CS /G ID ${spelled}\nEI${after}`);
+        expect(kinds(inside)).toEqual(['picture', 'shape']);
+        expect(Array.from(inside.pictures[0].rgba).filter((_, i) => i % 4 === 0)).toEqual([...latin1(spelled)]);
+    });
+    it('goes on after a picture in the page whose entries make no sense', () => {
+        expect(draw('BI /W ] 5 ID \x01\x02\nEI 0 0 5 5 re f').items.map((i) => i.kind)).toEqual(['shape']);
+    });
     it('leaves an empty box for a picture it can’t draw, and says why', () => {
         const objects = [{ num: 10, value: '<< /Subtype /Image /Width 2 /Height 1 /Filter /JPXDecode >>', stream: Uint8Array.of(0, 0, 0, 12) }];
         const d = draw('20 0 0 10 5 5 cm /P Do', { resources: '/XObject << /P 10 0 R >>', objects });

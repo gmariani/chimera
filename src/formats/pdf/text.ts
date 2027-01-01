@@ -1,7 +1,8 @@
 import type { Resolver } from './file';
 import { textFont, type TextFont } from './fonts';
 import type { Page } from './document';
-import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, WHITE, textString, type Value } from './syntax';
+import { inlinePicture } from './inline';
+import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, textString, type Value } from './syntax';
 
 /**
  * A page's text, from its content streams (ISO 32000-1 section 9.4): the text operators show strings in a font
@@ -270,25 +271,9 @@ export function pageText(r: Resolver, page: Page): PageText {
                 case 'EMC':
                     marked.pop();
                     break;
-                case 'BI': {
-                    // An inline image: its entries, "ID", one whitespace byte, the data, then "EI" on its own.
-                    let found = -1;
-                    for (let p = lexer.pos; p + 2 <= data.length; p++) {
-                        if (data[p] === 0x49 && data[p + 1] === 0x44 && (p === 0 || WHITE[data[p - 1]])) {
-                            found = p + 3;
-                            break;
-                        }
-                    }
-                    if (found < 0) return;
-                    let end = data.length;
-                    for (let p = found; p + 2 <= data.length; p++)
-                        if (WHITE[data[p - 1]] && data[p] === 0x45 && data[p + 1] === 0x49 && (p + 2 === data.length || WHITE[data[p + 2]])) {
-                            end = p + 2;
-                            break;
-                        }
-                    lexer.pos = end;
+                case 'BI':
+                    inlinePicture(lexer);
                     break;
-                }
             }
             operands.length = 0;
         }

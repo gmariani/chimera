@@ -670,7 +670,8 @@ const parser: FormatParser = {
         if (doc.attachments.length) summary.push(['Attachments', doc.attachments.map((a) => a.name).join(', ')]);
         if (doc.fields || doc.xfa) summary.push(['Form', [doc.fields ? plural(doc.fields, 'field') : '', doc.xfa ? 'an XFA form' : ''].filter(Boolean).join(', ')]);
         if (doc.signatures.length) summary.push(['Signed', doc.signatures.map((s) => [s.timestamp ? 'timestamp' : s.signer || 'signed', s.date].filter(Boolean).join(', ')).join('; ')]);
-        const embedded = doc.fonts.filter((f) => f.file).length;
+        // A Type 3 font has no font file: its glyphs are drawn by the document's own content.
+        const embedded = doc.fonts.filter((f) => f.file || f.subtype === 'Type3').length;
         if (doc.fonts.length) summary.push(['Fonts', `${n(doc.fonts.length)}, ${n(embedded)} embedded`]);
         if (doc.pictures.length) summary.push(['Pictures', n(doc.pictures.length)]);
         if (doc.outlines) summary.push(['Bookmarks', n(doc.outlines)]);

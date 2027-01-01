@@ -7,8 +7,9 @@ import type { Resolver } from './file';
 import { readFunction, startWork } from './functions';
 import { drawFont, type DrawFont } from './glyphs';
 import { pagePicture, type Pixels } from './images';
+import { inlinePicture } from './inline';
 import { gradientOf, readShading, shadingPicture, type Shading } from './shading';
-import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, WHITE, type Value } from './syntax';
+import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, type Value } from './syntax';
 
 /**
  * Draws a page: runs its content streams (ISO 32000-1 sections 8 and 9), and gives what they paint as a drawing. Shapes
@@ -98,8 +99,6 @@ const BLENDS: Record<string, DrawingBlend | undefined> = {
 };
 const CAPS = ['butt', 'round', 'square'] as const;
 const JOINS = ['miter', 'round', 'bevel'] as const;
-/** Inline pictures' short keys (section 8.9.7, table 93). */
-const SHORT_KEYS: Record<string, string> = { BPC: 'BitsPerComponent', CS: 'ColorSpace', D: 'Decode', DP: 'DecodeParms', F: 'Filter', H: 'Height', IM: 'ImageMask', I: 'Interpolate', W: 'Width' };
 
 const fixed = (v: number) => {
     const n = Math.round(v * 1000) / 1000;
@@ -1023,42 +1022,6 @@ class Drawer {
             this.form(gs, look, page.resources, 1, false, new Set());
         }
     }
-}
-
-/** An inline picture (section 8.9.7), after BI: its entries, ID, one space, its data, and EI. */
-function inlinePicture(lexer: Lexer): Stream | null {
-    const dict = new Dict();
-    const { data } = lexer;
-    for (;;) {
-        let t;
-        try {
-            t = lexer.next();
-        } catch (e) {
-            if (!(e instanceof PdfSyntaxError)) throw e;
-            return null;
-        }
-        if (t.kind === 'word' && t.word === 'ID') break;
-        if (t.kind !== 'value' || !(t.value instanceof Name)) return null;
-        const key = SHORT_KEYS[t.value.value] ?? t.value.value;
-        try {
-            t = lexer.next();
-        } catch {
-            return null;
-        }
-        if (t.kind !== 'value') return null;
-        dict.map.set(key, t.value);
-    }
-    const from = lexer.pos + (WHITE[data[lexer.pos]] ? 1 : 0);
-    // "EI" on its own ends it, with what looks like operators after: the data can have those two letters in it.
-    for (let p = from; p + 2 <= data.length; p++) {
-        if (data[p] !== 0x45 || data[p + 1] !== 0x49 || (p > from && !WHITE[data[p - 1]]) || (p + 2 < data.length && !WHITE[data[p + 2]])) continue;
-        const after = data.subarray(p + 2, p + 14);
-        if (!after.every((b) => (b >= 0x20 && b < 0x7f) || WHITE[b])) continue;
-        lexer.pos = p + 2;
-        return new Stream(dict, data.subarray(from, Math.max(from, p - 1)), -1);
-    }
-    lexer.pos = data.length;
-    return null;
 }
 
 /** The part of a page that shows: its crop box, inside its media box; US Letter when it doesn't say. */

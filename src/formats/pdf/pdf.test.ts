@@ -117,6 +117,13 @@ describe('PDF: reading', () => {
         expect(pageText(r.parsed)).toBe('Page 1\n\nKomplette Steuerung');
     });
 
+    it('reads the text after a picture in the page with no space before its EI', async () => {
+        const content = 'BI /W 8 /H 1 /BPC 1 /IM true ID \xf0EI BT /F1 12 Tf 72 700 Td (After it) Tj ET';
+        const objects = plainDocument(['x']).map((o) => (o.num === 4 ? { ...o, stream: deflate(latin1(content)) } : o));
+        const r = await read(buildPdf(objects, { trailer: '/Root 1 0 R /Info 6 0 R' }));
+        expect(pageText(r.parsed)).toBe('Page 1\n\nAfter it');
+    });
+
     it('reads a page whose content is in several streams as one, its font carrying from one to the next', async () => {
         const objects = plainDocument(['x']).map((o) => (o.num === 3 ? { ...o, value: o.value.replace('/Contents 4 0 R', '/Contents [4 0 R 9 0 R]') } : o));
         Object.assign(
