@@ -9,6 +9,7 @@ src/formats/flv/flash-video-wasm/
 wasm/flash-video/build/
 package-lock.json
 src/lib/world-map.json
+src/formats/markdown/entities.json
 src/formats/pdf/collections.json
 src/formats/pdf/encodings/
 

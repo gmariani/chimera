@@ -486,7 +486,18 @@ export interface DocumentPage {
     fixedBackground?: string;
 }
 
-export type DocumentBlock = DocumentParagraph | DocumentTable;
+export type DocumentBlock = DocumentParagraph | DocumentTable | DocumentGroup;
+
+/** Blocks set in from the ones around them: a quote's, or those under a list's item. */
+export interface DocumentGroup {
+    kind: 'group';
+    blocks: DocumentBlock[];
+    /** In points. */
+    indent: number;
+    /** A CSS color for a line down its left side. */
+    bar?: string;
+    spaceAfter?: number;
+}
 
 /** Lengths are in points. */
 export interface DocumentParagraph {
@@ -504,6 +515,8 @@ export interface DocumentParagraph {
     tabs?: { at: number; align: 'left' | 'right' | 'center' }[];
     /** A CSS color behind it. */
     background?: string;
+    /** Spaces and line breaks in its text are kept: a program's code. */
+    keepSpaces?: boolean;
     border?: { top: boolean; left: boolean; bottom: boolean; right: boolean; thick: boolean; double: boolean };
 }
 
@@ -528,7 +541,7 @@ export type DocumentRun =
     | { kind: 'tab' }
     | { kind: 'picture'; picture: number; place: 'inline' | 'left' | 'right'; link?: DocumentLink }
     /** Something it holds that isn't drawn here (a button, a window from a DLL, a video), said in words. */
-    | { kind: 'object'; text: string };
+    | { kind: 'object'; text: string; link?: DocumentLink };
 
 export interface DocumentLink {
     /** The page it opens, when it's one of these. */

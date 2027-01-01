@@ -564,6 +564,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         reads: 'every line; what the lists in Dune II, TD, RA, TS and RA2 missions mean; rules.ini as a table; infantry’s animations in art.ini',
         against: games,
     },
+    markdown: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every block, and the document drawn: headings, lists, tasks, quotes, notices, tables, code, footnotes, front matter, simple HTML; what each link leads to; comments and other text the page doesn’t show',
+        missing: 'pictures aren’t fetched, math and diagrams are shown as written, and code isn’t colored',
+        against: 'all 652 of CommonMark’s examples and the 23 of GitHub’s additions',
+    },
     text: {
         depth: 'solid',
         checked: 'real files',

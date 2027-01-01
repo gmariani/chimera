@@ -10,7 +10,9 @@ const shown = (r: Parsed, title = 'Document') => item(r, title) as DocumentPrevi
 const plain = (b: DocumentBlock): string =>
     b.kind === 'table'
         ? b.rows.map((row) => row.map((c) => c.map(plain).join('/')).join(' | ')).join('\n')
-        : b.runs.map((x) => (x.kind === 'text' || x.kind === 'object' ? x.text : x.kind === 'tab' ? '\t' : x.kind === 'break' ? '\n' : '[picture]')).join('');
+        : b.kind === 'group'
+          ? b.blocks.map(plain).join('\n')
+          : b.runs.map((x) => (x.kind === 'text' || x.kind === 'object' ? x.text : x.kind === 'tab' ? '\t' : x.kind === 'break' ? '\n' : '[picture]')).join('');
 const text = (r: Parsed, title?: string) => shown(r, title).pages[0].body.map(plain);
 const rows = (r: Parsed, title: string) => {
     const p = item(r, title);

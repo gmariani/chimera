@@ -623,6 +623,8 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'cue', name: 'Cue sheet (CUE)', extensions: ['cue'], sniff: sniffCue, companions: true, load: parserOf(() => import('./cue')) },
     { id: 'ini', name: 'Settings (INI)', extensions: ['ini'], sniff: sniffIni, companions: true, load: parserOf(() => import('./ini')) },
     { id: 'text', name: 'Text', extensions: ['txt', 'ini', 'eng', 'ger', 'fre', 'csv', 'xml'], sniff: sniffText, load: parserOf(() => import('./text')) },
+    // Any text is Markdown, so it's only taken for it by its name: after plain text, which has the rest.
+    { id: 'markdown', name: 'Markdown document', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mdx'], sniff: sniffText, load: parserOf(() => import('./markdown')) },
 ];
 
 export const RAW: FormatDescriptor = { id: 'raw', name: 'Unrecognized', extensions: ['bin'], sniff: () => true, load: parserOf(() => import('./raw')) };

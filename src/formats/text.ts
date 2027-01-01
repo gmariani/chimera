@@ -4,13 +4,7 @@ import type { Field, FormatParser } from '../core/types';
 /** Plain text: INI files, mission scripts. DOS-era games used code page 437, which latin1 approximates. */
 const parser: FormatParser = {
     parse(data) {
-        const utf16 = (data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0xfe && data[1] === 0xff);
-        if (!utf16) {
-            const control = controlShare(data);
-            if (control > 0.05) throw new Error(`This isn't text: ${Math.round(control * 100)}% of its first ${bytesLabel(Math.min(data.length, SAMPLE))} are control bytes.`);
-        }
-        const encoding = utf16 ? (data[0] === 0xff ? 'utf-16le' : 'utf-16be') : isUtf8(data) ? 'utf-8' : 'latin1';
-        const text = new TextDecoder(encoding).decode(data);
+        const { text, encoding } = readText(data);
         const lines = text.split(/\r?\n/);
         return {
             title: 'Text',
@@ -18,12 +12,23 @@ const parser: FormatParser = {
                 ['Lines', lines.length.toLocaleString('en-US')],
                 ['Line endings', text.includes('\r\n') ? 'CRLF (DOS)' : 'LF'],
             ],
-            fields: parts(data, encoding, lines.length),
+            fields: textParts(data, encoding, lines.length),
             preview: { kind: 'text', text, ...(looksLikeXml(text) ? { language: 'xml' as const } : {}) },
             warnings: [],
         };
     },
 };
+
+/** The text, and how it's stored. Throws when it isn't text. */
+export function readText(data: Uint8Array): { text: string; encoding: string } {
+    const utf16 = (data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0xfe && data[1] === 0xff);
+    if (!utf16) {
+        const control = controlShare(data);
+        if (control > 0.05) throw new Error(`This isn't text: ${Math.round(control * 100)}% of its first ${bytesLabel(Math.min(data.length, SAMPLE))} are control bytes.`);
+    }
+    const encoding = utf16 ? (data[0] === 0xff ? 'utf-16le' : 'utf-16be') : isUtf8(data) ? 'utf-8' : 'latin1';
+    return { text: new TextDecoder(encoding).decode(data), encoding };
+}
 
 /** How each character is stored, in words. */
 const ENCODINGS: Record<string, string> = {
@@ -34,7 +39,7 @@ const ENCODINGS: Record<string, string> = {
 };
 
 /** The mark some text starts with, the text, and what DOS programs leave after it. */
-function parts(data: Uint8Array, encoding: string, lines: number): Field[] {
+export function textParts(data: Uint8Array, encoding: string, lines: number): Field[] {
     const wide = encoding.startsWith('utf-16');
     const mark = wide ? 2 : data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf ? 3 : 0;
     let end = data.length;

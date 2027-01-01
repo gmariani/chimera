@@ -161,7 +161,19 @@ export function DocumentPreview({ preview }: { preview: DocumentData }) {
 }
 
 function Blocks({ blocks, preview, go }: { blocks: DocumentBlock[]; preview: DocumentData; go: Go }) {
-    return <>{blocks.map((b, i) => (b.kind === 'table' ? <Table key={i} table={b} preview={preview} go={go} /> : <Paragraph key={i} paragraph={b} preview={preview} go={go} />))}</>;
+    return (
+        <>
+            {blocks.map((b, i) => {
+                if (b.kind === 'table') return <Table key={i} table={b} preview={preview} go={go} />;
+                if (b.kind === 'paragraph') return <Paragraph key={i} paragraph={b} preview={preview} go={go} />;
+                return (
+                    <div key={i} style={{ paddingLeft: `${b.indent}pt`, borderLeft: b.bar ? `3px solid ${b.bar}` : undefined, marginBottom: b.spaceAfter ? `${b.spaceAfter}pt` : undefined }}>
+                        <Blocks blocks={b.blocks} preview={preview} go={go} />
+                    </div>
+                );
+            })}
+        </>
+    );
 }
 
 function Table({ table, preview, go }: { table: Extract<DocumentBlock, { kind: 'table' }>; preview: DocumentData; go: Go }) {
@@ -224,6 +236,7 @@ function Paragraph({ paragraph: p, preview, go }: { paragraph: DocumentParagraph
     const style: CSSProperties = {
         textAlign: p.align,
         background: p.background,
+        whiteSpace: p.keepSpaces ? 'pre-wrap' : undefined,
         marginTop: p.spaceBefore ? `${p.spaceBefore}pt` : undefined,
         marginBottom: p.spaceAfter ? `${p.spaceAfter}pt` : undefined,
         lineHeight: p.lineSpacing && p.lineSpacing < 0 ? `${-p.lineSpacing}pt` : undefined,
@@ -248,8 +261,16 @@ function Run({ run, preview, go }: { run: DocumentRun; preview: DocumentData; go
             return <br />;
         case 'tab':
             return <span className='doc-tab' />;
-        case 'object':
-            return <span className='doc-object'>{run.text}</span>;
+        case 'object': {
+            const object = <span className='doc-object'>{run.text}</span>;
+            return run.link ? (
+                <Hotspot link={run.link} go={go}>
+                    {object}
+                </Hotspot>
+            ) : (
+                object
+            );
+        }
         case 'text': {
             const text = <span style={css(preview.styles[run.style])}>{run.text}</span>;
             return run.link ? (

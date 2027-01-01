@@ -51,7 +51,7 @@ const linksOf = (doc: DocumentPreview) =>
     doc.pages.flatMap((page) =>
         [...page.fixed, ...page.body]
             .flatMap((b) => (b.kind === 'table' ? b.rows.flat(2) : [b]))
-            .flatMap((p) => (p.kind === 'table' ? [] : p.runs))
+            .flatMap((p) => (p.kind === 'paragraph' ? p.runs : []))
             .flatMap((r) => (r.kind === 'text' && r.link ? [{ text: r.text, ...r.link }] : []))
     );
 

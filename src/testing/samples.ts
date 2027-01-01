@@ -7503,6 +7503,68 @@ export function hostileRtf(): Uint8Array {
     return Uint8Array.from([...text(doc), ...text('\r\nAfter the end: Word never reads this.\r\n')]);
 }
 
+/**
+ * A Markdown document with each thing the reader shows: headings both ways, emphasis, lists in lists, a task list, a
+ * quote and a notice, code, a table, links by address and by label, a picture, HTML, a footnote, and a comment that
+ * doesn't show. `more` is added to its end.
+ */
+export function markdownDocument(more = ''): Uint8Array {
+    return Uint8Array.from(
+        text(`---
+title: Sample
+---
+
+# A sample document
+
+It has **bold**, *italic*, ~~struck out~~ and \`code\` in one paragraph,
+written over two lines.
+
+Lists
+-----
+
+- First
+- Second
+  1. One inside it
+  2. Another
+- Third, with code:
+
+      indented by six
+
+- [x] Done
+- [ ] To do
+
+> A quote, with a [link](https://example.com/page "Its title").
+
+> [!NOTE]
+> A notice, as GitHub shows one.
+
+## Code and tables
+
+\`\`\`js
+const answer = 6 * 7; // 42
+\`\`\`
+
+| Name | Size | Kind |
+| :--- | ---: | :--: |
+| One | 1,024 | file |
+| Two \\| half | 2 | *folder* |
+
+A [label][home] can stand for an address, and https://example.com is a link as it is.[^1]
+
+![A castle](castle.png)
+
+<p align="center">HTML, with <b>bold</b> and H<sub>2</sub>O &copy; 2027</p>
+
+<!-- A comment: it isn't on the page. -->
+
+***
+
+[home]: https://example.com/ "Home"
+[^1]: A footnote, shown at the end.
+${more}`)
+    );
+}
+
 export function samples(): Sample[] {
     const card = testCard();
     const card4 = pack4(card);
@@ -7826,6 +7888,12 @@ export function samples(): Sample[] {
         { name: 'font.t1', format: 'type1', about: 'The same Type 1 font as it is, its encrypted part in binary (.t1)', data: type1Font({ form: 't1' }) },
         { name: 'font.afm', format: 'afm', about: 'The Type 1 font’s metrics (AFM): widths, bounds, two kerning pairs, a track, an accented letter', data: fontMetrics() },
         { name: 'font.pfm', format: 'pfm', about: 'The Type 1 font’s metrics as Windows has them (PFM): a width for each code, two kerning pairs, a track', data: windowsFontMetrics() },
+        {
+            name: 'document.md',
+            format: 'markdown',
+            about: 'Markdown document: headings, lists, a task list, a quote, a notice, code, a table, links, HTML, a footnote, a comment that doesn’t show',
+            data: markdownDocument(),
+        },
         {
             name: 'font.ttf',
             format: 'sfnt',

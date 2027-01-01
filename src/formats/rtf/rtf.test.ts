@@ -22,7 +22,9 @@ const plain = (blocks: DocumentBlock[]): string =>
         .map((b) =>
             b.kind === 'table'
                 ? b.rows.map((row) => row.map((cell) => plain(cell)).join(' | ')).join('\n')
-                : b.runs.map((x) => (x.kind === 'text' ? x.text : x.kind === 'tab' ? '\t' : x.kind === 'break' ? '\n' : x.kind === 'picture' ? '[picture]' : x.text)).join('')
+                : b.kind === 'group'
+                  ? plain(b.blocks)
+                  : b.runs.map((x) => (x.kind === 'text' ? x.text : x.kind === 'tab' ? '\t' : x.kind === 'break' ? '\n' : x.kind === 'picture' ? '[picture]' : x.text)).join('')
         )
         .join('\n');
 const textOf = (r: Parsed) => plain(documentOf(r).pages[0].body);

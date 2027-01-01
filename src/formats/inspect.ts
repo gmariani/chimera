@@ -46,9 +46,12 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const exhausting = (e: unknown) => e instanceof TooBig || (e instanceof RangeError && /array length|allocation failed|string length/i.test(e.message));
 const unique = <T>(list: T[]) => [...new Set(list)];
 
+/** The formats any text is read as. */
+const PLAIN = ['text', 'markdown'];
+
 /** True when a format here reads these bytes: by its signature, not just because it's text. */
 function recognized(data: Uint8Array): FormatDescriptor | null {
-    return FORMATS.find((f) => f.id !== 'text' && f.id !== 'ini' && sniffs(f, data)) ?? null;
+    return FORMATS.find((f) => !PLAIN.includes(f.id) && f.id !== 'ini' && sniffs(f, data)) ?? null;
 }
 
 /** What some bytes are, in a few words, and the extension to save them under. */
@@ -202,7 +205,7 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
         for (const f of readsAlso)
             checks.push({ level: 'info', text: `It also reads as ${f.name}, as its ${f === signed ? 'first bytes suggest' : 'name suggests'}; use Open as to see it that way.` });
         // A document or page that's text underneath, shown as text.
-        if (format.id === 'text' && sig && !sig.format) {
+        if (PLAIN.includes(format.id) && sig && !sig.format) {
             title = sig.name;
             extraSummary.push(['Signature', `${sig.name}, ${quoted(data, sig.length)}`]);
             if (!namedAs(sig, ext)) checks.push({ level: sig.runs ? 'warning' : 'info', text: `This is ${a(sig.name)}; there's no parser for it here, so it's shown as text.` });
@@ -230,10 +233,10 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
         if (!sig && bits > RANDOM) checks.push({ level: 'info', text: `The bytes look random (${bits.toFixed(2)} bits per byte, of 8): compressed or encrypted.` });
     }
     // How varied the bytes are, for anything no format explains: plain text is around 4–5 bits per byte, encoded data higher, compressed or encrypted data near 8.
-    if ((format === RAW || format.id === 'text') && data.length) extraSummary.push(['Entropy', `${entropy(data).toFixed(2)} bits per byte`]);
+    if ((format === RAW || PLAIN.includes(format.id)) && data.length) extraSummary.push(['Entropy', `${entropy(data).toFixed(2)} bits per byte`]);
 
     // Anything after the format's own end.
-    if (format !== RAW && format.id !== 'text' && parsed.fields.length) {
+    if (format !== RAW && !PLAIN.includes(format.id) && parsed.fields.length) {
         // The parser may have marked what's after its end itself; then it needs no field from here.
         const marked = parsed.end !== undefined;
         let end = parsed.end ?? 0;
