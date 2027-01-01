@@ -1,5 +1,6 @@
 import { TooBig } from '../core/limits';
 import { bytesLabel } from '../core/bytes';
+import { NeedsFirst } from '../core/needs';
 import type { Entry, FormatDescriptor, ParseContext, Parsed } from '../core/types';
 import { entropy, namedAs, signature, type Signature } from './identify';
 import { FORMATS, RAW, detect, extension, extensionOf, namedByFile, namedFor } from './index';
@@ -103,7 +104,14 @@ export async function inspect(data: Uint8Array, context: ParseContext, { as, hin
     const stopped = new Map<FormatDescriptor, string>();
     const tryParse = async (format: FormatDescriptor): Promise<Parsed | null> => {
         try {
-            return (await format.load()).parse(data, context);
+            const parser = await format.load();
+            try {
+                return parser.parse(data, context);
+            } catch (e) {
+                if (!(e instanceof NeedsFirst)) throw e;
+                await e.load();
+                return parser.parse(data, context);
+            }
         } catch (e) {
             failures.set(format, message(e));
             if (exhausting(e)) stopped.set(format, message(e));

@@ -738,3 +738,63 @@ describe('PDF: its structure', () => {
         expect(inObject(r.parsed, 20, '/N')?.value).toBe('Go to the next page');
     });
 });
+
+describe('composite fonts with no ToUnicode map', () => {
+    /** A page showing these codes in a composite font that isn't in the file. */
+    const composite = (codes: number[], { registry = 'Adobe', ordering = 'Japan1', encoding = '/Identity-H', extra = '' } = {}, objects: PdfObject[] = []) =>
+        buildPdf(
+            [
+                { num: 1, value: '<< /Type /Catalog /Pages 2 0 R >>' },
+                { num: 2, value: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>' },
+                { num: 3, value: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>' },
+                { num: 4, value: '<< >>', stream: `BT /F1 12 Tf 10 50 Td <${codes.map((c) => c.toString(16).padStart(4, '0')).join('')}> Tj ET` },
+                { num: 5, value: `<< /Type /Font /Subtype /Type0 /BaseFont /Ming /Encoding ${encoding} /DescendantFonts [6 0 R] ${extra} >>` },
+                { num: 6, value: `<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ming /CIDSystemInfo << /Registry (${registry}) /Ordering (${ordering}) /Supplement 2 >> >>` },
+                ...objects,
+            ],
+            { trailer: '/Root 1 0 R' }
+        );
+
+    // The CIDs are those Adobe's tables have; poppler's own (poppler-data's cidToUnicode) have the same.
+    it.each([
+        ['Japan1', [3284, 3722, 1952, 1533], '日本語漢'],
+        ['GB1', [4559, 3795, 2149, 3640, 1905], '中文简体汉'],
+        ['CNS1', [661, 726, 5183, 5911, 4111], '中文繁體漢'],
+        ['Korea1', [3296, 1204, 2479, 1238], '한국어글'],
+        ['KR', [2835, 353, 1887, 392], '한국어글'],
+    ])('are read by their character collection, Adobe-%s', async (ordering, cids, expected) => {
+        const r = await read(composite(cids, { ordering }));
+        expect(pageText(r.parsed)).toContain(`Page 1\n\n${expected}`);
+        expect(pageText(r.parsed)).not.toContain('Fonts with no map');
+        const pages = preview(r.parsed, 'Pages');
+        // And drawn, in a font from the computer.
+        expect(pages?.kind === 'slides' && (await pages.draw(0)).note).toMatch(/text in Ming is drawn with a similar font/);
+    });
+
+    it('read a character of several code points, and leave out one with none', async () => {
+        // Korea1's 8207 is two parentheses; CID 0 is the "no such character" glyph, and 60000 is past the table.
+        const r = await read(composite([0, 3296, 8207, 60000, 1204], { ordering: 'Korea1' }));
+        expect(pageText(r.parsed)).toContain('Page 1\n\n한((국');
+    });
+
+    it('go by the CIDs the font’s own CMap gives its codes', async () => {
+        const cmap = '1 begincodespacerange <0000> <ffff> endcodespacerange 2 begincidchar <0001> 3284 <0002> 3722 endcidchar';
+        const r = await read(composite([1, 2], { encoding: '7 0 R' }, [{ num: 7, value: '<< /Type /CMap /CMapName /Own >>', stream: cmap }]));
+        expect(pageText(r.parsed)).toContain('Page 1\n\n日本');
+    });
+
+    it('go by a ToUnicode map when there is one', async () => {
+        const r = await read(composite([3284], { extra: '/ToUnicode 7 0 R' }, [{ num: 7, value: '<< >>', stream: '1 beginbfchar <0cd4> <0041> endbfchar' }]));
+        expect(pageText(r.parsed)).toContain('Page 1\n\nA');
+    });
+
+    it.each([
+        ['another registry', { registry: 'Someone' }],
+        ['glyph numbers only', { ordering: 'Identity' }],
+        ['an encoding whose CIDs aren’t known here', { encoding: '/90ms-RKSJ-H' }],
+    ])('aren’t guessed at with %s', async (_, font) => {
+        const r = await read(composite([3284], font));
+        const pages = preview(r.parsed, 'Pages');
+        expect(pages?.kind === 'slides' && (await pages.draw(0)).note).toMatch(/text in Ming isn’t drawn, because the file has neither the font nor what its codes stand for/);
+    });
+});

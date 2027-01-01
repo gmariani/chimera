@@ -1,12 +1,14 @@
+import { collectionText, isCollection } from './collections';
 import type { Resolver } from './file';
 import { LETTERS, SYMBOLS } from './standard-widths';
-import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, type Value } from './syntax';
+import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, textString, type Value } from './syntax';
 
 /**
  * How a font's codes become text (ISO 32000-1 sections 9.6 to 9.10). A simple font's codes are single bytes, each a
  * glyph by its name (through the font's /Encoding: a base encoding and /Differences); a composite font's codes are
  * one to four bytes (by its CMap), each a CID. Either way, a /ToUnicode CMap (section 9.10.3) says what text each code
- * is, and goes first; without one, a simple font's glyph names say it.
+ * is, and goes first; without one, a simple font's glyph names say it, and a composite font's CIDs do when they're
+ * numbers in one of Adobe's character collections (collections.ts).
  *
  * The base encodings are Annex D's. The glyph names are the Adobe Glyph List's for the characters those encodings
  * have, with uniXXXX and uXXXX[XX] read as the code points they spell (as the AGL specification says).
@@ -297,6 +299,35 @@ function standardWidth(base: string, names: (string | null)[]): (code: number) =
 /** The name the standard encoding gives a code's glyph: what Type 1 and CFF fonts go by themselves. */
 export const standardName = (code: number): string | undefined => NAMES.get(STANDARD[code] || '\0');
 
+/**
+ * The character collection a composite font's CIDs are numbers in ("Japan1"), when it's one Adobe has a table for and
+ * the font's CIDs are known: its codes are the CIDs themselves (Identity), or it has a CMap of its own that gives them.
+ */
+function collectionOf(r: Resolver, font: Dict): string | null {
+    const encoding = r.get(font.get('Encoding'));
+    const named = encoding instanceof Stream ? r.get(encoding.dict.get('UseCMap')) : encoding;
+    if (named instanceof Name ? !named.value.startsWith('Identity') : !(encoding instanceof Stream)) return null;
+    const info = r.dict(r.dict(r.array(font.get('DescendantFonts'))[0])?.get('CIDSystemInfo'));
+    const [registry, ordering] = ['Registry', 'Ordering'].map((k) => {
+        const v = r.get(info?.get(k));
+        return v instanceof Str ? textString(v.bytes) : '';
+    });
+    return isCollection(registry, ordering) ? ordering : null;
+}
+
+/** Whether a font in these objects can only be told as text by its collection's table. */
+export function needsCollections(r: Resolver, objects: readonly { value: Value }[]): boolean {
+    const visit = (v: Value, depth: number): boolean => {
+        if (v instanceof Stream) v = v.dict;
+        if (depth > 24) return false;
+        if (Array.isArray(v)) return v.some((x) => visit(x, depth + 1));
+        if (!(v instanceof Dict)) return false;
+        if (v.name('Subtype') === 'Type0' && !r.stream(v.get('ToUnicode')) && collectionOf(r, v)) return true;
+        return v.entries.some((e) => visit(e.value, depth + 1));
+    };
+    return objects.some((o) => visit(o.value, 0));
+}
+
 export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
     const known = cache.get(font);
     if (known) return known;
@@ -340,9 +371,11 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
             }
         }
         const widthOf = (cid: number) => widths.get(cid) ?? ranges.find(([a, b]) => cid >= a && cid <= b)?.[2] ?? dw;
+        const collection = toUnicode ? null : collectionOf(r, font);
+        const characters = collection && collectionText(collection);
         const codeSpace = cmap ?? (toUnicode?.spaces.length ? toUnicode : null);
         result = {
-            unmapped: !toUnicode,
+            unmapped: !toUnicode && !characters,
             names: [],
             differs: () => false,
             widthOf: (cid) => widthOf(cid) / 1000,
@@ -354,7 +387,7 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
                     const { code, bytes: size } = codeSpace ? codeSpace.code(bytes, at, 2) : { code: ((bytes[at] << 8) | (bytes[at + 1] ?? 0)) >>> 0, bytes: 2 };
                     const mapped = cmap?.lookup(code);
                     const cid = typeof mapped === 'number' ? mapped : code;
-                    const t = toUnicode?.lookup(code);
+                    const t = characters ? characters[cid] : toUnicode?.lookup(code);
                     out.push({ code, cid, text: typeof t === 'string' ? t : '', width: widthOf(cid) / 1000, space: size === 1 && code === 32 });
                     at += size;
                 }

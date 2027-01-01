@@ -22,7 +22,7 @@ describe('credits', () => {
             // A copyright line, or (ScummVM's) its developers named as the owners, and the terms; or (the LZMA SDK's) the
             // author's dedication to the public domain, which has no copyright to claim.
             expect(notice, f).toMatch(/Copyright|legal property of its developers|Public domain/);
-            expect(notice, f).toMatch(/Permission|General Public License|Public domain/);
+            expect(notice, f).toMatch(/Permission|Redistribution and use|General Public License|Public domain/);
             // Only the notice: not the reader's own words around it.
             expect(notice, f).not.toMatch(/Chimera takes it/);
         }
