@@ -451,6 +451,13 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'no real .amfm or .acfm file was at hand: those are checked only with the specification’s examples',
         against: 'the specification’s own examples, 2,418 real .afm files, and the fonts 2,058 of them are for (each character’s width)',
     },
+    pfm: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'Windows’ metrics of printer fonts: the header, the places of its parts, the finer measurements, widths in dots and in the font’s units, kerning pairs, tracks, and the driver’s own part for PostScript and HP’s PCL; parts that overlap, run out or count differently called out',
+        missing: 'no metrics for PCL printers were at hand: their driver’s part and table of widths in dots are checked only with a file .chimera makes. Cartridges of them (.pcm) aren’t read',
+        against: 'Microsoft’s Printers and Fonts Kit, 3,251 real .pfm files, and the .afm files 2,010 of them have beside them (widths and kerning pairs)',
+    },
     pdf: {
         depth: 'solid',
         checked: 'reference',

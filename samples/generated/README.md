@@ -123,6 +123,7 @@ The pictures are one 320 × 200 test card in 16 colors (bands, a checkerboard, a
 | `font.pfa` | The same Type 1 font with its encrypted part in hexadecimal (.pfa) | 3,269 bytes |
 | `font.t1` | The same Type 1 font as it is, its encrypted part in binary (.t1) | 2,283 bytes |
 | `font.afm` | The Type 1 font’s metrics (AFM): widths, bounds, two kerning pairs, a track, an accented letter | 891 bytes |
+| `font.pfm` | The Type 1 font’s metrics as Windows has them (PFM): a width for each code, two kerning pairs, a track | 709 bytes |
 | `font.ttf` | TrueType font: a square, a curved diamond and a composite of the two; format 4 and 12 cmaps, post names, a kerning pair, a liga ligature | 1,088 bytes |
 | `font.otf` | OpenType font with CFF outlines: the CFF sample with head, hhea, maxp, OS/2, name, post, cmap and hmtx around it | 808 bytes |
 | `document.pdf` | PDF 1.7: two pages of text in Helvetica, compressed; a bookmark for each, a link, a text file attached with its MD5; a cross-reference table | 2,492 bytes |

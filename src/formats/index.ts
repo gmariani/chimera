@@ -68,7 +68,7 @@ import { sniffDuneCredits } from './westwood/dune2-credits-layout';
 import { sniffVoc } from './voc-sniff';
 import { sniffTiff } from './tiff/sniff';
 import { sniffPng } from './png/sniff';
-import { sniffAfm, sniffCff, sniffFont as sniffSfnt, sniffType1 } from './font/sniff';
+import { sniffAfm, sniffCff, sniffFont as sniffSfnt, sniffPfm, sniffType1 } from './font/sniff';
 import { sniffMp3, sniffPbj, sniffSwf } from './swf/sniff';
 import { sniffSol } from './sol/sniff';
 import { sniffFlv } from './flv/sniff';
@@ -417,6 +417,7 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'cff', name: 'Font (CFF)', extensions: ['cff'], alsoNamed: ['pfb'], sniff: sniffCff, load: parserOf(() => import('./font/cff-file')) },
     { id: 'type1', name: 'Font (Type 1)', extensions: ['pfb', 'pfa', 't1'], sniff: sniffType1, load: parserOf(() => import('./font/type1-file')) },
     { id: 'afm', name: 'Font metrics (AFM)', extensions: ['afm', 'amfm', 'acfm'], sniff: sniffAfm, load: parserOf(() => import('./font/afm')) },
+    { id: 'pfm', name: 'Font metrics (PFM)', extensions: ['pfm'], sniff: sniffPfm, load: parserOf(() => import('./font/pfm')) },
     { id: 'pbj', name: 'Pixel Bender kernel (PBJ)', extensions: ['pbj'], sniff: sniffPbj, load: parserOf(() => import('./pbj')) },
     { id: 'mp3', name: 'Sound (MP3)', extensions: ['mp3', 'mp2'], sniff: sniffMp3, sound: true, load: parserOf(() => import('./mp3')) },
     // Windows 3's drivers are .drv too, so the name alone says nothing.

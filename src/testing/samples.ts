@@ -5200,6 +5200,58 @@ EndFontMetrics
         (c) => c.charCodeAt(0)
     );
 
+/**
+ * The same font's metrics as Windows has them (.pfm): a width for each code from 32 to 255, those it doesn't have as
+ * wide as its "o"; two kerning pairs; a track; and its PostScript name. Tests may give it a table of widths in dots, a
+ * driver's part of their own (as HP's printers have), and a change to the bytes.
+ */
+export function windowsFontMetrics({
+    dots = false,
+    pcl = false,
+    edit = () => {},
+}: { dots?: boolean; pcl?: boolean; edit?: (data: Uint8Array, view: DataView, at: Record<string, number>) => void } = {}): Uint8Array {
+    const [first, last] = [32, 255];
+    const known: Record<number, number> = { 32: 250, 45: 500, 65: 700, 180: 340, 193: 700 };
+    const widths = Array.from({ length: last - first + 1 }, (_, i) => known[first + i] ?? 520);
+    const i16 = (v: number) => u16(v & 0xffff);
+    const name = (s: string) => [...text(s), 0];
+    const inDots = dots ? [...widths.flatMap((w) => u16(Math.round(w / 20))), ...u16(0)] : [];
+    const metrics = [52, 240, 0, 1000, 3, 1000, 1000, 700, 460, 700, 0, 0, -500, 250, 500, 500, 100, 50, 50, 150, 25, 25, 405, 50].flatMap(i16);
+    const at: Record<string, number> = { extension: 117 + inDots.length };
+    at.metrics = at.extension + 30;
+    at.device = at.metrics + 52;
+    const device = name(pcl ? 'PCL / HP LaserJet' : 'PostScript');
+    at.face = at.device + device.length;
+    const face = name('Chimera Sample');
+    at.driver = at.face + face.length;
+    const escape = name('\x1b(s3T');
+    const driver = pcl ? [...u16(22), ...u16(1), ...u32(20_000), ...u32(at.driver + 22), ...u16(3), ...u32(0), ...u16(0), 0, 0, ...escape] : name('ChimeraSample');
+    at.extents = at.driver + driver.length;
+    at.pairs = at.extents + widths.length * 2;
+    const pairs = [...u16(2), 65, 111, ...i16(-25), 111, 65, ...i16(-25)];
+    at.tracks = at.pairs + pairs.length;
+    const tracks = [...u16(1), ...[-1, 14, 0, 72, -189].flatMap(i16)];
+    const out = bytes(
+        u16(0x100),
+        u32(at.tracks + tracks.length),
+        Array.from({ length: 60 }, (_, i) => text('Made for .chimera')[i] ?? 0),
+        [0x81, 0, ...u16(12), ...u16(300), ...u16(300), ...u16(880), ...u16(0), ...u16(0), 0, 0, 0, ...u16(500), 0],
+        [...u16(0), ...u16(890), 0x21, ...u16(520), ...u16(700), first, last, 111 - first, 0, ...u16(0)],
+        [...u32(at.device), ...u32(at.face), ...u32(0), ...u32(0)],
+        inDots,
+        [...u16(30), ...u32(at.metrics), ...u32(at.extents), ...u32(0), ...u32(at.pairs), ...u32(at.tracks), ...u32(at.driver), ...u32(0)],
+        [...metrics, ...u16(2), ...u16(1)],
+        device,
+        face,
+        driver,
+        widths.flatMap(u16),
+        pairs,
+        tracks
+    );
+    edit(out, new DataView(out.buffer), at);
+    return out;
+}
+
 /** The 32-bit sum of `data` as big-endian numbers, padded with zeros to a multiple of 4: an sfnt table's checksum. */
 export function sfntChecksum(data: ArrayLike<number>): number {
     let sum = 0;
@@ -7773,6 +7825,7 @@ export function samples(): Sample[] {
         { name: 'font.pfa', format: 'type1', about: 'The same Type 1 font with its encrypted part in hexadecimal (.pfa)', data: type1Font({ form: 'pfa' }) },
         { name: 'font.t1', format: 'type1', about: 'The same Type 1 font as it is, its encrypted part in binary (.t1)', data: type1Font({ form: 't1' }) },
         { name: 'font.afm', format: 'afm', about: 'The Type 1 font’s metrics (AFM): widths, bounds, two kerning pairs, a track, an accented letter', data: fontMetrics() },
+        { name: 'font.pfm', format: 'pfm', about: 'The Type 1 font’s metrics as Windows has them (PFM): a width for each code, two kerning pairs, a track', data: windowsFontMetrics() },
         {
             name: 'font.ttf',
             format: 'sfnt',

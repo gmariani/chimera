@@ -69,3 +69,27 @@ export function afmProblem(data: Uint8Array): string | null {
 }
 
 export const sniffAfm = (data: Uint8Array): boolean => afmProblem(data) === null;
+
+/** Where a .pfm file's second part is: after the header, or after a table of widths in dots, when it has one. Null when it's at neither. */
+export function pfmLayout(data: Uint8Array): { extension: number; widths: boolean } | null {
+    const u32 = (at: number) => (data[at] | (data[at + 1] << 8) | (data[at + 2] << 16) | (data[at + 3] << 24)) >>> 0;
+    // Its size, and then places in the file: a width of 30 in the table would pass for the size alone.
+    const at = (p: number) => p + 30 <= data.length && (data[p] | (data[p + 1] << 8)) === 30 && [2, 6, 14, 18, 22].every((k) => u32(p + k) <= 0xffff);
+    if (at(117)) return { extension: 117, widths: false };
+    const after = 117 + (data[96] - data[95] + 2) * 2;
+    return at(after) ? { extension: after, widths: true } : null;
+}
+
+/**
+ * Why bytes aren't a printer font's metrics, or null when they are. They have no signature: version 1.0, a kind of font
+ * with no other bits set, characters in order, and a second part whose size is always 30, right where the first ends.
+ */
+export function pfmProblem(data: Uint8Array): string | null {
+    if (data.length < 147) return 'they’re too short for its header';
+    if (data[0] !== 0 || data[1] !== 1) return 'they don’t start with version 1.0 of the format';
+    if ((data[66] & ~0x85) | data[67]) return 'the kind of font isn’t one there is';
+    if (data[96] < data[95]) return 'their last character comes before their first';
+    return pfmLayout(data) ? null : 'their second part isn’t where the first one ends';
+}
+
+export const sniffPfm = (data: Uint8Array): boolean => pfmProblem(data) === null;
