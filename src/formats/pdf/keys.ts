@@ -1,3 +1,4 @@
+import { ENCODING_NAMES } from './encoding-names';
 import { ACTION_TYPES } from './document';
 import type { IndirectObject } from './file';
 import { Dict, Name, Ref, Stream, type Value } from './syntax';
@@ -88,6 +89,7 @@ const ENCODINGS: Record<string, string> = {
     MacExpertEncoding: 'Mac expert (small capitals and old-style figures)',
     'Identity-H': 'Identity, horizontal: two-byte codes that are the glyphs’ CIDs',
     'Identity-V': 'Identity, vertical: two-byte codes that are the glyphs’ CIDs',
+    ...Object.fromEntries(Object.entries(ENCODING_NAMES).map(([name, { what }]) => [name, what])),
 };
 
 const YES_NO = { true: 'yes', false: 'no' };

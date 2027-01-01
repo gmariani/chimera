@@ -708,9 +708,11 @@ class Drawer {
             let places: number[] = [];
             let from: Matrix | null = null;
             let along = 0;
+            /** How a character standing in its column is moved from where one in a line goes, in ems. */
+            let placed: Matrix = [1, 0, 0, 1, 0, 0];
             const flush = () => {
                 if (words && from && gs.render !== 3) {
-                    const m = then([gs.size * gs.across, 0, 0, gs.size, 0, gs.rise], then(from, gs.ctm));
+                    const m = then(placed, then([gs.size * gs.across, 0, 0, gs.size, 0, gs.rise], then(from, gs.ctm)));
                     const { face, family, weight, italic } = font.substitute;
                     const mode = gs.render & 3;
                     const item = (color: string): DrawingItem => ({
@@ -773,6 +775,7 @@ class Drawer {
                             words += g.text;
                             if (v) {
                                 // Down the page, each goes by itself.
+                                placed = inColumn(g.text, g.width, v);
                                 flush();
                             }
                         } else noteFont(font);
@@ -1074,6 +1077,26 @@ export function pageSize(r: Resolver, page: Page): [width: number, height: numbe
     const unit = Math.max(0.01, Math.min(1000, r.number(page.dict.get('UserUnit')) ?? 1));
     const [w, h] = [box[2] - box[0], box[3] - box[1]].map((v) => Math.max(1, (v * unit * 96) / 72));
     return page.rotate % 180 ? [h, w] : [w, h];
+}
+
+/**
+ * Characters that are turned a quarter clockwise in a column: brackets, dashes, the long vowel mark and the like (Tr in
+ * Unicode's UAX #50, and the dashes and dots the -V encodings have vertical forms of).
+ */
+const TURNED = /^[‐–—―‥…〈-】〔-〟゠ー（）：；＜-＞［］＿｛-｠￣]$/;
+/** And those that go to the upper right of their square in place of the lower left. */
+const RAISED = /^[、。，．]$/;
+
+/**
+ * Where a character in a font from the computer goes in a column, in ems: its vertical origin (`v`) on the line. A
+ * font in the file has glyphs made for columns; the computer's are for lines, so some have to be turned or moved.
+ */
+function inColumn(character: string, width: number, v: { x: number; y: number }): Matrix {
+    const origin: Matrix = [1, 0, 0, 1, -v.x, -v.y];
+    if (RAISED.test(character)) return then([1, 0, 0, 1, 0.6 * width, 0.6], origin);
+    if (!TURNED.test(character)) return origin;
+    // About the middle of its square, which goes from 0.12 under the baseline to 0.88 over it.
+    return then([0, -1, 1, 0, width / 2 - 0.38, 0.38 + width / 2], origin);
 }
 
 export function drawPage(r: Resolver, catalog: Dict | null, page: Page): DrawingPreview {

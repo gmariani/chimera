@@ -1,4 +1,7 @@
-import { collectionText, isCollection } from './collections';
+import { CMap } from './cmap';
+import { collectionText, collectionsTried, isCollection, loadCollections } from './collections';
+import { ENCODING_NAMES } from './encoding-names';
+import { encodingNamed, encodingsTried, loadEncodings } from './encodings';
 import type { Resolver } from './file';
 import { LETTERS, SYMBOLS } from './standard-widths';
 import { Dict, Lexer, Name, PdfSyntaxError, Str, Stream, textString, type Value } from './syntax';
@@ -132,49 +135,6 @@ function baseEncoding(name: string): string[] {
 
 const STANDARD = baseEncoding('StandardEncoding');
 
-/** A ToUnicode or encoding CMap (section 9.7.5): code space ranges, and codes to text or CIDs. */
-export class CMap {
-    /** Each range of codes: its length in bytes, and its low and high bytes. */
-    readonly spaces: { bytes: number; low: number[]; high: number[] }[] = [];
-    readonly single = new Map<number, string | number>();
-    readonly ranges: { bytes: number; low: number; high: number; to: string | number | (string | number)[] }[] = [];
-
-    /** The code at `at`, and how many bytes it takes. */
-    code(data: Uint8Array, at: number, fallback: number): { code: number; bytes: number } {
-        for (let bytes = 1; bytes <= 4; bytes++) {
-            if (at + bytes > data.length) break;
-            for (const s of this.spaces) {
-                if (s.bytes !== bytes) continue;
-                let inside = true;
-                for (let i = 0; i < bytes && inside; i++) inside = data[at + i] >= s.low[i] && data[at + i] <= s.high[i];
-                if (inside) {
-                    let code = 0;
-                    for (let i = 0; i < bytes; i++) code = code * 256 + data[at + i];
-                    return { code, bytes };
-                }
-            }
-        }
-        const bytes = Math.min(fallback, data.length - at);
-        let code = 0;
-        for (let i = 0; i < bytes; i++) code = code * 256 + data[at + i];
-        return { code, bytes: Math.max(1, bytes) };
-    }
-
-    lookup(code: number): string | number | undefined {
-        const found = this.single.get(code);
-        if (found !== undefined) return found;
-        for (const r of this.ranges) {
-            if (code < r.low || code > r.high) continue;
-            if (Array.isArray(r.to)) return r.to[code - r.low];
-            if (typeof r.to === 'number') return r.to + (code - r.low);
-            // The last code unit counts up through the range (it doesn't carry: section 9.10.3).
-            const offset = code - r.low;
-            return r.to.slice(0, -1) + String.fromCharCode(r.to.charCodeAt(r.to.length - 1) + offset);
-        }
-        return undefined;
-    }
-}
-
 const utf16 = (bytes: Uint8Array) => {
     let s = '';
     for (let i = 0; i + 1 < bytes.length; i += 2) s += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
@@ -299,14 +259,22 @@ function standardWidth(base: string, names: (string | null)[]): (code: number) =
 /** The name the standard encoding gives a code's glyph: what Type 1 and CFF fonts go by themselves. */
 export const standardName = (code: number): string | undefined => NAMES.get(STANDARD[code] || '\0');
 
-/**
- * The character collection a composite font's CIDs are numbers in ("Japan1"), when it's one Adobe has a table for and
- * the font's CIDs are known: its codes are the CIDs themselves (Identity), or it has a CMap of its own that gives them.
- */
-function collectionOf(r: Resolver, font: Dict): string | null {
+/** The CMap a composite font's codes go by, or that its own CMap adds to (/UseCMap), when it's given by name. */
+function encodingName(r: Resolver, font: Dict): string | null {
     const encoding = r.get(font.get('Encoding'));
     const named = encoding instanceof Stream ? r.get(encoding.dict.get('UseCMap')) : encoding;
-    if (named instanceof Name ? !named.value.startsWith('Identity') : !(encoding instanceof Stream)) return null;
+    return named instanceof Name ? named.value : null;
+}
+
+/**
+ * The character collection a composite font's CIDs are numbers in ("Japan1"), when it's one Adobe has a table for and
+ * the font's CIDs are known: its codes are the CIDs themselves (Identity), it has a CMap of its own that gives them, or
+ * it names one of those every reader has, which say whose CIDs they give.
+ */
+function collectionOf(r: Resolver, font: Dict): string | null {
+    const named = encodingName(r, font);
+    if (named !== null && Object.hasOwn(ENCODING_NAMES, named)) return ENCODING_NAMES[named].collection;
+    if (named !== null ? !named.startsWith('Identity') : !(r.get(font.get('Encoding')) instanceof Stream)) return null;
     const info = r.dict(r.dict(r.array(font.get('DescendantFonts'))[0])?.get('CIDSystemInfo'));
     const [registry, ordering] = ['Registry', 'Ordering'].map((k) => {
         const v = r.get(info?.get(k));
@@ -315,17 +283,25 @@ function collectionOf(r: Resolver, font: Dict): string | null {
     return isCollection(registry, ordering) ? ordering : null;
 }
 
-/** Whether a font in these objects can only be told as text by its collection's table. */
-export function needsCollections(r: Resolver, objects: readonly { value: Value }[]): boolean {
-    const visit = (v: Value, depth: number): boolean => {
+/** What loads the tables the composite fonts in these objects need and that haven't been loaded, or null when they have. */
+export function tablesNeeded(r: Resolver, objects: readonly { value: Value }[]): (() => Promise<void>) | null {
+    const encodings = new Set<string>();
+    let text = false;
+    const visit = (v: Value, depth: number): void => {
         if (v instanceof Stream) v = v.dict;
-        if (depth > 24) return false;
-        if (Array.isArray(v)) return v.some((x) => visit(x, depth + 1));
-        if (!(v instanceof Dict)) return false;
-        if (v.name('Subtype') === 'Type0' && !r.stream(v.get('ToUnicode')) && collectionOf(r, v)) return true;
-        return v.entries.some((e) => visit(e.value, depth + 1));
+        if (depth > 24) return;
+        if (Array.isArray(v)) for (const x of v) visit(x, depth + 1);
+        if (!(v instanceof Dict)) return;
+        if (v.name('Subtype') === 'Type0') {
+            const named = encodingName(r, v);
+            if (named !== null && Object.hasOwn(ENCODING_NAMES, named)) encodings.add(ENCODING_NAMES[named].collection);
+            text ||= !r.stream(v.get('ToUnicode')) && collectionOf(r, v) !== null;
+        }
+        for (const e of v.entries) visit(e.value, depth + 1);
     };
-    return objects.some((o) => visit(o.value, 0));
+    for (const o of objects) visit(o.value, 0);
+    const wanted = [...[...encodings].filter((c) => !encodingsTried(c)).map((c) => () => loadEncodings(c)), ...(text && !collectionsTried() ? [loadCollections] : [])];
+    return wanted.length ? async () => void (await Promise.all(wanted.map((load) => load()))) : null;
 }
 
 export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
@@ -344,10 +320,17 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
         const encoding = r.get(font.get('Encoding'));
         let cmap: CMap | null = null;
         let vertical = false;
-        if (encoding instanceof Name) vertical = encoding.value.endsWith('-V');
-        else if (encoding instanceof Stream) {
+        const name = encodingName(r, font);
+        const predefined = name === null ? null : encodingNamed(name);
+        if (encoding instanceof Name) {
+            vertical = /(^|-)V$/.test(encoding.value);
+            cmap = predefined;
+        } else if (encoding instanceof Stream) {
             const decoded = r.decode(encoding, limit);
-            if (!decoded.problem) cmap = readCMap(decoded.data);
+            if (!decoded.problem) {
+                cmap = readCMap(decoded.data);
+                if (predefined) cmap.use(predefined);
+            }
             vertical = r.number(encoding.dict.get('WMode')) === 1;
         }
         // Widths: /DW, and /W's lists (c [w w …]) and ranges (c1 c2 w), by CID.
@@ -372,7 +355,10 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
         }
         const widthOf = (cid: number) => widths.get(cid) ?? ranges.find(([a, b]) => cid >= a && cid <= b)?.[2] ?? dw;
         const collection = toUnicode ? null : collectionOf(r, font);
-        const characters = collection && collectionText(collection);
+        // An encoding known by name whose table couldn't be loaded says nothing of its CIDs.
+        const unread = name !== null && !name.startsWith('Identity') && !predefined;
+        const characters = collection && !unread ? collectionText(collection) : null;
+        const shortest = predefined ? Math.min(...predefined.spaces.map((s) => s.bytes)) : 2;
         const codeSpace = cmap ?? (toUnicode?.spaces.length ? toUnicode : null);
         result = {
             unmapped: !toUnicode && !characters,
@@ -384,9 +370,10 @@ export function textFont(r: Resolver, font: Dict, limit: number): TextFont {
             glyphs(bytes) {
                 const out: TextGlyph[] = [];
                 for (let at = 0; at < bytes.length;) {
-                    const { code, bytes: size } = codeSpace ? codeSpace.code(bytes, at, 2) : { code: ((bytes[at] << 8) | (bytes[at + 1] ?? 0)) >>> 0, bytes: 2 };
+                    const { code, bytes: size } = codeSpace ? codeSpace.code(bytes, at, shortest) : { code: ((bytes[at] << 8) | (bytes[at + 1] ?? 0)) >>> 0, bytes: 2 };
                     const mapped = cmap?.lookup(code);
-                    const cid = typeof mapped === 'number' ? mapped : code;
+                    // A code a named encoding doesn't have is CID 0, "no such character".
+                    const cid = typeof mapped === 'number' ? mapped : predefined ? 0 : code;
                     const t = characters ? characters[cid] : toUnicode?.lookup(code);
                     out.push({ code, cid, text: typeof t === 'string' ? t : '', width: widthOf(cid) / 1000, space: size === 1 && code === 32 });
                     at += size;

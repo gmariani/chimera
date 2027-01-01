@@ -442,7 +442,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         checked: 'reference',
         reads: 'every object, cross-reference table and stream, object stream and revision, compared with a scan of the file; every action and what sets it off, scripts, attachments, signatures, XFA; RC4 and AES decryption, with an empty password or the one given (the user’s or the owner’s); each page’s text; pages drawn, with their own fonts, pictures, patterns, shadings, ICC color profiles, transparency, layers and annotations; fonts and pictures taken out',
         missing:
-            'overprinting isn’t shown; CMYK with no ICC profile is close, not exact; composite fonts with no ToUnicode map give text only when their codes are numbers in one of Adobe’s Chinese, Japanese and Korean collections, not in the older encodings (Shift-JIS, GBK and the like)',
+            'overprinting isn’t shown; CMYK with no ICC profile is close, not exact; composite fonts with no ToUnicode map give no text when their characters aren’t from Adobe’s Chinese, Japanese and Korean collections',
         against:
             'poppler (pdfinfo, pdftotext, pdfdetach, and pdftoppm for 580 drawn pages of 163 documents), Ghostscript’s encryption, the encrypted test files of pdf.js, pypdf and qpdf, and the C&C manuals',
     },

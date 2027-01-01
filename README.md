@@ -13,7 +13,6 @@ A universal file inspector that runs in the browser. Open a file to see how it's
 - VBA macros: the compiled code (the source can be taken out and the compiled code kept: "VBA stomping")
 - RTPatch: compressed files and programs (its adaptive Huffman and LZSS), and the later layout (3.00 on: Battlefield 2's)
 - JPEG 2000's Part 2 wavelets and compositions (.jpx), and JBIG2's extended template
-- PDF: Chinese, Japanese and Korean text in the older encodings (90ms-RKSJ-H, GBK-EUC-H, UniJIS-UCS2-H and the like), when the font has no ToUnicode map
 - Disc images: CD-Text files (.cdt) and subchannels, and UDF itself (DVDs are read by their ISO 9660 side)
 - Programs .chimera doesn't read yet:
   - W3 / W4 (Windows 3.x / 95 driver bundles: WIN386.EXE, VMM32.VXD)

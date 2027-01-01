@@ -741,15 +741,15 @@ describe('PDF: its structure', () => {
 
 describe('composite fonts with no ToUnicode map', () => {
     /** A page showing these codes in a composite font that isn't in the file. */
-    const composite = (codes: number[], { registry = 'Adobe', ordering = 'Japan1', encoding = '/Identity-H', extra = '' } = {}, objects: PdfObject[] = []) =>
+    const composite = (codes: number[] | string, { registry = 'Adobe', ordering = 'Japan1', encoding = '/Identity-H', extra = '', descendant = '' } = {}, objects: PdfObject[] = []) =>
         buildPdf(
             [
                 { num: 1, value: '<< /Type /Catalog /Pages 2 0 R >>' },
                 { num: 2, value: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>' },
                 { num: 3, value: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>' },
-                { num: 4, value: '<< >>', stream: `BT /F1 12 Tf 10 50 Td <${codes.map((c) => c.toString(16).padStart(4, '0')).join('')}> Tj ET` },
+                { num: 4, value: '<< >>', stream: `BT /F1 12 Tf 10 50 Td <${typeof codes === 'string' ? codes : codes.map((c) => c.toString(16).padStart(4, '0')).join('')}> Tj ET` },
                 { num: 5, value: `<< /Type /Font /Subtype /Type0 /BaseFont /Ming /Encoding ${encoding} /DescendantFonts [6 0 R] ${extra} >>` },
-                { num: 6, value: `<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ming /CIDSystemInfo << /Registry (${registry}) /Ordering (${ordering}) /Supplement 2 >> >>` },
+                { num: 6, value: `<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ming /CIDSystemInfo << /Registry (${registry}) /Ordering (${ordering}) /Supplement 2 >> ${descendant} >>` },
                 ...objects,
             ],
             { trailer: '/Root 1 0 R' }
@@ -791,10 +791,63 @@ describe('composite fonts with no ToUnicode map', () => {
     it.each([
         ['another registry', { registry: 'Someone' }],
         ['glyph numbers only', { ordering: 'Identity' }],
-        ['an encoding whose CIDs aren’t known here', { encoding: '/90ms-RKSJ-H' }],
+        ['an encoding of no known name', { encoding: '/Their-Own-H' }],
     ])('aren’t guessed at with %s', async (_, font) => {
         const r = await read(composite([3284], font));
         const pages = preview(r.parsed, 'Pages');
         expect(pages?.kind === 'slides' && (await pages.draw(0)).note).toMatch(/text in Ming isn’t drawn, because the file has neither the font nor what its codes stand for/);
+    });
+
+    // The codes are what Python's codecs give for the same text, and iconv's EUC-TW.
+    it.each([
+        ['90ms-RKSJ-H', '93fa967b8cea b1 41', '日本語ｱA'],
+        ['EUC-H', 'c6fccbdcb8ec 8eb1 41', '日本語ｱA'],
+        ['H', '467c4b5c386c', '日本語'],
+        ['UniJIS-UTF16-H', '65e5672c8a9e d842dfb7', '日本語𠮷'],
+        ['GBK-EUC-H', 'd6d0cec4 41', '中文A'],
+        ['GBK2K-H', 'd6d0 8139ee39', '中㐀'],
+        ['ETen-B5-H', 'a4a4a4e5 41', '中文A'],
+        ['CNS-EUC-H', 'c4e3 8ea1c4e3', '中中'],
+        ['KSCms-UHC-H', 'c7d1b1db 41', '한글A'],
+        ['UniKS-UCS2-H', 'd55cae00', '한글'],
+    ])('are read by the encoding they name, %s', async (encoding, hex, expected) => {
+        const r = await read(composite(hex, { encoding: `/${encoding}`, ordering: 'Identity' }));
+        expect(pageText(r.parsed)).toContain(`Page 1\n\n${expected}`);
+    });
+
+    it('take a code that only starts as one of two bytes does as no character, and go on after it', async () => {
+        const r = await read(composite('8120 93fa', { encoding: '/90ms-RKSJ-H' }));
+        expect(pageText(r.parsed)).toContain('Page 1\n\n日');
+    });
+
+    it('go by the encoding their own CMap adds to, where it says nothing itself', async () => {
+        const cmap = '/90ms-RKSJ-H usecmap 1 begincidchar <41> 3284 endcidchar';
+        const r = await read(composite('41 967b', { encoding: '7 0 R' }, [{ num: 7, value: '<< /Type /CMap /CMapName /Own /UseCMap /90ms-RKSJ-H >>', stream: cmap }]));
+        expect(pageText(r.parsed)).toContain('Page 1\n\n日本');
+    });
+
+    it('take widths by CID from the encoding', async () => {
+        // 日 is CID 3284: at half an em, the next character starts there.
+        const draw = async (w: string) => {
+            const pages = preview((await read(composite('93fa 967b', { encoding: '/90ms-RKSJ-H', descendant: w }))).parsed, 'Pages');
+            const item = pages?.kind === 'slides' ? (await pages.draw(0)).items[0] : null;
+            return item?.kind === 'text' ? item.places : null;
+        };
+        expect(await draw('')).toEqual([0, 1, 2]);
+        expect(await draw('/W [3284 [500]]')).toEqual([0, 0.5, 1.5]);
+    });
+
+    it('are drawn down the page on the column’s line, brackets and dashes turned', async () => {
+        const pages = preview((await read(composite('3042 300c 3002', { encoding: '/UniJIS-UTF16-V' }))).parsed, 'Pages');
+        const items = pages?.kind === 'slides' ? (await pages.draw(0)).items : [];
+        const at = items.map((i) => (i.kind === 'text' ? [i.text, ...i.matrix.map((v) => Math.round(v * 100) / 100 + 0)] : null));
+        // 12-point text from 10, 50 (50 down the page): half an em left of the line, and 0.88 em under where it starts.
+        expect(at).toEqual([
+            ['あ', 12, 0, 0, 12, 4, 60.56],
+            // Turned a quarter clockwise, in the same square one em down.
+            ['「', 0, 12, -12, 0, 5.44, 62],
+            // Up and to the right, two ems down.
+            ['。', 12, 0, 0, 12, 11.2, 77.36],
+        ]);
     });
 });

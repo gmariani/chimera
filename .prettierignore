@@ -10,6 +10,7 @@ wasm/flash-video/build/
 package-lock.json
 src/lib/world-map.json
 src/formats/pdf/collections.json
+src/formats/pdf/encodings/
 
 # Not ours: game files and samples
 samples/

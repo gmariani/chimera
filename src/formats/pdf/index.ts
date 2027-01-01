@@ -5,12 +5,11 @@ import { bytesLabel } from '../../core/bytes';
 import type { Entry, FormatParser, Preview, TableRow } from '../../core/types';
 import { signature } from '../identify';
 import { decrypt, openSecurity, PERMISSIONS, type Security } from './crypt';
-import { collectionsTried, loadCollections } from './collections';
 import { kindOf, readDocument } from './document';
 import { fileFields } from './fields';
 import { readFile, type IndirectObject, type PdfFile } from './file';
 import type { FilterSpec } from './filters';
-import { needsCollections } from './fonts';
+import { tablesNeeded } from './fonts';
 import { pictureFile } from './images';
 import { DICTS, dictKind, roles } from './keys';
 import { Dict, Name, Ref, SEALED, Str, Stream, WHITE, DELIMITER, type Value } from './syntax';
@@ -194,7 +193,8 @@ const parser: FormatParser = {
         const sealed = (stream: Stream) => r.sealed?.(stream) ?? false;
 
         const doc = readDocument(file);
-        if (!collectionsTried() && needsCollections(file.resolver, doc.all)) throw new NeedsFirst('Adobe’s tables of Chinese, Japanese and Korean characters', loadCollections);
+        const load = tablesNeeded(file.resolver, doc.all);
+        if (load) throw new NeedsFirst('Adobe’s tables of Chinese, Japanese and Korean characters', load);
         warnings.push(...doc.warnings);
         alerts.push(...doc.alerts);
 

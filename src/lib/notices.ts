@@ -17,6 +17,7 @@ const sources = import.meta.glob<string>(
         '../formats/sol/amf.ts',
         '../formats/rtpatch/program.ts',
         '../formats/pdf/collections.ts',
+        '../formats/pdf/encodings.ts',
         '../formats/dune2000/mission-kinds.ts',
         '../formats/dune2000/mission-ai.ts',
         '../formats/dune2000/templates-lists.ts',
