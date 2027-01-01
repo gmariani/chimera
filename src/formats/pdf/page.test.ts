@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { encodeCodestream, box, jp2 } from '../jpeg2000/encoder.test-util';
+import { pageInfo, segment, symbols, text } from '../jbig2/encoders.test-util';
 import type { DrawingItem, DrawingPreview, Preview } from '../../core/types';
 import { cffFont } from '../../testing/samples';
 import { readCff } from '../font/cff';
@@ -318,6 +320,58 @@ describe('PDF: drawing pages', () => {
         const d = draw('20 0 0 10 5 5 cm /P Do', { resources: '/XObject << /P 10 0 R >>', objects });
         expect(color(d.items[0])).toBe('#e4e7ec');
         expect(d.note).toMatch(/^On this page, .*JPEG 2000.*so an empty box stands for one\.$/);
+    });
+    it('draws JPEG 2000 pictures in the PDF’s color space, or their own, and through their own opacity when it says to', () => {
+        const stream = encodeCodestream(2, 1, [[200, 100]], 0);
+        const two = jp2(
+            encodeCodestream(
+                2,
+                1,
+                [
+                    [200, 100],
+                    [255, 51],
+                ],
+                0
+            ),
+            2,
+            1,
+            2,
+            17,
+            box('cdef', [0, 2, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0])
+        );
+        const rgba = (more: string, data: Uint8Array) =>
+            Array.from(
+                draw('20 0 0 10 5 5 cm /P Do', {
+                    resources: '/XObject << /P 10 0 R >>',
+                    objects: [{ num: 10, value: `<< /Subtype /Image /Width 2 /Height 1 /Filter /JPXDecode ${more} >>`, stream: data }],
+                }).pictures[0].rgba
+            );
+        expect(rgba('', stream)).toEqual([200, 200, 200, 255, 100, 100, 100, 255]);
+        expect(rgba('/ColorSpace /DeviceGray /Decode [1 0]', stream)).toEqual([55, 55, 55, 255, 155, 155, 155, 255]);
+        expect(rgba('/ColorSpace [/Indexed /DeviceRGB 1 <0102030A0B0C>]', encodeCodestream(2, 1, [[1, 0]], 0))).toEqual([10, 11, 12, 255, 1, 2, 3, 255]);
+        expect(rgba('', two)).toEqual([200, 200, 200, 255, 100, 100, 100, 255]);
+        expect(rgba('/SMaskInData 1', two)).toEqual([200, 200, 200, 255, 100, 100, 100, 51]);
+    });
+    it('draws JBIG2 pictures, with the segments they share', () => {
+        const shared = Uint8Array.from(
+            segment(
+                1,
+                0,
+                0,
+                symbols([
+                    ['#.', '##'],
+                    ['.#', '..'],
+                ])
+            )
+        );
+        const own = Uint8Array.from([...segment(2, 48, 1, pageInfo(2, 2)), ...segment(3, 6, 1, text([0], [2, 2], 2, 0, 0, 1), [1])]);
+        const objects = [
+            { num: 10, value: '<< /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 11 0 R >> >>', stream: own },
+            { num: 11, value: '<< >>', stream: shared },
+        ];
+        const d = draw('20 0 0 10 5 5 cm /P Do', { resources: '/XObject << /P 10 0 R >>', objects });
+        expect(Array.from(d.pictures[0].rgba).filter((_, i) => i % 4 === 0)).toEqual([0, 255, 0, 0]);
+        expect(d.note).toBeFalsy();
     });
     it('leaves out layers that start hidden, whether marked in the page or on a form', () => {
         const objects = [

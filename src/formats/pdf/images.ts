@@ -1,5 +1,12 @@
 import { decodeJpeg, segmentsOf } from '../jpeg/decode';
+import { Jbig2Decoder } from '../jbig2/decode';
+import { readSegments, standalone } from '../jbig2/segments';
+import { readBoxes } from '../jpeg2000/boxes';
+import { readCodestream } from '../jpeg2000/codestream';
+import { channelsOf, drawPicture, gather, NO_COLOR, sortChannels, type ColorInfo } from '../jpeg2000/color';
+import { decodeCodestream } from '../jpeg2000/decode';
 import { decodeCcitt } from '../tiff/ccitt';
+import { Budget as FieldBudget } from '../../core/field-reader';
 import { encodePng } from '../../core/png';
 import { Budget, checkPixels, MAX_PIXELS, pixelBuffer, TooBig } from '../../core/limits';
 import type { Resolver } from './file';
@@ -9,8 +16,8 @@ import { Dict, Stream } from './syntax';
 
 /**
  * A picture (an image XObject, ISO 32000-1 section 8.9.5) as a file to save or open: a JPEG (DCTDecode) or JPEG 2000
- * (JPXDecode) as it's stored, with only the general filters undone; CCITT fax data put in a TIFF, so the TIFF reader
- * draws it; anything else, its samples through its color space (section 8.6) to a PNG. For drawing a
+ * (JPXDecode) as it's stored, with only the general filters undone; CCITT fax data put in a TIFF, and JBIG2's segments in
+ * a file of their own, so their readers draw them; anything else, its samples through its color space (section 8.6) to a PNG. For drawing a
  * page, the same pictures as pixels, with what lets the page show through them: a stencil, a mask, a range of colors
  * (section 8.9.6) or a soft mask (section 11.6.5.3).
  */
@@ -61,6 +68,12 @@ function ccittTiff(data: Uint8Array, width: number, height: number, parms: Dict 
     return out;
 }
 
+/** The segments a JBIG2 picture shares with others (section 7.4.7). */
+function sharedSegments(r: Resolver, parms: Dict | null): Uint8Array | null {
+    const stream = r.stream(parms?.get('JBIG2Globals'));
+    return stream ? r.decode(stream, 1 << 28).data : null;
+}
+
 /** A picture as a file, `budget` taking what its pixels need. */
 export function pictureFile(r: Resolver, picture: Picture, budget: Budget): PictureFile | null {
     const { stream, width, height } = picture;
@@ -69,8 +82,16 @@ export function pictureFile(r: Resolver, picture: Picture, budget: Budget): Pict
     const parms = filters.find((f) => f.name === decoded.image || (f.name === 'CCF' && decoded.image === 'CCITTFaxDecode'))?.parms ?? null;
     const size = `${width.toLocaleString('en-US')} × ${height.toLocaleString('en-US')}`;
     if (decoded.image === 'DCTDecode') return { data: decoded.data, ext: 'jpg', note: `JPEG, ${size}`, problem: decoded.problem };
-    if (decoded.image === 'JPXDecode') return { data: decoded.data, ext: 'jp2', note: `JPEG 2000, ${size}`, problem: decoded.problem };
-    if (decoded.image === 'JBIG2Decode') return { data: decoded.data, ext: 'jb2', note: `JBIG2, ${size} (without its file header, and its shared /JBIG2Globals apart)`, problem: decoded.problem };
+    if (decoded.image === 'JPXDecode') return { data: decoded.data, ext: decoded.data[0] === 0xff ? 'j2k' : 'jp2', note: `JPEG 2000, ${size}`, problem: decoded.problem };
+    if (decoded.image === 'JBIG2Decode') {
+        const shared = sharedSegments(r, parms);
+        return {
+            data: standalone(shared, decoded.data),
+            ext: 'jb2',
+            note: `JBIG2, ${size}, ${shared ? 'put with the segments it shares (/JBIG2Globals)' : 'put'} in a file of its own`,
+            problem: decoded.problem,
+        };
+    }
     if (decoded.image === 'CCITTFaxDecode') {
         if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width > 1 << 16 || height > 1 << 20) return null;
         return { data: ccittTiff(decoded.data, width, height, parms, r), ext: 'tif', note: `CCITT fax, ${size}, put in a TIFF`, problem: decoded.problem };
@@ -176,8 +197,79 @@ export interface Pixels {
     stencil: boolean;
 }
 
-/** A picture's samples, whatever they're stored as. */
-function samplesOf(r: Resolver, stream: Stream, width: number, height: number, depth: number): { samples: Uint8Array; components?: number; width: number; height: number; bits: number } {
+interface Samples {
+    samples: Uint8Array;
+    /** When the data says for itself. */
+    components?: number;
+    width: number;
+    height: number;
+    bits: number;
+    /** How opaque each pixel is, when the picture's data has that too (/SMaskInData). */
+    alpha?: Uint8Array;
+}
+
+/** A JBIG2 picture (section 7.4.7): its page, drawn by the segments it shares and its own. What goes wrong is left out, as long as there's a page. */
+function jbig2Samples(data: Uint8Array, shared: Uint8Array | null): Samples {
+    const decoder = new Jbig2Decoder();
+    let problem: string | null = null;
+    for (const s of [...(shared ? readSegments(shared).segments : []), ...readSegments(data).segments]) {
+        try {
+            decoder.run(s);
+        } catch (e) {
+            problem ??= (e as Error).message.replace(/\.$/, '');
+        }
+    }
+    const page = decoder.finished(1) ?? [...decoder.pages.keys()].map((number) => decoder.finished(number))[0];
+    if (!page) throw new Error(problem ?? 'its data has no page');
+    // JBIG2's black is 1; a PDF's samples are light, so it's 0 there.
+    const rowBytes = Math.ceil(page.width / 8);
+    const samples = new Uint8Array(rowBytes * page.height).fill(255);
+    for (let y = 0; y < page.height; y++) for (let x = 0, at = y * page.width; x < page.width; x++, at++) if (page.bits[at]) samples[y * rowBytes + (x >> 3)] ^= 128 >> (x & 7);
+    return { samples, width: page.width, height: page.height, bits: 1 };
+}
+
+/**
+ * A JPEG 2000 picture (section 7.4.9), at no more than it takes for `by` of its pixels to be one. The PDF's color space comes before the
+ * one the picture gives; without it, the picture's own is used. Opacity counts only when /SMaskInData says so.
+ */
+function jpxSamples(data: Uint8Array, cs: Space | null, smask: number, by: number): Samples {
+    let info: ColorInfo = NO_COLOR;
+    let start = 0;
+    let end = data.length;
+    if (data[0] !== 0xff) {
+        const file = readBoxes(data, new FieldBudget(), () => []);
+        if (!file.streams.length) throw new Error('its JPEG 2000 data has no codestream');
+        info = file.color;
+        start = file.streams[0].body;
+        end = file.streams[0].end;
+    }
+    const stream = readCodestream(data, start, end);
+    const { size } = stream;
+    const whole = size.components.reduce((a, c) => a + ((size.x1 - size.x0) / c.dx) * ((size.y1 - size.y0) / c.dy), 0);
+    // Each level it leaves out halves the picture: some room, as sizes round up.
+    const most = by > 1 ? Math.max(1 << 16, (whole / 4 ** Math.floor(Math.log2(by))) * 1.5) : undefined;
+    const decoded = decodeCodestream(data, stream, { most });
+    const channels = channelsOf(decoded.planes, info);
+    // A color's number in the PDF's palette is the component as it is, whatever palette the picture has.
+    const { colors, alpha, multiplied } =
+        cs && cs.components === decoded.planes.length && channels.length !== cs.components ? sortChannels(channelsOf(decoded.planes, NO_COLOR), NO_COLOR) : sortChannels(channels, info);
+    const opacity = smask && alpha ? gather(size, decoded, [alpha]).samples : undefined;
+    const unmix = (samples: Uint8Array, count: number) => {
+        if (opacity && (multiplied || smask === 2)) for (let i = 0; i < samples.length; i++) samples[i] = Math.min(255, (samples[i] * 255) / (opacity[Math.floor(i / count)] || 255));
+        return samples;
+    };
+    if (cs && colors.length >= cs.components) {
+        const { width, height, samples } = gather(size, decoded, colors.slice(0, cs.components), cs.name.startsWith('indexed'));
+        return { samples: unmix(samples, cs.components), components: cs.components, width, height, bits: 8, alpha: opacity };
+    }
+    const { width, height, rgba } = drawPicture(size, decoded, { ...info, definitions: info.definitions?.map((d) => (d.kind === 2 ? { ...d, kind: 1 } : d)) ?? null });
+    const samples = new Uint8Array(width * height * 3);
+    for (let i = 0, from = 0; i < samples.length; i += 3, from += 4) samples.set(rgba.subarray(from, from + 3), i);
+    return { samples: unmix(samples, 3), components: 3, width, height, bits: 8, alpha: opacity };
+}
+
+/** A picture's samples, whatever they're stored as; `cs` is the color space they're for, and `by` how many pixels will be made one. */
+function samplesOf(r: Resolver, stream: Stream, width: number, height: number, depth: number, cs: Space | null, by: number): Samples {
     const decoded = r.decode(stream, 1 << 28);
     if (decoded.sealed) throw new Error('it’s encrypted');
     const parms =
@@ -201,8 +293,12 @@ function samplesOf(r: Resolver, stream: Stream, width: number, height: number, d
             if (r.get(parms?.get('BlackIs1')) !== true) for (let i = 0; i < samples.length; i++) samples[i] ^= 255;
             return { samples, width: columns, height: rows, bits: 1 };
         }
+        case 'JBIG2Decode':
+            return jbig2Samples(decoded.data, sharedSegments(r, parms));
+        case 'JPXDecode':
+            return jpxSamples(decoded.data, cs, r.number(stream.dict.get('SMaskInData')) ?? 0, by);
     }
-    throw new Error(`${decoded.image === 'JPXDecode' ? 'JPEG 2000' : decoded.image === 'JBIG2Decode' ? 'JBIG2' : decoded.image} pictures aren’t drawn here`);
+    throw new Error(`${decoded.image} pictures aren’t drawn here`);
 }
 
 /** Every `by` × `by` pixels averaged into one: a scan at 600 dots to the inch has more than a page on screen can show. */
@@ -247,17 +343,18 @@ export function pagePicture(r: Resolver, stream: Stream, resources: Dict | null,
     if (width < 1 || height < 1) throw new Error(`a picture is ${width} × ${height}`);
     checkPixels(width, height);
     const stencil = r.get(dict.get('ImageMask')) === true;
-    const from = samplesOf(r, stream, width, height, stencil ? 1 : (r.number(dict.get('BitsPerComponent')) ?? 8));
+    let cs = stencil ? null : readSpace(r, dict.get('ColorSpace'), resources);
+    const from = samplesOf(r, stream, width, height, stencil ? 1 : (r.number(dict.get('BitsPerComponent')) ?? 8), cs, shrinkBy(width, height, across, down));
     checkPixels(from.width, from.height);
     if (![1, 2, 4, 8, 16].includes(from.bits)) throw new Error(`a picture’s samples are ${from.bits} bits, which PDF doesn’t have`);
     budget.take(from.width * from.height * 4);
-    let cs = stencil ? null : readSpace(r, dict.get('ColorSpace'), resources);
     if (!stencil && from.components && (!cs || cs.components !== from.components)) cs = from.components === 1 ? GRAY : from.components === 4 ? CMYK : RGB;
     if (!stencil && (!cs || cs.pattern)) throw new Error('a picture’s color space can’t be read');
     const mask = r.get(dict.get('Mask'));
     const hidden = Array.isArray(mask) && cs && mask.length >= cs.components * 2 ? mask.map((x) => r.number(x) ?? 0) : undefined;
     const numbers = (d: Dict, key: string) => r.array(d.get(key)).map((x) => r.number(x) ?? 0);
     let made: Pixels = { width: from.width, height: from.height, stencil, rgba: toPixels(from.samples, from.width, from.height, from.bits, cs, numbers(dict, 'Decode'), hidden) };
+    if (from.alpha && !stencil) for (let i = 0; i < from.alpha.length; i++) made.rgba[i * 4 + 3] = (made.rgba[i * 4 + 3] * from.alpha[i]) / 255;
     const by = shrinkBy(made.width, made.height, across, down);
     if (by > 1) made = shrunk(made, by);
 

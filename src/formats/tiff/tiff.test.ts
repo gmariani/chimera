@@ -1,3 +1,4 @@
+import { decodeCcitt } from './ccitt';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -157,6 +158,15 @@ describe('CCITT fax', () => {
             '49492a001e00000026a1ab906bbcc9c8b7e6ce0f82ffe6c1ac1a80080080090000010300010000002800000001010300010000000a00000002010300010000000100000003010300010000000400000006010300010000000100000011010400010000000800000016010300010000000a0000001701040001000000160000001c010300010000000100000000000000'
         );
         expect(bilevel(picture(parse(file).preview))).toEqual(expected);
+    });
+
+    it('takes no longer for wide rows that change at every pixel than their size gives', () => {
+        // The first row a white and a black pixel in turn, run by run; 200 more that are the same, a bit for each change.
+        const width = 20_000;
+        const bits = '001000111010'.repeat(width / 2) + '1'.repeat((width + 1) * 200);
+        const data = Uint8Array.from(bits.match(/.{1,8}/g)!, (b) => parseInt(b.padEnd(8, '0'), 2));
+        const rows = decodeCcitt(4, data, width, 201, 0);
+        expect(rows.every((b) => b === 0x55)).toBe(true);
     });
 
     it('decodes Group 3 (T.4, one-dimensional, rows after end-of-line codes)', () => {

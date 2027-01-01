@@ -96,6 +96,9 @@ export function signature(data: Uint8Array): Signature | null {
     if (ascii(data, 0, 'BM') && data.length >= 26 && [12, 40, 52, 56, 108, 124].includes(u32le(data, 14))) return { name: 'BMP picture', ext: 'bmp', exts: ['bmp', 'dib'], format: 'bmp', length: 2 };
     if (bytes(data, 0, [0x89, 0x50, 0x4e, 0x47])) return { name: 'PNG picture', ext: 'png', format: 'png', length: 4 };
     if (bytes(data, 0, [0xff, 0xd8, 0xff])) return { name: 'JPEG picture', ext: 'jpg', exts: ['jpg', 'jpeg', 'jpe', 'jfif'], format: 'jpeg', length: 3 };
+    if (bytes(data, 0, [0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20])) return { name: 'JPEG 2000 picture (JP2)', ext: 'jp2', exts: ['jp2', 'jpf', 'jpx', 'jpm', 'jph', 'mj2'], format: 'jpeg2000', length: 8 };
+    if (bytes(data, 0, [0xff, 0x4f, 0xff, 0x51])) return { name: 'JPEG 2000 codestream', ext: 'j2k', exts: ['j2k', 'j2c', 'jpc', 'jhc', 'jp2'], format: 'jpeg2000', length: 4 };
+    if (bytes(data, 0, [0x97, 0x4a, 0x42, 0x32])) return { name: 'JBIG2 picture', ext: 'jb2', exts: ['jb2', 'jbig2'], format: 'jbig2', length: 4 };
     if (ascii(data, 0, 'II*\0') || ascii(data, 0, 'MM\0*')) return { name: 'TIFF picture', ext: 'tif', format: 'tiff', length: 4 };
     if (ascii(data, 0, 'FWS') || ascii(data, 0, 'CWS') || ascii(data, 0, 'ZWS')) return { name: 'Flash movie', ext: 'swf', format: 'swf', length: 3 };
     if (ascii(data, 0, 'OggS')) return { name: 'Ogg', ext: 'ogg', format: 'ogg', length: 4 };

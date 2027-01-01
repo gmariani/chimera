@@ -239,6 +239,20 @@ export const SCORECARDS: Record<string, Scorecard> = {
         missing: 'lossless, hierarchical and arithmetic-coded pictures are read, not drawn',
         against: 'Pillow',
     },
+    jpeg2000: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every marker, tile and packet; every box of a JP2; lossless and lossy, drawn in their own colors, palettes and opacity too',
+        missing: 'high-throughput pictures (HTJ2K) are described, not drawn; ICC profiles are taken as plain gray, RGB or CMYK; JPX animations aren’t put together',
+        against: 'T.803’s conformance files, and OpenJPEG on its own 147 test files',
+    },
+    jbig2: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'every segment and its header; symbols, text, halftones, refinements and plain regions, with arithmetic, Huffman and fax coding; the symbols and patterns shown',
+        missing: 'the later edition’s extended template and colored regions aren’t drawn',
+        against: 'the standard’s own example, SerenityOS’s 118 test files, and poppler',
+    },
     tiff: {
         depth: 'solid',
         checked: 'reference',
@@ -427,8 +441,7 @@ export const SCORECARDS: Record<string, Scorecard> = {
         depth: 'solid',
         checked: 'reference',
         reads: 'every object, cross-reference table and stream, object stream and revision, compared with a scan of the file; every action and what sets it off, scripts, attachments, signatures, XFA; RC4 and AES decryption, with an empty password or the one given (the user’s or the owner’s); each page’s text; pages drawn, with their own fonts, pictures, patterns, shadings, transparency, layers and annotations; fonts and pictures taken out',
-        missing:
-            'JPEG 2000 and JBIG2 pictures aren’t drawn; ICC profiles are taken as plain gray, RGB or CMYK, and overprinting isn’t shown; composite fonts with no ToUnicode map give no text (Adobe’s CJK tables aren’t carried)',
+        missing: 'ICC profiles are taken as plain gray, RGB or CMYK, and overprinting isn’t shown; composite fonts with no ToUnicode map give no text (Adobe’s CJK tables aren’t carried)',
         against:
             'poppler (pdfinfo, pdftotext, pdfdetach, and pdftoppm for 580 drawn pages of 163 documents), Ghostscript’s encryption, the encrypted test files of pdf.js, pypdf and qpdf, and the C&C manuals',
     },

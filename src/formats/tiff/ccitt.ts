@@ -54,8 +54,11 @@ const MODES = new Map<number, number>([
     [(7 << 16) | 0b0000010, -3],
 ]);
 
-/** Rows of black and white, a bit each, black as 1. `partly` keeps the rows before damage, instead of refusing. */
-export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: number, rows: number, options: number, partly = false): Uint8Array {
+/**
+ * Rows of black and white, a bit each, black as 1. `partly` keeps the rows before damage, instead of refusing. `read`
+ * is told how many bytes were read, with the end-of-block code after them if there is one.
+ */
+export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: number, rows: number, options: number, partly = false, read?: (bytes: number) => void): Uint8Array {
     const rowBytes = Math.ceil(width / 8);
     const out = new Uint8Array(rowBytes * rows);
     let pos = 0;
@@ -122,10 +125,12 @@ export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: num
             }
         } else {
             let a0 = -1;
+            let i = 0;
             let black = false;
             while (a0 < width) {
                 // b1: the first change on the row above past a0 to the color a0 isn't; b2, the one after it.
-                let i = 0;
+                // The search goes on from the last one's place: from the start each time, a wide row takes the square of its changes.
+                while (i > 0 && reference[i - 1] > a0) i--;
                 while (i < reference.length && (reference[i] <= a0 || (i & 1) !== (black ? 1 : 0))) i++;
                 const b1 = reference[i] ?? width;
                 const b2 = reference[i + 1] ?? width;
@@ -164,6 +169,11 @@ export function decodeCcitt(compression: 2 | 3 | 4, data: Uint8Array, width: num
             if (!partly) throw e;
             break;
         }
+    }
+    if (read) {
+        // Two end-of-line codes in a row: T.6's end of block (EOFB).
+        if (peek(24) === 0x001001) pos += 24;
+        read(Math.min(Math.ceil(pos / 8), data.length));
     }
     return out;
 }

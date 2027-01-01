@@ -1,7 +1,9 @@
 import type { FormatDescriptor, FormatParser } from '../core/types';
 import { sniffChunkFile } from './chunks/sniff';
 import { sniffGif } from './gif/sniff';
+import { sniffJbig2 } from './jbig2/sniff';
 import { sniffJpeg } from './jpeg/sniff';
+import { sniffJpeg2000 } from './jpeg2000/sniff';
 import { sniffLoc, sniffMeg, sniffSpriteMeta } from './meg/sniff';
 import { sniffEmf, sniffWmf } from './metafile/sniff';
 import { sniffMix, sniffXccDatabase } from './mix/sniff';
@@ -381,6 +383,15 @@ export const FORMATS: FormatDescriptor[] = [
     { id: 'wsa', name: 'Animation (WSA)', extensions: ['wsa'], sniff: sniffWsa, load: parserOf(() => import('./westwood/wsa')) },
     { id: 'fnt', name: 'Font', extensions: ['fnt'], sniff: sniffFont, byNameAlone: false, load: parserOf(() => import('./westwood/font')) },
     { id: 'jpeg', name: 'Picture (JPEG)', extensions: ['jpg', 'jpeg', 'jpe', 'jfif'], sniff: sniffJpeg, thumbnail: true, load: parserOf(() => import('./jpeg')) },
+    {
+        id: 'jpeg2000',
+        name: 'Picture (JPEG 2000)',
+        extensions: ['jp2', 'j2k', 'j2c', 'jpc', 'jpf', 'jpx', 'jpm', 'jph', 'jhc', 'mj2'],
+        sniff: sniffJpeg2000,
+        thumbnail: true,
+        load: parserOf(() => import('./jpeg2000')),
+    },
+    { id: 'jbig2', name: 'Picture (JBIG2)', extensions: ['jb2', 'jbig2'], sniff: sniffJbig2, thumbnail: true, load: parserOf(() => import('./jbig2')) },
     { id: 'tiff', name: 'Picture (TIFF)', extensions: ['tif', 'tiff', 'dng', 'nef', 'cr2', 'arw', 'orf', 'pef', 'rw2'], sniff: sniffTiff, thumbnail: true, load: parserOf(() => import('./tiff')) },
     { id: 'gif', name: 'Picture (GIF)', extensions: ['gif'], sniff: sniffGif, thumbnail: true, load: parserOf(() => import('./gif')) },
     { id: 'bmp', name: 'Picture (BMP)', extensions: ['bmp', 'dib'], sniff: sniffBmp, thumbnail: true, load: parserOf(() => import('./bmp')) },

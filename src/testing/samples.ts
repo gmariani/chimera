@@ -27,6 +27,9 @@ import { filePassOf, lockCryptoApi, lockPresentation, lockRc4, lockWord, lockWor
 import { encryptAgile, encryptStandard } from '../formats/cfb/office-crypt.test-util.ts';
 import { buildPdf, deflate, plainDocument, text as pdfText, updatePdf, type PdfObject } from '../formats/pdf/pdf.test-util.ts';
 
+import * as jbig2 from '../formats/jbig2/encoders.test-util.ts';
+import { box, encodeCodestream, jp2 } from '../formats/jpeg2000/encoder.test-util.ts';
+
 export interface Sample {
     name: string;
     /** The format it must read as. */
@@ -69,6 +72,39 @@ export function testCard(width = 320, height = 200): Uint8Array {
         }
     }
     return p;
+}
+
+/** The test card in its EGA colors, as a JP2. */
+function jpeg2000File(): Uint8Array {
+    const [width, height] = [96, 60];
+    const card = testCard(width, height);
+    const colors = palette6();
+    const components = [0, 1, 2].map((c) => Array.from(card, (v) => Math.round((colors[v * 3 + c] * 255) / 63)));
+    // 300 points per inch: 11,811 per meter.
+    const resolution = box('res ', box('resd', [...u16be(11811), ...u16be(1), ...u16be(11811), ...u16be(1), 0, 0]));
+    const file = jp2(encodeCodestream(width, height, components, 2, 'Made by hand for .chimera'), width, height, 3, 16, resolution);
+    return bytes(file, box('xml ', text('<?xml version="1.0"?>\n<title>A test card</title>\n')));
+}
+
+/** A page of one word and a drawing, as JBIG2. */
+function jbig2File(): Uint8Array {
+    const letters = [
+        ['.####.', '##..##', '##....', '##....', '##....', '##..##', '.####.'],
+        ['##..##', '##..##', '##..##', '######', '##..##', '##..##', '##..##'],
+        ['######', '..##..', '..##..', '..##..', '..##..', '..##..', '######'],
+        ['##...##', '###.###', '#######', '##.#.##', '##...##', '##...##', '##...##'],
+    ];
+    const wave = Array.from({ length: 16 }, (_, y) => Array.from({ length: 80 }, (_, x) => ((((x - 40) * (x - 40) + (y - 8) * (y - 8) * 9) >> 6) & 1 ? '#' : '.')).join(''));
+    const line = jbig2.text([0, 1, 2, 3], [6, 6, 6, 7], 7, 8, 5, 2);
+    return Uint8Array.from([
+        ...jbig2.header(1),
+        ...jbig2.segment(0, 0, 0, jbig2.symbols(letters)),
+        ...jbig2.segment(1, 48, 1, jbig2.pageInfo(96, 40, 3937)),
+        ...jbig2.segment(2, 6, 1, line, [0]),
+        ...jbig2.segment(3, 38, 1, jbig2.generic(wave, 8, 18)),
+        ...jbig2.segment(4, 49, 1, []),
+        ...jbig2.segment(5, 51, 0, []),
+    ]);
 }
 
 /** The 16 EGA colors, then a gray ramp, as a VGA palette: 6 bits a channel. */
@@ -7749,6 +7785,19 @@ export function samples(): Sample[] {
             about: 'MPEG-1 layer III: an ID3v2.4 tag with a footer, then two silent 417-byte frames at 128 kbit/s and 44,100 Hz',
             data: mp3Tagged(),
         },
+        {
+            name: 'picture.jp2',
+            format: 'jpeg2000',
+            about: 'JPEG 2000: 96 × 60 in sRGB, lossless (5/3 wavelet, color mixing), three sizes, 300 points per inch, and a note in XML',
+            data: jpeg2000File(),
+        },
+        {
+            name: 'picture.j2k',
+            format: 'jpeg2000',
+            about: 'JPEG 2000 codestream alone: 64 × 40 in gray, lossless, two sizes',
+            data: encodeCodestream(64, 40, [Array.from({ length: 64 * 40 }, (_, i) => ((i % 64) * 3 + Math.floor(i / 64) * 2) & 255)], 1, 'Made by hand for .chimera'),
+        },
+        { name: 'page.jb2', format: 'jbig2', about: 'JBIG2: a page of 96 × 40, its letters from a dictionary of four symbols, and a drawing coded pixel by pixel', data: jbig2File() },
         {
             name: 'installshield.ins',
             format: 'installshield-ins',
