@@ -12,8 +12,9 @@ export const RESET = 2;
 export const TERMINATE = 4;
 export const CAUSAL = 8;
 export const SYMBOLS = 32;
-/** T.814's high-throughput coding, in place of all this. */
+/** T.814's high-throughput coding in place of all this (see fast-blocks.ts), for some of the blocks when they're mixed. */
 export const HIGH_THROUGHPUT = 64;
+export const MIXED = 128;
 
 /** Passes coded together, and the pieces of the file they're in (one from each layer they span). */
 export interface Run {
@@ -21,6 +22,8 @@ export interface Run {
     /** How many passes it may have before the next run starts. */
     most: number;
     pieces: [number, number][];
+    /** The data ends before it does. */
+    cut?: boolean;
 }
 
 /* What's kept for each number: which of its eight neighbors matter yet, the signs of the four beside it, and where it stands itself. */
@@ -238,7 +241,7 @@ export class BlockDecoder {
     }
 }
 
-function join(data: Uint8Array, pieces: [number, number][]): Uint8Array {
+export function join(data: Uint8Array, pieces: [number, number][]): Uint8Array {
     if (pieces.length === 1) return data.subarray(pieces[0][0], pieces[0][1]);
     const out = new Uint8Array(pieces.reduce((a, [from, to]) => a + to - from, 0));
     let at = 0;

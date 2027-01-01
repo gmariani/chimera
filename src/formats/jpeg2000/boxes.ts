@@ -1,8 +1,10 @@
 import { bytesLabel, field } from '../../core/bytes';
-import { glimpse, n, plural, type Budget } from '../../core/field-reader';
-import type { Entry, Field } from '../../core/types';
-import { readExif, type Tiff } from '../tiff/ifd';
 import { BigReader } from '../../core/big-reader';
+import { glimpse, n, plural, type Budget } from '../../core/field-reader';
+import { readIcc } from '../../core/icc';
+import type { Entry, Field } from '../../core/types';
+import { MATRICES, PRIMARIES, TRANSFERS } from '../../core/video-colors';
+import { readExif, type Tiff } from '../tiff/ifd';
 import { NO_COLOR, SPACES, type ColorInfo } from './color';
 import { readSampleBits, sampleBits } from './fields';
 import { JP2_SIGNATURE } from './sniff';
@@ -279,13 +281,19 @@ export function readBoxes(d: Uint8Array, budget: Budget, streamFields: (box: Box
                 for (let i = 0; i < many && r.at + 6 <= box.end && i < 1024; i++)
                     r.group(`Channel ${i}`, undefined, () => {
                         const channel = r.u16('Channel', 'Cn');
-                        const kind = r.pick('Kind', 'Typ', 2, { 0: 'Color', 1: 'How opaque', 2: 'How opaque, already multiplied in', 65535: 'Not said' }, 'What the channel is.');
+                        const kind = r.pick(
+                            'Kind',
+                            'Typ',
+                            2,
+                            { 0: 'Color', 1: 'How opaque', 2: 'How opaque, already multiplied in', 3: 'A color its maker defined', 65535: 'Not said' },
+                            'What the channel is.'
+                        );
                         const of = r.u16('Of', 'Asoc', {
-                            note: 'Which color it is, or is about, counting from 1: red, green, blue.',
-                            show: (v) => (v === 0 ? 'The whole picture' : v === 65535 ? 'No color' : `Color ${v}`),
+                            note: kind === 3 ? 'A number the program that made the file gave the color, which only it knows.' : 'Which color it is, or is about, counting from 1: red, green, blue.',
+                            show: (v) => (kind === 3 ? n(v) : v === 0 ? 'The whole picture' : v === 65535 ? 'No color' : `Color ${v}`),
                         });
                         definitions.push({ channel, kind, color: of });
-                        return `Channel ${channel}: ${kind === 0 ? (of > 0 && of < 65535 ? `color ${of}` : 'a color') : kind === 1 || kind === 2 ? 'how opaque' : 'not said'}`;
+                        return `Channel ${channel}: ${kind === 0 ? (of > 0 && of < 65535 ? `color ${of}` : 'a color') : kind === 1 || kind === 2 ? 'how opaque' : kind === 3 ? 'a color its maker defined' : 'not said'}`;
                     });
                 if (own) info.color.definitions = definitions;
                 return plural(definitions.length, 'channel');
@@ -375,7 +383,24 @@ export function readBoxes(d: Uint8Array, budget: Budget, streamFields: (box: Box
             name = `ICC profile${space.trim() ? ` for ${space.trim()}` : ''}`;
             r.bytes('Profile', 'PROFILE', size, 'An ICC color profile, which says exactly what the colors mean.');
             if (size > 0) info.entries.push({ name: null, label: 'color profile.icc', offset: at, size, data: d.subarray(at, at + size) });
-            if (counts) info.color.space = space;
+            if (counts) {
+                info.color.space = space;
+                info.color.profile = readIcc(d.subarray(at, at + size));
+            }
+        } else if (method === 5 && box.end - r.at >= 7) {
+            const primaries = r.pick('Primaries', 'COLPRIMS', 2, PRIMARIES, 'Which red, green, blue and white the picture uses, by their number in ITU-T H.273’s list.');
+            const transfer = r.pick('Transfer function', 'TRANSFC', 2, TRANSFERS, 'How sample values map to light, by its number there. 16 (PQ) and 18 (HLG) are HDR.');
+            const names = Object.fromEntries(Object.entries(MATRICES).map(([k, v]) => [k, v.name]));
+            const matrix = r.pick('Matrix', 'MATCOEFFS', 2, names, 'How brightness and color differences are made from red, green and blue, by its number there.');
+            const range = r.bits('Range', 'VIDFRNG', 1, [
+                [0, 7, 'Reserved', 'VIDFRNG_RSVD'],
+                [7, 1, 'Full range', undefined, 'Whether samples use all their values. If not, black is 16 and white 235 of 255, as in video.'],
+            ]);
+            name = `${PRIMARIES[primaries] ?? `Primaries ${primaries}`}, ${TRANSFERS[transfer] ?? `transfer ${transfer}`}`;
+            if (counts) {
+                info.color.space = 'H.273';
+                info.color.video = { matrix, full: range > 127 };
+            }
         }
         if (counts) info.colorName = name ?? 'Unknown';
         return name;

@@ -4,8 +4,9 @@ import { TooBig } from '../../core/limits';
 import { append } from '../../core/math';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { exifSummary, whereTaken } from '../tiff/ifd';
+import { HIGH_THROUGHPUT, MIXED } from './blocks';
 import { BRANDS, readBoxes, resolutionText, type Box, type FileInfo } from './boxes';
-import { COM, readCodestream, TLM, u16, u32, type Codestream, type TilePart } from './codestream';
+import { CAP, COC, COD, COM, indexSize, readCodestream, TLM, u16, u32, type Codestream, type Segment, type TilePart } from './codestream';
 import { drawPicture, NO_COLOR } from './color';
 import { decodeCodestream, readCoding } from './decode';
 import { codestreamFields, ORDERS, sampleBits } from './fields';
@@ -18,7 +19,7 @@ import type { Packet } from './packets';
  * at all, and one file holds the picture at several sizes and qualities: a reader stops where it has enough.
  *
  * JPX (Part 2, T.801) and other files of the family are read as far as they're like JP2. High-throughput pictures
- * (Part 15, T.814: .jph) are described, but not drawn.
+ * (HTJ2K, Part 15, T.814: .jph, or .jhc for a codestream alone) differ in how their blocks are coded (fast-blocks.ts).
  */
 
 /** The most codestreams drawn from one file: a JPX animation can have hundreds. */
@@ -85,8 +86,7 @@ const parser: FormatParser = {
                 fields,
                 draw: (info) => {
                     for (const p of cs.problems) warnings.push(where() + p);
-                    const wrong = checkLengths(data, cs);
-                    if (wrong) warnings.push(where() + wrong);
+                    for (const wrong of [checkLengths(data, cs), checkFast(data, cs)]) if (wrong) warnings.push(where() + wrong);
                     if (why) warnings.push(`${where()}The picture couldn’t be drawn: ${why}`);
                     if (!decoded) return;
                     for (const p of decoded.problems) warnings.push(where() + p);
@@ -136,8 +136,8 @@ const parser: FormatParser = {
         const entries: Entry[] = [];
         if (info?.brand) summary.push(['File', BRANDS[info.brand] ?? info.brand]);
         if (first) summary.push(...describe(data, first));
-        // Drawn as plain gray, RGB or CMYK.
-        const profile = typeof info?.color.space === 'string' ? ' (not applied, so its colors are close, not exact)' : '';
+        // One made of tables is drawn as plain gray, RGB or CMYK.
+        const profile = typeof info?.color.space === 'string' && !info.color.profile && !info.color.video ? ' (not applied, so its colors are close, not exact)' : '';
         if (info?.colorName)
             summary.push(['Color', info.color.palette ? `${info.colorName}, through a palette of ${plural(info.color.palette.columns[0].values.length, 'color')}` : info.colorName + profile]);
         if (info?.resolution && info.resolution.across > 0) summary.push(['Resolution', resolutionText(info.resolution.across, info.resolution.down)]);
@@ -186,6 +186,23 @@ function checkLengths(d: Uint8Array, cs: Codestream): string | null {
     return `The list of tile parts’ lengths (TLM) says part ${n(at + 1)} takes ${bytesLabel(lengths[at])}, but it says itself it takes ${bytesLabel(cs.tileParts[at].length)}: a reader that goes by the list ends up in the wrong place.`;
 }
 
+/** Whether the header says it's high-throughput where it is (T.814 sections A.3.1 and A.3.2): a reader goes by that to know whether it can draw it. */
+function checkFast(d: Uint8Array, cs: Codestream): string | null {
+    // The style of blocks comes after how the packets are packed in COD, and after the component in COC.
+    const styleAt = (s: Segment) => s.body + (s.code === COD ? 8 : indexSize(cs.size) + 4);
+    const flags = [...cs.main, ...cs.tileParts.flatMap((p) => p.segments)].filter((s) => (s.code === COD || s.code === COC) && styleAt(s) < s.end).map((s) => d[styleAt(s)]);
+    if (!flags.some((f) => f & HIGH_THROUGHPUT)) return null;
+    const cap = cs.main.find((s) => s.code === CAP);
+    if (!cap || !(u32(d, cap.body) & (1 << 17)))
+        return 'Its blocks are coded with high throughput (HTJ2K), but no extended capabilities segment (CAP) says so: a reader that goes by that can’t know it can’t draw it.';
+    // Part 15's own follows those of the parts before it.
+    let at = cap.body + 4;
+    for (let bits = u32(d, cap.body) >>> 18; bits; bits >>>= 1) at += (bits & 1) * 2;
+    if (at + 2 <= cap.end && u16(d, at) < 0x4000 && flags.some((f) => !(f & HIGH_THROUGHPUT)))
+        return 'Its extended capabilities (CAP) say all its blocks are coded with high throughput, but its coding style says some aren’t.';
+    return null;
+}
+
 /** A picture's headline facts, from its main header. */
 function describe(d: Uint8Array, cs: Codestream): [string, string][] {
     const { size } = cs;
@@ -201,6 +218,7 @@ function describe(d: Uint8Array, cs: Codestream): [string, string][] {
                 'Inside',
                 `${plural(style.levels + 1, 'resolution')}, ${plural(packing.layers, 'quality layer')}${size.across * size.down > 1 ? `, ${plural(size.across * size.down, 'tile')}` : ''}`,
             ]);
+            if (style.flags & HIGH_THROUGHPUT) out.push(['Blocks', style.flags & MIXED ? 'High throughput (HTJ2K) and the original way, mixed' : 'High throughput (HTJ2K)']);
             if (ORDERS[packing.order]) out.push(['Order', ORDERS[packing.order].split(' (')[0]]);
         }
     } catch {

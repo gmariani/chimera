@@ -7797,6 +7797,27 @@ export function samples(): Sample[] {
             about: 'JPEG 2000 codestream alone: 64 × 40, a gradient from black to white, lossless, two sizes',
             data: encodeCodestream(64, 40, [Array.from({ length: 64 * 40 }, (_, i) => Math.round((((i % 64) * 3 + Math.floor(i / 64) * 2) * 255) / 267))], 1, 'Made by hand for .chimera'),
         },
+        {
+            name: 'picture.jph',
+            format: 'jpeg2000',
+            about: 'High-throughput JPEG 2000 (HTJ2K): 64 × 48 in sRGB, lossless, three sizes',
+            data: jp2(
+                encodeCodestream(
+                    64,
+                    48,
+                    [0, 1, 2].map((c) => Array.from({ length: 64 * 48 }, (_, i) => Math.round(127.5 + 127.5 * Math.cos(Math.hypot((i % 64) - 16 * (c + 1), Math.floor(i / 64) - 24) / 6)))),
+                    2,
+                    'Made by hand for .chimera',
+                    {}
+                ),
+                64,
+                48,
+                3,
+                16,
+                [],
+                'jph '
+            ),
+        },
         { name: 'page.jb2', format: 'jbig2', about: 'JBIG2: a page of 96 × 40, its letters from a dictionary of four symbols, and a drawing coded pixel by pixel', data: jbig2File() },
         {
             name: 'installshield.ins',

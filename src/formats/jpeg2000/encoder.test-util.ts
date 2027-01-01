@@ -1,9 +1,26 @@
 import { MqEncoder } from '../../core/mq.test-util.ts';
+import { encodeFastBlock } from './fast-encoder.test-util.ts';
 
 /**
  * A small, plain JPEG 2000 encoder, for tests and the generated sample: 8-bit components, one tile, the lossless 5/3
  * wavelet, one layer, and one code-block for each band, so no side may be over 64 once it's been halved.
  */
+
+/** High-throughput coding (T.814) for the blocks, or for every other one when they're `mixed`. */
+export interface Fast {
+    /** 1 loses nothing. With 2 or 3, the lowest bit is left to the passes after the first. */
+    passes?: 1 | 2 | 3;
+    /** Groups of three passes with no data before the rest. */
+    empty?: number;
+    causal?: boolean;
+    mixed?: boolean;
+}
+
+/** One block's passes that share a length, and their bytes. */
+interface Segment {
+    passes: number;
+    data: number[];
+}
 
 const be16 = (v: number) => [(v >> 8) & 255, v & 255];
 const be32 = (v: number) => [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255];
@@ -50,9 +67,9 @@ function bandsOf(values: number[], width: number, height: number, levels: number
 }
 
 /** A code-block's bits (Annex D), written straight from its tables: how many bit-planes it has, and its coded passes. */
-function codeBlock({ kind, width, height, values }: Band): { planes: number; passes: number; data: number[] } {
+function codeBlock({ kind, width, height, values }: Band): { planes: number; segments: Segment[] } {
     const planes = Math.max(0, ...values.map((v) => 32 - Math.clz32(Math.abs(v))));
-    if (!planes) return { planes, passes: 0, data: [] };
+    if (!planes) return { planes, segments: [] };
     const mq = new MqEncoder();
     const contexts = new Uint8Array(19);
     contexts[0] = 8;
@@ -133,11 +150,19 @@ function codeBlock({ kind, width, height, values }: Band): { planes: number; pas
                 }
             }
     }
-    return { planes, passes: planes * 3 - 2, data: mq.finish() };
+    return { planes, segments: [{ passes: planes * 3 - 2, data: mq.finish() }] };
+}
+
+/** The same with high throughput: its first pass is in the lowest bit-plane, or with more passes, the one above. */
+function fastBlock({ width, height, values }: Band, { passes = 1, empty = 0, causal }: Fast): { planes: number; segments: Segment[] } {
+    if (values.every((v) => !v)) return { planes: 0, segments: [] };
+    const plane = passes > 1 ? 1 : 0;
+    const { segments } = encodeFastBlock(width, height, values, plane, passes, causal);
+    return { planes: plane + 1 + empty, segments: segments.map((data, i) => ({ passes: i ? passes - 1 : 1 + empty * 3, data })) };
 }
 
 /** A packet: a header of bits (section B.10), then its code-blocks' data. */
-function packet(bands: Band[], exponents: number[]): number[] {
+function packet(bands: Band[], exponents: number[], fast?: Fast): number[] {
     const out: number[] = [];
     let byte = 0;
     let room = 8;
@@ -156,7 +181,9 @@ function packet(bands: Band[], exponents: number[]): number[] {
     bit(1);
     bands.forEach((band, b) => {
         if (!band.width || !band.height) return;
-        const { planes, passes, data } = codeBlock(band);
+        const quick = fast && !(fast.mixed && b % 2);
+        const { planes, segments } = quick ? fastBlock(band, fast) : codeBlock(band);
+        const passes = segments.reduce((a, s) => a + s.passes, 0);
         bit(passes ? 1 : 0);
         if (!passes) return;
         // Bit-planes of nothing but 0, of those the band could have: 2 guard bits are given.
@@ -168,13 +195,15 @@ function packet(bands: Band[], exponents: number[]): number[] {
         else if (passes <= 5) number(0xc + passes - 3, 4);
         else if (passes <= 36) number(0x1e0 + passes - 6, 9);
         else number(0xff80 + passes - 37, 16);
-        // The length, in 3 bits and as many more as it takes, and as the passes give.
-        const extra = Math.floor(Math.log2(passes));
-        const more = Math.max(0, 32 - Math.clz32(data.length) - 3 - extra);
+        // The lengths, in 3 bits and as many more as they take, and as the passes give. Among others, a fast block's has one it doesn't need.
+        const extra = (v: number) => Math.floor(Math.log2(v));
+        const more = Math.max(0, ...segments.map(({ passes: p, data }) => 32 - Math.clz32(data.length) - 3 - extra(p))) + (quick && fast.mixed ? 1 : 0);
         for (let i = 0; i < more; i++) bit(1);
         bit(0);
-        number(data.length, 3 + more + extra);
-        bodies.push(data);
+        for (const { passes: p, data } of segments) {
+            number(data.length, 3 + more + extra(p));
+            bodies.push(data);
+        }
     });
     if (room < 8) {
         byte *= 2 ** room;
@@ -185,7 +214,7 @@ function packet(bands: Band[], exponents: number[]): number[] {
 }
 
 /** A codestream of 8-bit components; three are mixed the reversible way (section G.2). */
-export function encodeCodestream(width: number, height: number, components: number[][], levels = 2, comment = ''): Uint8Array {
+export function encodeCodestream(width: number, height: number, components: number[][], levels = 2, comment = '', fast?: Fast): Uint8Array {
     const mixed = components.length === 3;
     let planes = components.map((c) => c.map((v) => v - 128));
     if (mixed) {
@@ -196,13 +225,15 @@ export function encodeCodestream(width: number, height: number, components: numb
     const exponentsOf = (r: number) => (r ? [10, 10, 11] : [9]);
     const all = planes.map((p) => bandsOf(p, width, height, levels));
     const packets: number[] = [];
-    for (let r = 0; r <= levels; r++) for (const bands of all) packets.push(...packet(bands[r], exponentsOf(r)));
+    for (let r = 0; r <= levels; r++) for (const bands of all) packets.push(...packet(bands[r], exponentsOf(r), fast));
     const marker = (code: number, body: number[]) => [0xff, code, ...be16(body.length + 2), ...body];
     const exponents = Array.from({ length: levels + 1 }, (_, r) => exponentsOf(r)).flat();
     return Uint8Array.from([
         ...[0xff, 0x4f],
-        ...marker(0x51, [0, 0, ...[width, height, 0, 0, width, height, 0, 0].flatMap(be32), ...be16(components.length), ...components.flatMap(() => [7, 1, 1])]),
-        ...marker(0x52, [0, 0, 0, 1, mixed ? 1 : 0, levels, 4, 4, 0, 1]),
+        ...marker(0x51, [fast ? 0x40 : 0, 0, ...[width, height, 0, 0, width, height, 0, 0].flatMap(be32), ...be16(components.length), ...components.flatMap(() => [7, 1, 1])]),
+        // Part 15 is needed, and its numbers take 12 bits at most.
+        ...(fast ? marker(0x50, [0, 2, 0, 0, fast.mixed ? 0xc0 : 0, 4]) : []),
+        ...marker(0x52, [0, 0, 0, 1, mixed ? 1 : 0, levels, 4, 4, fast ? 0x40 | (fast.mixed ? 0x80 : 0) | (fast.causal ? 8 : 0) : 0, 1]),
         ...marker(0x5c, [2 << 5, ...exponents.map((e) => e << 3)]),
         ...(comment ? marker(0x64, [0, 1, ...Array.from(comment, (c) => c.charCodeAt(0))]) : []),
         ...marker(0x90, [0, 0, ...be32(packets.length + 14), 0, 1]),
@@ -218,14 +249,16 @@ export const box = (type: string, ...body: ArrayLike<number>[]): number[] => {
     return [...be32(inside.length + 8), ...Array.from(type, (c) => c.charCodeAt(0)), ...inside];
 };
 export const SIGNATURE_BOX = box('jP  ', [0x0d, 0x0a, 0x87, 0x0a]);
-export const FILE_TYPE_BOX = box(
-    'ftyp',
-    Array.from('jp2 \0\0\0\0jp2 ', (c) => c.charCodeAt(0))
-);
+const fileTypeBox = (brand: string) =>
+    box(
+        'ftyp',
+        Array.from(`${brand}\0\0\0\0${brand}`, (c) => c.charCodeAt(0))
+    );
+export const FILE_TYPE_BOX = fileTypeBox('jp2 ');
 export const sizeBox = (width: number, height: number, components: number): number[] => box('ihdr', be32(height), be32(width), be16(components), [7, 7, 0, 0]);
 /** A color space by its number: 16 is sRGB, 17 gray. */
 export const colorBox = (space: number): number[] => box('colr', [1, 0, 0], be32(space));
 
 /** A codestream in a JP2 file, with more boxes for its header. */
-export const jp2 = (codestream: Uint8Array, width: number, height: number, components: number, space: number, more: number[] = []): Uint8Array =>
-    Uint8Array.from([...SIGNATURE_BOX, ...FILE_TYPE_BOX, ...box('jp2h', sizeBox(width, height, components), colorBox(space), more), ...box('jp2c', codestream)]);
+export const jp2 = (codestream: Uint8Array, width: number, height: number, components: number, space: number, more: number[] = [], brand = 'jp2 '): Uint8Array =>
+    Uint8Array.from([...SIGNATURE_BOX, ...fileTypeBox(brand), ...box('jp2h', sizeBox(width, height, components), colorBox(space), more), ...box('jp2c', codestream)]);

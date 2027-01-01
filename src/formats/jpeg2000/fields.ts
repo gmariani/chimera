@@ -121,9 +121,30 @@ const BLOCK_STYLE: BitPart[] = [
     [3, 1, 'Looks only back', undefined, 'How a bit is guessed doesn’t depend on rows after it, so passes can be decoded side by side.'],
     [4, 1, 'Ends in a set way', undefined, 'Each pass ends with bits a reader can check for damage.'],
     [5, 1, 'Check marks', undefined, 'Four known bits come after each bit-plane: when they come out wrong, the block is damaged.'],
-    [6, 1, 'High throughput', undefined, 'The blocks are coded the way of Part 15 (HTJ2K), about ten times as fast to decode.'],
-    [7, 1, 'Both ways of coding', undefined, 'Only some of the blocks are coded with high throughput.'],
+    [6, 1, 'High throughput', undefined, 'The blocks are coded the way of Part 15 (HTJ2K), which is about ten times as fast to decode, and makes files a little larger.'],
+    [7, 1, 'Both ways of coding', undefined, 'Only some of the blocks may be coded with high throughput. Nothing says which: how a block’s length is written tells.'],
 ];
+
+/** What T.814's own part of the CAP segment says (Table A.2): what a reader of high-throughput pictures has to be ready for. */
+const FAST_NEEDS: BitPart[] = [
+    [
+        0,
+        5,
+        'Largest numbers',
+        'MAGB',
+        'How many bits the numbers that a fast block’s first pass gives can take, so a reader knows which arithmetic will do.',
+        (v) => `${plural(largestBits(v), 'bit')}`,
+    ],
+    [5, 1, 'Lossy wavelets', 'HTIRV', 'Whether fast blocks may be used with the wavelet that loses something (9/7).'],
+    [6, 5, 'Reserved', undefined],
+    [11, 1, 'Tiles may differ', 'HETEROGENEOUS', 'Whether tiles may have settings of their own, so that the main header isn’t enough to get ready for them all.'],
+    [12, 1, 'Region of interest', 'RGN', 'Whether part of the picture may be coded before the rest.'],
+    [13, 1, 'Several versions of a block', 'MULTIHT', 'Whether a block may be there more than once, each time finer, so that a smaller file can be made without coding it again.'],
+    [14, 2, 'Which blocks are fast', 'HTONLY, HTDECLARED, MIXED', 'Whether blocks coded the original way may be there too.', (v) => FAST_BLOCKS[v]],
+];
+const FAST_BLOCKS = ['All', 'Unknown (1)', 'All or none of each tile’s component', 'Any of them'];
+/** Section A.3.7. */
+const largestBits = (v: number) => (v < 20 ? v + 8 : v < 31 ? 4 * (v - 19) + 27 : 74);
 
 function readStyle(r: BigReader, end: number, own: boolean): void {
     const levels = r.u8('Wavelet levels', 'SP: number of decomposition levels', {
@@ -346,13 +367,23 @@ export function segmentField(d: Uint8Array, s: Segment, size: Size, budget: Budg
                     .map((i) => `Part ${i}`)
                     .join(', ') || 'None',
         });
-        for (let i = 1; i <= 32 && r.at + 2 <= end; i++) if ((bits >>> (32 - i)) & 1) r.u16(`Part ${i}’s own`, `Ccap${i}`, { note: 'What of that part is used, as it defines.', hex: true });
-    } else if (s.code === PRF || s.code === CPF)
-        while (r.at + 2 <= end && budget.open) r.u16('Profile number', s.code === PRF ? 'Pprf' : 'Pcpf', { note: 'Part of a number, the lowest 16 bits first.' });
+        for (let i = 1; i <= 32 && r.at + 2 <= end; i++) {
+            if (!((bits >>> (32 - i)) & 1)) continue;
+            if (i === 15)
+                r.bits('High throughput', 'Ccap15', 2, FAST_NEEDS, 'What a reader of high-throughput pictures has to be ready for.', (v) => `Fast blocks: ${FAST_BLOCKS[v >> 14].toLowerCase()}`);
+            else r.u16(`Part ${i}’s own`, `Ccap${i}`, { note: 'What of that part is used, as it defines.', hex: true });
+        }
+    } else if (s.code === PRF || s.code === CPF) {
+        let number = s.code === PRF ? 4095 : -1;
+        for (let i = 0; r.at + 2 <= end && budget.open; i++)
+            number += r.u16('Profile number', s.code === PRF ? 'Pprf' : 'Pcpf', { note: `Part of a number, the lowest 16 bits first, ${s.code === PRF ? 'less 4,095' : 'plus 1'}.` }) * 2 ** (16 * i);
+        value = s.code === CPF && number >= 0 && number < 4095 ? profileOf(number) : `Profile ${n(number)}`;
+    }
     if (r.at < end) r.bytes(MARKERS[s.code] ? 'More' : 'Data', undefined, end - r.at, MARKERS[s.code] ? 'Bytes past what the segment should have.' : undefined);
     const f = {
         ...field(name, s.at, s.end - s.at, value, note, code),
-        children: r.fields.map((c) => (c.offset + c.length <= end ? c : { ...c, length: Math.max(0, end - c.offset), children: undefined })),
+        // A damaged segment can end before what it should hold.
+        children: r.fields.filter((c) => c.offset < end || (c.offset === end && !c.length)).map((c) => (c.offset + c.length <= end ? c : { ...c, length: end - c.offset, children: undefined })),
     };
     budget.take(f);
     return f;

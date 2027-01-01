@@ -26,13 +26,14 @@ import {
     type Style,
     type TilePart,
 } from './codestream';
+import { FastBlockDecoder } from './fast-blocks';
 import { layOut, readPackets, Work, type Packet, type TileComponent } from './packets';
 import { unfold } from './wavelet';
 
 /**
  * Draws a JPEG 2000 codestream (ITU T.800): each tile's packets are taken apart, its code-blocks decoded, the
  * wavelets undone a level at a time, and the components unmixed. Written from the specification, and checked against
- * the conformance files that come with it. High-throughput coding (T.814) is told apart, but not drawn.
+ * the conformance files that come with it; high-throughput blocks are T.814's.
  */
 
 /** One component's samples, as whole numbers in the range its bits allow. */
@@ -146,7 +147,6 @@ export function decodeCodestream(d: Uint8Array, cs: Codestream, options: Options
     const main = readCoding(d, cs.main, size);
     if (!main.packing || !main.style) throw new Error('There’s no coding style (COD) in its main header.');
     if (!main.quantization) throw new Error('There’s no quantization (QCD) in its main header.');
-    if ([main.style, ...main.styles.values()].some((s) => s.flags & HIGH_THROUGHPUT)) throw new Error('It’s high-throughput JPEG 2000 (HTJ2K), whose block coding isn’t decoded here.');
 
     // Every tile has to have a level less for the whole picture to do without it.
     const tiles = new Map<number, TilePart[]>();
@@ -185,7 +185,7 @@ export function decodeCodestream(d: Uint8Array, cs: Codestream, options: Options
 
     const packed = packedHeaders(d, cs.main);
     const work = new Work(MOST_WORK);
-    const blocks = new BlockDecoder();
+    const blocks: Decoders = { usual: new BlockDecoder(), fast: new FastBlockDecoder() };
     const missing = size.across * size.down - tiles.size;
     if (!tiles.size) throw new Error('None of its tiles are there.');
     if (missing) problems.push(`${n(missing)} of its ${n(size.across * size.down)} tiles ${missing === 1 ? 'isn’t' : 'aren’t'} there.`);
@@ -246,13 +246,18 @@ export function decodeCodestream(d: Uint8Array, cs: Codestream, options: Options
     return { planes, halved, problems };
 }
 
+interface Decoders {
+    usual: BlockDecoder;
+    fast: FastBlockDecoder;
+}
+
 function drawTile(
     components: TileComponent[],
     mixed: boolean,
     data: Uint8Array,
     planes: (Plane & { x0: number; y0: number })[],
     halved: number,
-    blocks: BlockDecoder,
+    blocks: Decoders,
     work: Work,
     unsound: () => void,
     unmixable: () => void
@@ -281,7 +286,7 @@ function drawTile(
 }
 
 /** One component of a tile: its blocks decoded into their bands, and the bands put together a level at a time. */
-function drawComponent(component: TileComponent, data: Uint8Array, halved: number, blocks: BlockDecoder, work: Work, unsound: () => void) {
+function drawComponent(component: TileComponent, data: Uint8Array, halved: number, blocks: Decoders, work: Work, unsound: () => void) {
     const { style, shift, resolutions } = component;
     const used = resolutions.slice(0, resolutions.length - halved);
     const last = used[used.length - 1];
@@ -293,16 +298,22 @@ function drawComponent(component: TileComponent, data: Uint8Array, halved: numbe
     for (const res of used) {
         for (const band of res.bands) {
             for (const block of band.blocks) {
+                // Where blocks may be fast, one that never showed which it is has nothing in it.
+                if (style.flags & HIGH_THROUGHPUT && block.fast === undefined) continue;
                 const planes = band.planes + shift - block.zeros;
                 // More left out than the band has is damage; more than 30, real pictures don't have.
                 if (planes < 0 || planes > 30) {
                     unsound();
                     continue;
                 }
-                // A pass goes over every number of the block, even with nothing to read.
-                work.spend(500 + block.width * block.height * block.passes * 2);
-                if (!blocks.decode(data, block.width, block.height, band.kind, planes, style.flags, block.runs)) unsound();
-                const { sizes, negative } = blocks;
+                const { usual, fast } = blocks;
+                // A pass goes over every number of the block, even with nothing to read; a fast block has three at most.
+                work.spend(500 + block.width * block.height * (block.fast ? 20 : block.passes * 2));
+                const sound = block.fast
+                    ? fast.decode(data, block.width, block.height, planes, band.planes + shift, style.flags, block.runs, usual)
+                    : usual.decode(data, block.width, block.height, band.kind, planes, style.flags, block.runs);
+                if (!sound) unsound();
+                const { sizes, negative } = usual;
                 for (let y = 0, from = 0; y < block.height; y++) {
                     let to = (band.top + block.y + y) * width + band.left + block.x;
                     for (let x = 0; x < block.width; x++, from++, to++) {

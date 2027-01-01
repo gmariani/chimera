@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { APPLE_RGB, iccFile } from '../../core/icc.test-util';
 import type { Field, Parsed, Preview } from '../../core/types';
 import { detect } from '../index';
 import { readCodestream } from './codestream';
 import { decodeCodestream } from './decode';
-import { box, colorBox, encodeCodestream, FILE_TYPE_BOX, jp2, SIGNATURE_BOX, sizeBox } from './encoder.test-util';
+import { box, colorBox, encodeCodestream, type Fast, FILE_TYPE_BOX, jp2, SIGNATURE_BOX, sizeBox } from './encoder.test-util';
 import parser from './index';
 
 const read = (d: Uint8Array) => parser.parse(d, { name: 'a.jp2', names: [] }) as Parsed;
@@ -110,7 +111,6 @@ describe('damaged codestreams', () => {
         expect(warningsOf(changed(whole, style + 1, 0x64))).toContain('There’s no coding style (COD) in its main header.');
         expect(warningsOf(changed(whole, steps + 1, 0x64))).toContain('There’s no quantization (QCD) in its main header.');
         expect(warningsOf(changed(whole, style + 13, 9))).toContain('wavelet transform 9');
-        expect(warningsOf(changed(whole, style + 12, 0x40))).toContain('high-throughput JPEG 2000 (HTJ2K)');
         expect(warningsOf(changed(whole, size + 6, ...be32(1 << 30), ...be32(1 << 30), 0, 0, 0, 0, 0, 0, 0, 0, ...be32(1 << 30), ...be32(1 << 30)))).toContain('more than the app will draw');
     });
     it('draws what’s there of a file cut short, and says so', () => {
@@ -129,8 +129,72 @@ describe('damaged codestreams', () => {
         expect(read(listed(whole.length - tile - 2)).warnings).toEqual([]);
         expect(warningsOf(listed(9))).toMatch(/\(TLM\) says part 1 takes 9 bytes, but it says itself it takes/);
     });
+    it('keeps a segment’s fields inside it when it’s shorter than they are', () => {
+        const short = Uint8Array.from([...whole.subarray(0, style + 2), 0, 6, ...whole.subarray(style + 4, style + 8), ...whole.subarray(style + 14)]);
+        const segment = find(read(short).fields, 'Coding style')!;
+        expect(segment.length).toBe(8);
+        for (const f of segment.children!) expect(f.offset + f.length).toBeLessThanOrEqual(segment.offset + segment.length);
+    });
     it('leaves what follows the end for the checks every file gets', () => {
         expect(read(Uint8Array.from([...whole, 1, 2, 3])).end).toBe(whole.length);
+    });
+});
+
+describe('high-throughput pictures', () => {
+    const encode = (fast: Fast, width = 61, height = 47) => encodeCodestream(width, height, gradient(width, height), 3, '', fast);
+    const off = (d: Uint8Array, width = 61, height = 47) => {
+        const want = gradient(width, height);
+        return samplesOf(d).reduce((most, p, c) => p.samples.reduce((a, v, i) => Math.max(a, Math.abs(v - want[c][i])), most), 0);
+    };
+
+    // OpenJPEG 2.5 decodes each of these to the same, but for those with empty passes and mixed blocks, which it doesn't take.
+    it.each([
+        ['one pass', {}],
+        ['empty passes first', { empty: 2 }],
+        ['mixed with blocks coded the original way', { mixed: true }],
+        ['both', { mixed: true, empty: 1 }],
+    ] as [string, Fast][])('loses nothing: %s', (_, fast) => {
+        const d = encode(fast);
+        expect(read(d).warnings).toEqual([]);
+        expect(off(d)).toBe(0);
+    });
+    it('comes close with the lowest bit left to the later passes', () => {
+        for (const causal of [false, true]) {
+            const d = encode({ passes: 3, causal });
+            expect(read(d).warnings).toEqual([]);
+            expect(off(d)).toBeLessThanOrEqual(8);
+            expect(off(d)).toBeGreaterThan(0);
+        }
+    });
+    it('explains what a reader has to be ready for', () => {
+        const r = read(encode({ mixed: true }));
+        expect(Object.fromEntries(r.summary!)).toMatchObject({ Blocks: 'High throughput (HTJ2K) and the original way, mixed' });
+        expect(find(r.fields, 'Largest numbers')).toMatchObject({ value: '12 bits', term: 'MAGB' });
+        expect(find(r.fields, 'Which blocks are fast')!.value).toBe('Any of them');
+        const plain = encode({});
+        const cod = at(plain, 0x52);
+        // Profile 1's number is 2, kept as one more.
+        const profile = Uint8Array.from([...plain.subarray(0, cod), 0xff, 0x59, 0, 4, 0, 3, ...plain.subarray(cod)]);
+        expect(read(profile).warnings).toEqual([]);
+        expect(find(read(profile).fields, 'Corresponding profile')!.value).toBe('Profile 1');
+    });
+    it('says when the header doesn’t say so, or blocks are damaged', () => {
+        const d = encode({});
+        const warnings = (x: Uint8Array) => read(x).warnings!.join('\n');
+        expect(warnings(changed(d, at(d, 0x50) + 5, 0))).toContain('no extended capabilities segment (CAP) says so');
+        const original = encodeCodestream(20, 10, [gradient(20, 10)[2]], 1);
+        const cod = at(original, 0x52);
+        const style = [0xff, 0x53, 0, 9, 0, 0, 1, 4, 4, 0x40, 1];
+        const capable = Uint8Array.from([...original.subarray(0, cod), 0xff, 0x50, 0, 8, 0, 2, 0, 0, 0, 4, ...original.subarray(cod, cod + 14), ...style, ...original.subarray(cod + 14)]);
+        expect(warnings(capable)).toContain('say all its blocks are coded with high throughput, but its coding style says some aren’t');
+        // The last bytes of its data, which say how long the last block's parts are.
+        expect(warnings(changed(d, d.length - 4, 0, 0))).toContain('One of its code-blocks is damaged');
+    });
+    it('draws what’s there of one cut short', () => {
+        const r = read(encode({}).subarray(0, -400));
+        expect(r.warnings!.join('\n')).toContain('Its data ends before the last packet');
+        expect(r.warnings!.join('\n')).not.toContain('damaged');
+        expect(picture(r.preview).width).toBe(61);
     });
 });
 
@@ -179,6 +243,32 @@ describe('JP2 files', () => {
         const r = read(jp2(two, 2, 1, 2, 17, box('cdef', [0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0])));
         expect(r.warnings).toEqual([]);
         expect(Array.from(picture(r.preview).rgba)).toEqual([200, 200, 200, 255, 100, 100, 100, 128]);
+    });
+    it('applies an ICC profile made of curves and colors, and says when one isn’t applied', () => {
+        const color = encodeCodestream(1, 1, [[200], [50], [20]], 0);
+        const withProfile = (profile: Uint8Array) => read(file(box('jp2h', sizeBox(1, 1, 3), box('colr', [2, 0, 0], profile)), box('jp2c', color)));
+        const r = withProfile(APPLE_RGB);
+        // As LittleCMS has it.
+        expect(Array.from(picture(r.preview).rgba)).toEqual([216, 73, 29, 255]);
+        expect(Object.fromEntries(r.summary!).Color).toBe('ICC profile for RGB');
+        const tables = withProfile(iccFile('RGB ', {}, 'Lab '));
+        expect(Array.from(picture(tables.preview).rgba)).toEqual([200, 50, 20, 255]);
+        expect(Object.fromEntries(tables.summary!).Color).toBe('ICC profile for RGB (not applied, so its colors are close, not exact)');
+    });
+    it('reads JPH’s own ways of giving colors', () => {
+        const color = encodeCodestream(1, 1, [[81], [90], [240]], 0);
+        const jph = (boxes: number[], n = 3) => read(file(box('jp2h', sizeBox(1, 1, n), boxes), box('jp2c', color)));
+        const video = (matrix: number, full: number) => jph(box('colr', [5, 0, 0, 0, 1, 0, 1, 0, matrix, full]));
+        // Red in BT.601's video range: R'G'B' 255, 0, 0 is 81, 90, 240.
+        const red = picture(video(6, 0).preview).rgba;
+        expect([red[0], red[1], red[2]].map((v) => Math.round(v / 4))).toEqual([64, 0, 0]);
+        expect(Array.from(picture(video(0, 128).preview).rgba)).toEqual([81, 90, 240, 255]);
+        expect(video(0, 128).warnings).toEqual([]);
+        expect(find(video(6, 0).fields, 'Matrix')!.value).toBe('BT.601, 525 lines (NTSC)');
+        expect(video(8, 128).warnings!.join()).toContain('isn’t one drawn here');
+        const own = jph(box('cdef', [0, 3, 0, 0, 0, 3, 0x47, 0x6c, 0, 1, 0, 3, 0x52, 0x6c, 0, 2, 0, 1, 0, 0]));
+        expect(Array.from(picture(own.preview).rgba)).toEqual([81, 81, 81, 240]);
+        expect(own.warnings!.join()).toContain('known only to the program that made it');
     });
     it('offers XML and extra data', () => {
         const xmp = box('uuid', hex('BE7ACFCB97A942E89C71999491E3AFAC'), new TextEncoder().encode('<x:xmpmeta/>'));

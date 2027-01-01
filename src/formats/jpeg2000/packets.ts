@@ -1,5 +1,5 @@
 import { TooBig } from '../../core/limits';
-import { BYPASS, HIGH_THROUGHPUT, TERMINATE, type Run } from './blocks';
+import { BYPASS, HIGH_THROUGHPUT, MIXED, TERMINATE, type Run } from './blocks';
 import type { Packing, Progression, Quantization, Size, Style } from './codestream';
 
 /**
@@ -21,6 +21,8 @@ export interface Block {
     lengthBits: number;
     passes: number;
     runs: Run[];
+    /** Whether it's coded with high throughput (T.814), once its data shows. */
+    fast?: boolean;
 }
 
 /** Numbers of one kind at one resolution: what's left after low-pass and high-pass filters, across and down. */
@@ -302,8 +304,41 @@ function readPasses(bits: HeaderBits): number {
     return five < 31 ? 6 + five : 37 + bits.read(7);
 }
 
-/** How many passes the next run may have, by the style: one each, or ten, then two and one by turns, or all. */
-function nextRun(flags: number, runs: Run[]): number {
+/**
+ * A packet's first length for a block in a picture with high-throughput coding (T.814 sections A.4 and B.3). Passes with
+ * no data may come first, three at a time; then one cleanup, its length with theirs, and the rest. Where blocks of both
+ * kinds are mixed, only the length tells them apart: a fast one's has a 0 first, in more bits than it had to have.
+ * Returns how many passes are left.
+ */
+function readFirst(bits: HeaderBits, block: Block, passes: number, mixed: boolean, taken: { run: Run; length: number }[]): number {
+    const power = (v: number) => 31 - Math.clz32(v);
+    const run = (block.runs[0] ??= { passes: 0, most: Infinity, pieces: [] });
+    const after = (run.passes + passes - 1) % 3;
+    const first = passes > after ? passes - after : passes;
+    const wide = block.lengthBits + power(first);
+    let length = bits.read(wide);
+    if (passes > after && length && (!mixed || (length > 1 && block.lengthBits > 3 && length < 2 ** (wide - 1)))) {
+        block.fast = true;
+        run.passes += first;
+        run.most = run.passes;
+        taken.push({ run, length });
+        return passes - first;
+    }
+    // All the passes have one length, which may take more bits for it.
+    const more = power(passes) - power(first);
+    length = length * 2 ** more + bits.read(more);
+    if (length) {
+        if (!mixed) throw new Ended('damaged');
+        block.fast = false;
+        taken.push({ run, length });
+    }
+    run.passes += passes;
+    return 0;
+}
+
+/** How many passes the next run may have, by the style: one each, or ten, then two and one by turns, or all. With high throughput, one and two by turns. */
+function nextRun(flags: number, runs: Run[], fast: boolean): number {
+    if (fast) return runs.length % 2 ? 2 : 1;
     if (flags & TERMINATE) return 1;
     if (!(flags & BYPASS)) return Infinity;
     return !runs.length ? 10 : runs[runs.length - 1].most === 2 ? 1 : 2;
@@ -363,9 +398,10 @@ export function readPackets(
                     let passes = readPasses(bits);
                     while (bits.read(1)) if (++block.lengthBits > 32) throw new Ended('damaged');
                     block.passes += passes;
+                    if (flags & HIGH_THROUGHPUT && block.fast === undefined) passes = readFirst(bits, block, passes, (flags & MIXED) !== 0, taken);
                     while (passes > 0) {
                         let run = block.runs[block.runs.length - 1];
-                        if (!run || run.passes >= run.most) block.runs.push((run = { passes: 0, most: flags & HIGH_THROUGHPUT ? Infinity : nextRun(flags, block.runs), pieces: [] }));
+                        if (!run || run.passes >= run.most) block.runs.push((run = { passes: 0, most: nextRun(flags, block.runs, block.fast === true), pieces: [] }));
                         const some = Math.min(passes, run.most - run.passes);
                         taken.push({ run, length: bits.read(block.lengthBits + 31 - Math.clz32(some)) });
                         run.passes += some;
@@ -385,6 +421,7 @@ export function readPackets(
             if (to > at) run.pieces.push([at, to]);
             if (at + length > data.length) {
                 at = to;
+                run.cut = true;
                 throw new Ended('cut');
             }
             at = to;

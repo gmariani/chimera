@@ -242,9 +242,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     jpeg2000: {
         depth: 'thorough',
         checked: 'reference',
-        reads: 'every marker, tile and packet; every box of a JP2; lossless and lossy, drawn in their own colors, palettes and opacity too',
-        missing: 'high-throughput pictures (HTJ2K) are described, not drawn; ICC profiles are taken as plain gray, RGB or CMYK; JPX animations aren’t put together',
-        against: 'T.803’s conformance files, and OpenJPEG on its own 147 test files',
+        reads: 'every marker, tile and packet; every box of a JP2; lossless, lossy and high-throughput (HTJ2K) pictures, drawn in their own colors, with palettes, opacity and ICC profiles',
+        missing: 'ICC profiles made of tables are taken as plain gray, RGB or CMYK; Part 2’s own wavelets aren’t undone; JPX animations aren’t put together',
+        against: 'T.803’s conformance files, high-throughput ones too, and OpenJPEG on its own 151 test files and OpenJPH’s 66',
     },
     jbig2: {
         depth: 'thorough',

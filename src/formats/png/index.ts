@@ -5,6 +5,7 @@ import type { Budget } from '../../core/field-reader';
 import { adler32, type Ends, inflate } from '../../core/inflate';
 import { checkBytes, checkPixels, pixelBuffer } from '../../core/limits';
 import { stepBudget } from '../../core/steps';
+import { PRIMARIES, TRANSFERS } from '../../core/video-colors';
 import type { Entry, Field, FormatParser, Preview } from '../../core/types';
 import { zlibFields } from '../../core/zlib-fields';
 import { exifSummary, readExif, whereTaken } from '../tiff/ifd';
@@ -112,39 +113,6 @@ const KEYWORDS: Record<string, string> = {
     Source: 'the device that made the picture',
     Comment: 'any comment',
     'XML:com.adobe.xmp': 'XMP metadata, as XML',
-};
-
-/** ITU-T H.273's color primaries, transfer functions and matrices, as cICP uses them. */
-const PRIMARIES: Record<number, string> = {
-    1: 'BT.709 (the same as sRGB)',
-    4: 'BT.470 System M',
-    5: 'BT.601, 625 lines (PAL)',
-    6: 'BT.601, 525 lines (NTSC)',
-    7: 'SMPTE 240M',
-    8: 'Generic film',
-    9: 'BT.2020 and BT.2100 (wide gamut)',
-    10: 'SMPTE ST 428 (CIE XYZ)',
-    11: 'SMPTE RP 431 (DCI-P3, cinema)',
-    12: 'SMPTE EG 432 (Display P3)',
-    22: 'EBU Tech 3213',
-};
-const TRANSFERS: Record<number, string> = {
-    1: 'BT.709',
-    4: 'Gamma 2.2',
-    5: 'Gamma 2.8',
-    6: 'BT.601',
-    7: 'SMPTE 240M',
-    8: 'Linear',
-    9: 'Logarithmic, 100:1',
-    10: 'Logarithmic, 316:1',
-    11: 'IEC 61966-2-4 (xvYCC)',
-    12: 'BT.1361',
-    13: 'sRGB',
-    14: 'BT.2020, 10-bit',
-    15: 'BT.2020, 12-bit',
-    16: 'PQ (SMPTE ST 2084): HDR',
-    17: 'SMPTE ST 428',
-    18: 'HLG (ARIB STD-B67): HDR',
 };
 
 /** Adam7: each pass's first column and row, and its steps across and down. */
