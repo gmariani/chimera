@@ -1,11 +1,11 @@
-import type { PathCommand } from '../font/raster';
+import type { PathCommand } from './raster';
 
 /**
  * Type 1 fonts, as PDFs embed them (/FontFile): "Adobe Type 1 Font Format" (1990). The font is a PostScript program in
  * two parts: one in the clear (its name, matrix and encoding), and one encrypted with a fixed key (eexec, chapter 7),
  * which holds the glyphs, each an encrypted charstring (chapter 6), and the subroutines they share. The program isn't
  * run: the parts that matter always look the same, since the programs that read them (Adobe Type Manager first) look
- * for them as text.
+ * for them as text. This reads just what drawing its glyphs needs; type1-program.ts reads the whole of one, to explain it.
  */
 export interface Type1Font {
     /** Each code's glyph name, from the font's own encoding; null when it uses the standard one. */
@@ -20,7 +20,7 @@ const MOST_GLYPHS = 65_536;
 const latin1 = (b: Uint8Array) => new TextDecoder('latin1').decode(b);
 
 /** Section 7.1: a running key, and the first `skip` bytes only there to vary the rest. */
-function decrypt(data: Uint8Array, key: number, skip: number): Uint8Array {
+export function decrypt(data: Uint8Array, key: number, skip: number): Uint8Array {
     const out = new Uint8Array(data.length);
     let r = key;
     for (let i = 0; i < data.length; i++) {
@@ -105,19 +105,35 @@ export function readType1(file: Uint8Array, standard: StandardName): Type1Font |
         encoding,
         matrix: matrix.length === 6 && matrix.every(Number.isFinite) && matrix[0] ? matrix : [0.001, 0, 0, 0.001, 0, 0],
         glyphs,
-        glyph: (name) => outline(name, glyphs, subrs, standard).path,
+        glyph: (name) => outline(name, glyphs, subrs, standard, weightsOf(clear)).path,
     };
 }
+
+/** How much of each of its designs a multiple master font is drawn with by itself (/WeightVector, Technical Note 5015, 3.4). */
+export const weightsOf = (clear: string): number[] => (/\/WeightVector\s*\[([^\]]*)\]/.exec(clear)?.[1] ?? '').trim().split(/\s+/).map(Number).filter(Number.isFinite).slice(0, 16);
+
+/** How many numbers the "other" subroutines that blend a multiple master font's designs give back (Technical Note 5015, 3.12). */
+const BLENDED: Record<number, number> = { 14: 1, 15: 2, 16: 3, 17: 4, 18: 6 };
 
 interface Outline {
     path: PathCommand[];
     /** Its left side bearing: where its first point is counted from. */
     left: number;
+    /** How far on the next glyph goes; null when it never says. */
+    width: number | null;
 }
 
 /** Runs a Type 1 charstring (chapter 6). Hints are read past; flex and hint replacement are the first four "other" subroutines (chapter 8). */
-function outline(name: string, glyphs: Map<string, Uint8Array>, subrs: Uint8Array[], standard: StandardName, depth = 0): Outline {
-    const out: Outline = { path: [], left: 0 };
+export function outline(
+    name: string,
+    glyphs: Map<string, Uint8Array>,
+    subrs: (Uint8Array | undefined)[],
+    standard: StandardName,
+    weights: number[] = [],
+    depth = 0,
+    budget = { steps: 100_000 }
+): Outline {
+    const out: Outline = { path: [], left: 0, width: null };
     const code = glyphs.get(name);
     if (!code) return out;
     const { path } = out;
@@ -128,7 +144,6 @@ function outline(name: string, glyphs: Map<string, Uint8Array>, subrs: Uint8Arra
     let open = false;
     /** Points a flex is collecting, when it is. */
     let flex: number[] | null = null;
-    let steps = 0;
     const move = (dx: number, dy: number) => {
         x += dx;
         y += dy;
@@ -154,7 +169,7 @@ function outline(name: string, glyphs: Map<string, Uint8Array>, subrs: Uint8Arra
         if (level > 10) return true;
         const s = stack;
         for (let at = 0; at < data.length;) {
-            if (++steps > 100_000) throw new Error('Its charstring runs more than 100,000 operators, more than any real glyph.');
+            if (--budget.steps < 0) throw new Error('Its charstring runs more than 100,000 operators, more than any real glyph.');
             const b = data[at++];
             if (b >= 32) {
                 if (b <= 246) s.push(b - 139);
@@ -198,6 +213,7 @@ function outline(name: string, glyphs: Map<string, Uint8Array>, subrs: Uint8Arra
                     return false;
                 case 13: // hsbw
                     out.left = x = v(0);
+                    out.width = v(1);
                     break;
                 case 14: // endchar
                     if (open) path.push(['Z']);
@@ -239,7 +255,11 @@ function outline(name: string, glyphs: Map<string, Uint8Array>, subrs: Uint8Arra
                             }
                             passed.push(y, x);
                         } else if (which === 3) passed.push(3);
-                        else for (const a of args.reverse()) passed.push(a);
+                        else if (BLENDED[which ?? -1] && weights.length > 1 && args.length === BLENDED[which!] * weights.length) {
+                            // Each value in the first design, then how far each other design is from it.
+                            const many = BLENDED[which!];
+                            for (let j = many - 1; j >= 0; j--) passed.push(args[j] + weights.slice(1).reduce((sum, w, i) => sum + w * args[many + j * (weights.length - 1) + i], 0));
+                        } else for (const a of args.reverse()) passed.push(a);
                         continue;
                     }
                     if (op === 17) {
@@ -251,11 +271,12 @@ function outline(name: string, glyphs: Map<string, Uint8Array>, subrs: Uint8Arra
                         // sbw
                         out.left = x = v(0);
                         y = v(1);
+                        out.width = v(2);
                     } else if (op === 6 && depth === 0) {
                         // seac: a letter, and an accent moved over it.
                         const [asb, adx, ady, base, accent] = [v(0), v(1), v(2), v(3), v(4)];
-                        const letter = outline(standard(base) ?? '', glyphs, subrs, standard, 1);
-                        const mark = outline(standard(accent) ?? '', glyphs, subrs, standard, 1);
+                        const letter = outline(standard(base) ?? '', glyphs, subrs, standard, weights, 1, budget);
+                        const mark = outline(standard(accent) ?? '', glyphs, subrs, standard, weights, 1, budget);
                         const [dx, dy] = [out.left - asb + adx, ady];
                         for (const c of letter.path) path.push(c);
                         for (const c of mark.path) path.push(c.map((n, i) => (typeof n === 'number' ? n + (i % 2 ? dx : dy) : n)) as PathCommand);

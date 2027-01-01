@@ -219,6 +219,11 @@ export function signature(data: Uint8Array): Signature | null {
             format: 'cfb',
             length: 8,
         };
+    const font = data[0] === 0x80 && data[1] === 1 ? 6 : 0;
+    if (ascii(data, font, '%!PS-AdobeFont-') || ascii(data, font, '%!FontType1'))
+        return { name: 'Font (Type 1)', ext: font ? 'pfb' : 'pfa', exts: ['pfb', 'pfa', 't1'], format: 'type1', length: font + 11 };
+    // (A font's program is one of these too: some .pfa files only borrow a font the printer has.)
+    if (ascii(data, 0, '%!PS')) return { name: 'PostScript program', ext: 'ps', exts: ['ps', 'eps', 'epsi', 'epsf', 'ai', 'pfa', 't1'], length: 4, runs: true };
     if (ascii(data, 0, '{\\rtf')) return { name: 'RTF document', ext: 'rtf', length: 5 };
     if (ascii(data, 0, 'ITSF')) return { name: 'Compiled help (CHM)', ext: 'chm', length: 4, runs: true };
     // Its macros can start programs and call into DLLs (ExecProgram, RegisterRoutine): it runs, as a CHM does.

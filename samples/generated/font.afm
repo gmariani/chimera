@@ -1,0 +1,36 @@
+StartFontMetrics 4.1
+Comment Made for .chimera's tests: do as you like with it
+FontName ChimeraSample
+FullName Chimera Sample
+FamilyName Chimera Sample
+Weight Medium
+ItalicAngle 0
+IsFixedPitch false
+FontBBox 0 -10 650 880
+UnderlinePosition -100
+UnderlineThickness 50
+Version 001.000
+EncodingScheme FontSpecific
+CapHeight 700
+XHeight 460
+StartCharMetrics 6
+C 32 ; WX 250 ; N space ; B 0 0 0 0 ;
+C 45 ; WX 500 ; N hyphen ; B 100 200 400 270 ;
+C 65 ; WX 700 ; N A ; B 50 0 650 700 ;
+C 111 ; WX 520 ; N o ; B 40 20 480 460 ;
+C 193 ; WX 700 ; N Aacute ; B 50 0 650 880 ;
+C -1 ; WX 340 ; N acute ; B 200 750 380 880 ;
+EndCharMetrics
+StartKernData
+StartTrackKern 1
+TrackKern -1 14 0 72 -1.89
+EndTrackKern
+StartKernPairs 2
+KPX A o -25
+KPX o A -25
+EndKernPairs
+EndKernData
+StartComposites 1
+CC Aacute 2 ; PCC A 0 0 ; PCC acute 180 0 ;
+EndComposites
+EndFontMetrics

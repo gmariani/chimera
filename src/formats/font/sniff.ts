@@ -45,3 +45,27 @@ export function cffProblem(data: Uint8Array): string | null {
 }
 
 export const sniffCff = (data: Uint8Array): boolean => cffProblem(data) === null;
+
+/**
+ * Why bytes aren't a Type 1 font, or null when they are one: PostScript ("%!"), behind a .pfb's first segment's header
+ * or not, whose first line says it's such a font, or that starts decrypting ("eexec") near its start, as some with
+ * another first line do. PostScript programs that only borrow a printer's font, as some .pfa files are, have neither.
+ */
+export function type1Problem(data: Uint8Array): string | null {
+    const at = data[0] === 0x80 && data[1] === 1 ? 6 : 0;
+    const head = new TextDecoder('latin1').decode(data.subarray(at, at + 64));
+    if (/^%!(PS-AdobeFont-|FontType1)/.test(head)) return null;
+    if (!head.startsWith('%!')) return 'it doesn’t start with “%!”, as a PostScript program does';
+    const more = new TextDecoder('latin1').decode(data.subarray(at, at + 65_536));
+    return /\/FontName\b/.test(more) && /currentfile\s+eexec\b/.test(more) ? null : 'it’s a PostScript program, but not one with a Type 1 font’s encrypted part';
+}
+
+export const sniffType1 = (data: Uint8Array): boolean => type1Problem(data) === null;
+
+/** Why bytes aren't a PostScript font's metrics, or null when they are: their first line always says so (Technical Note 5004, section 4). */
+export function afmProblem(data: Uint8Array): string | null {
+    const head = new TextDecoder('latin1').decode(data.subarray(0, 64));
+    return /^Start(Comp|Master)?FontMetrics[ \t]+\d/.test(head) ? null : 'they don’t start with “StartFontMetrics” and a version, as every such file does';
+}
+
+export const sniffAfm = (data: Uint8Array): boolean => afmProblem(data) === null;

@@ -4984,6 +4984,222 @@ export function cffFont({ globalSubrs = [], glyph, more = [] }: { globalSubrs?: 
     return bytes(header, names, top, strings, globals, charset, glyphs, privateDict);
 }
 
+const TYPE1_COMMANDS: Record<string, number[]> = {
+    hstem: [1],
+    vstem: [3],
+    vmoveto: [4],
+    rlineto: [5],
+    hlineto: [6],
+    vlineto: [7],
+    rrcurveto: [8],
+    closepath: [9],
+    callsubr: [10],
+    return: [11],
+    hsbw: [13],
+    endchar: [14],
+    rmoveto: [21],
+    hmoveto: [22],
+    vhcurveto: [30],
+    hvcurveto: [31],
+    dotsection: [12, 0],
+    seac: [12, 6],
+    sbw: [12, 7],
+    div: [12, 12],
+    callothersubr: [12, 16],
+    pop: [12, 17],
+    setcurrentpoint: [12, 33],
+};
+
+/** A Type 1 charstring from its commands as the specification writes them ("50 600 hsbw endchar"), not encrypted. */
+export const type1Charstring = (commands: string): number[] =>
+    commands
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .flatMap((word) => {
+            if (Object.hasOwn(TYPE1_COMMANDS, word)) return TYPE1_COMMANDS[word];
+            const v = Number(word);
+            if (v >= -107 && v <= 107) return [v + 139];
+            if (v >= 108 && v <= 1131) return [247 + ((v - 108) >> 8), (v - 108) & 0xff];
+            if (v >= -1131 && v <= -108) return [251 + ((-v - 108) >> 8), (-v - 108) & 0xff];
+            return [255, ...be32(v >>> 0)];
+        });
+
+/** Type 1 encryption (Adobe Type 1 Font Format, section 7.1). */
+export function type1Encrypt(plain: ArrayLike<number>, key: number): number[] {
+    let r = key;
+    return Array.from(plain, (b) => {
+        const c = b ^ (r >> 8);
+        r = ((c + r) * 52845 + 22719) & 0xffff;
+        return c;
+    });
+}
+
+/** The sample font's glyphs, each with the code it has and its commands: a shared piece, hints changed partway, a flex, and an accented letter. */
+const TYPE1_GLYPHS: [name: string, commands: string][] = [
+    ['.notdef', '0 500 hsbw endchar'],
+    ['space', '0 250 hsbw endchar'],
+    [
+        'hyphen',
+        '100 500 hsbw 200 60 hstem 260 vmoveto 1 callsubr 150 0 rmoveto 2 callsubr -100 0 rmoveto 2 callsubr 50 10 rmoveto 2 callsubr 50 0 rmoveto 2 callsubr 50 0 rmoveto 2 callsubr 50 -10 rmoveto 2 callsubr 50 0 rmoveto 2 callsubr 50 400 260 0 callsubr -60 vlineto -300 hlineto closepath endchar',
+    ],
+    [
+        'A',
+        '50 1400 2 div hsbw 0 60 hstem 300 700 rmoveto 300 -700 rlineto -100 hlineto -60 150 rlineto -280 hlineto -60 -150 rlineto -100 hlineto closepath 5 1 3 callothersubr pop callsubr 300 500 rmoveto -100 -270 rlineto 200 hlineto closepath endchar',
+    ],
+    ['o', '40 520 hsbw 4 callsubr endchar'],
+    ['acute', '120 340 hsbw 80 750 rmoveto 90 130 rlineto 90 hlineto -110 -130 rlineto closepath endchar'],
+    ['Aacute', '50 700 hsbw 120 250 0 65 194 seac'],
+];
+const TYPE1_SUBRS = [
+    '3 0 callothersubr pop pop setcurrentpoint return',
+    '0 1 callothersubr return',
+    '0 2 callothersubr return',
+    'return',
+    '-10 20 hstem 440 20 hstem 220 460 rmoveto -122 -98 -98 -122 hvcurveto -122 98 -98 122 vhcurveto 122 98 98 122 hvcurveto 122 -98 98 -122 vhcurveto closepath return',
+    '150 80 hstem return',
+];
+
+/**
+ * A Type 1 font: the description anyone can read, then the encrypted part with the subroutines and glyphs, each
+ * encrypted again, 512 zeros and "cleartomark". `form` is how it's kept: in a .pfb's segments, with the encrypted part
+ * in hexadecimal (.pfa), or as it is. Tests give glyphs, subroutines and lines of their own, or edit its text.
+ */
+export function type1Font({
+    form = 'pfb',
+    glyphs = TYPE1_GLYPHS,
+    subrs = TYPE1_SUBRS,
+    lenIV = 4,
+    clear = (s: string) => s,
+    hints = '',
+    sealed = (s: string) => s,
+    after = '',
+}: {
+    form?: 'pfb' | 'pfa' | 't1';
+    glyphs?: [name: string, commands: string | number[]][];
+    subrs?: string[];
+    lenIV?: number;
+    clear?: (text: string) => string;
+    hints?: string;
+    sealed?: (text: string) => string;
+    after?: string;
+} = {}): Uint8Array {
+    const latin = (b: ArrayLike<number>) => Array.from(b, (c) => String.fromCharCode(c)).join('');
+    const sealedString = (commands: string | number[]) => {
+        const plain = typeof commands === 'string' ? type1Charstring(commands) : commands;
+        const code = lenIV < 0 ? plain : type1Encrypt([...Array<number>(lenIV).fill(0), ...plain], 4330);
+        return `${code.length} RD ${latin(code)}`;
+    };
+    const head = clear(
+        `%!PS-AdobeFont-1.0: ChimeraSample 001.000
+%%Title: Chimera Sample
+%%EndComments
+11 dict begin
+/FontInfo 9 dict dup begin
+/version (001.000) readonly def
+/Notice (Made for .chimera\\'s tests: do as you like with it) readonly def
+/FullName (Chimera Sample) readonly def
+/FamilyName (Chimera Sample) readonly def
+/Weight (Medium) readonly def
+/ItalicAngle 0 def
+/isFixedPitch false def
+/UnderlinePosition -100 def
+/UnderlineThickness 50 def
+end readonly def
+/FontName /ChimeraSample def
+/PaintType 0 def
+/FontType 1 def
+/FontMatrix [0.001 0 0 0.001 0 0] readonly def
+/Encoding 256 array
+0 1 255 {1 index exch /.notdef put} for
+dup 32 /space put
+dup 45 /hyphen put
+dup 65 /A put
+dup 111 /o put
+dup 193 /Aacute put
+readonly def
+/FontBBox {0 -10 650 880} readonly def
+currentdict end
+currentfile eexec
+`
+    );
+    const body = sealed(
+        `dup /Private 11 dict dup begin
+/RD {string currentfile exch readstring pop} executeonly def
+/ND {noaccess def} executeonly def
+/NP {noaccess put} executeonly def
+/BlueValues [-10 0 460 470 700 710] def
+/StdHW [60] def
+/MinFeature {16 16} ND
+/password 5839 def
+${lenIV === 4 ? '' : `/lenIV ${lenIV} def\n`}${hints}/OtherSubrs [{} {} {} {pop 3}] ND
+/Subrs ${subrs.length} array
+${subrs.map((c, i) => `dup ${i} ${sealedString(c)} NP\n`).join('')}ND
+2 index /CharStrings ${glyphs.length} dict dup begin
+${glyphs.map(([name, c]) => `/${name} ${sealedString(c)} ND\n`).join('')}end
+end
+readonly put
+noaccess put
+dup /FontName get exch definefont pop
+mark currentfile closefile
+`
+    );
+    const code = type1Encrypt([...text('sEeD'), ...Array.from(body, (c) => c.charCodeAt(0))], 55665);
+    const tail = `${`${'0'.repeat(64)}\n`.repeat(8)}cleartomark\n${after}`;
+    const clearBytes = Array.from(head, (c) => c.charCodeAt(0));
+    if (form === 't1') return bytes(clearBytes, code, text(tail));
+    if (form === 'pfa') {
+        const digits = code.map((c) => c.toString(16).padStart(2, '0')).join('');
+        return bytes(clearBytes, text(`${digits.replace(/.{64}/g, '$&\n')}\n${tail}`));
+    }
+    return bytes([0x80, 1, ...u32(clearBytes.length)], clearBytes, [0x80, 2, ...u32(code.length)], code, [0x80, 1, ...u32(tail.length)], text(tail), [0x80, 3]);
+}
+
+/** The metrics of that font, as its .afm file has them: its widths and bounds, a kerning pair, a track, an accented letter. */
+export const fontMetrics = (edit: (s: string) => string = (s) => s): Uint8Array =>
+    Uint8Array.from(
+        edit(
+            `StartFontMetrics 4.1
+Comment Made for .chimera's tests: do as you like with it
+FontName ChimeraSample
+FullName Chimera Sample
+FamilyName Chimera Sample
+Weight Medium
+ItalicAngle 0
+IsFixedPitch false
+FontBBox 0 -10 650 880
+UnderlinePosition -100
+UnderlineThickness 50
+Version 001.000
+EncodingScheme FontSpecific
+CapHeight 700
+XHeight 460
+StartCharMetrics 6
+C 32 ; WX 250 ; N space ; B 0 0 0 0 ;
+C 45 ; WX 500 ; N hyphen ; B 100 200 400 270 ;
+C 65 ; WX 700 ; N A ; B 50 0 650 700 ;
+C 111 ; WX 520 ; N o ; B 40 20 480 460 ;
+C 193 ; WX 700 ; N Aacute ; B 50 0 650 880 ;
+C -1 ; WX 340 ; N acute ; B 200 750 380 880 ;
+EndCharMetrics
+StartKernData
+StartTrackKern 1
+TrackKern -1 14 0 72 -1.89
+EndTrackKern
+StartKernPairs 2
+KPX A o -25
+KPX o A -25
+EndKernPairs
+EndKernData
+StartComposites 1
+CC Aacute 2 ; PCC A 0 0 ; PCC acute 180 0 ;
+EndComposites
+EndFontMetrics
+`
+        ).replace(/\n/g, '\r\n'),
+        (c) => c.charCodeAt(0)
+    );
+
 /** The 32-bit sum of `data` as big-endian numbers, padded with zeros to a multiple of 4: an sfnt table's checksum. */
 export function sfntChecksum(data: ArrayLike<number>): number {
     let sum = 0;
@@ -7553,6 +7769,10 @@ export function samples(): Sample[] {
         { name: 'layout-dune2000.uil', format: 'uil', about: 'Dune 2000 screen layout: a group box, and a text box naming a text in TEXT.UIB', data: d2kLayout() },
         { name: 'palette-jasc.pal', format: 'jasc-pal', about: 'JASC palette (Paint Shop Pro): the EGA colors, then a gray ramp', data: jascPalette() },
         { name: 'font.cff', format: 'cff', about: 'CFF font on its own, as a PDF embeds one (Type1C): two glyphs, .notdef and a square named A', data: cffFont() },
+        { name: 'font.pfb', format: 'type1', about: 'Type 1 font in a PC’s segments (.pfb): seven glyphs, one with a flex, one that changes its hints, an accented one', data: type1Font() },
+        { name: 'font.pfa', format: 'type1', about: 'The same Type 1 font with its encrypted part in hexadecimal (.pfa)', data: type1Font({ form: 'pfa' }) },
+        { name: 'font.t1', format: 'type1', about: 'The same Type 1 font as it is, its encrypted part in binary (.t1)', data: type1Font({ form: 't1' }) },
+        { name: 'font.afm', format: 'afm', about: 'The Type 1 font’s metrics (AFM): widths, bounds, two kerning pairs, a track, an accented letter', data: fontMetrics() },
         {
             name: 'font.ttf',
             format: 'sfnt',

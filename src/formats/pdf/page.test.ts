@@ -8,12 +8,12 @@ import { readCff } from '../font/cff';
 import { Fields } from '../font/table';
 import { cmykToRgb, readSpace } from './colors';
 import { readFile } from './file';
-import { standardName } from './fonts';
+import { standardName } from '../font/glyph-names';
 import { readFunction } from './functions';
 import pdf from './index';
 import { buildPdf, type PdfObject } from './pdf.test-util';
 import { Ref } from './syntax';
-import { readType1 } from './type1';
+import { readType1 } from '../font/type1';
 
 const latin1 = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
 

@@ -437,6 +437,20 @@ export const SCORECARDS: Record<string, Scorecard> = {
         reads: 'bare CFF fonts, name-keyed and CID-keyed: every INDEX with its offsets and objects, every DICT operand and operator, the charset, encoding and FDSelect entry by entry, the standard strings; each glyph drawn from its Type 2 charstring (charstrings are drawn, not listed)',
         against: 'fontTools (the glyph names and charstring counts of 81 OpenType fonts’ CFF tables), FreeType (fc-scan), and the fonts the C&C manuals embed',
     },
+    type1: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'Type 1 fonts as .pfb segments, as hexadecimal and as they are: the program decrypted and read statement by statement, its dictionaries key by key, the encoding, every subroutine and glyph command by command, each glyph drawn; multiple master fonts, and slanted ones with the font they’re made from inside. PostScript it has besides is shown, never run',
+        against:
+            't1disasm (the whole program and every command, the same for 3,375 of 3,377 fonts; it loses its place in the other two), 2,058 of those fonts’ own .afm files (the width of every glyph, but for one glyph in four of them), and Ghostscript (glyphs as drawn)',
+    },
+    afm: {
+        depth: 'thorough',
+        checked: 'reference',
+        reads: 'the metrics of fonts (.afm), multiple master fonts (.amfm) and composite fonts (.acfm): every key, each character’s width, bounds and ligatures, pair and track kerning, composite characters, axes, designs and ready-made fonts; counts and names that don’t agree called out',
+        missing: 'no real .amfm or .acfm file was at hand: those are checked only with the specification’s examples',
+        against: 'the specification’s own examples, 2,418 real .afm files, and the fonts 2,058 of them are for (each character’s width)',
+    },
     pdf: {
         depth: 'solid',
         checked: 'reference',

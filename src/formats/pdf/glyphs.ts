@@ -1,12 +1,13 @@
 import { readCff, type Cff } from '../font/cff';
 import { trueTypeGlyph } from '../font/glyf';
+import { glyphText, standardName } from '../font/glyph-names';
 import { MAC_GLYPH_NAMES } from '../font/names';
 import type { PathCommand } from '../font/raster';
 import { Fields } from '../font/table';
+import { readType1 } from '../font/type1';
 import type { Resolver } from './file';
-import { glyphText, standardName, textFont, type TextFont } from './fonts';
+import { textFont, type TextFont } from './fonts';
 import { Dict, Stream } from './syntax';
-import { readType1 } from './type1';
 
 /**
  * The shapes a font's codes are drawn with (ISO 32000-1 sections 9.6 to 9.9). A PDF usually carries its fonts, often
