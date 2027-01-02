@@ -30,6 +30,7 @@ import {
     signingBlock,
     STRENGTHS,
 } from './zip-fields';
+import { openZipAes, openZipCrypto, passwordBytes } from './zip-crypt';
 import { sniffZip } from './zip-sniff';
 import { readOffice } from './ooxml';
 import { stepBudget } from '../core/steps';
@@ -50,13 +51,16 @@ import { spriteSequence } from './meg/sprite-sequence';
  *
  * An Android app signed since Android 7 has its signature between the files and the directory, where nothing points.
  *
- * Unpacked here: stored (0), Deflate (8), PKWARE's DCL implode (10) and LZMA (14). Others, and encrypted files, are listed.
+ * Unpacked here: stored (0), Deflate (8), PKWARE's DCL implode (10) and LZMA (14). Others are listed. Encrypted files are
+ * opened with the password (zip-crypt.ts), but for PKWARE's strong encryption, which is only listed.
  * The records are broken into fields in zip-fields.ts, which says where the extra fields' layouts come from.
  * See PKWARE's APPNOTE.TXT, version 6.3.10 (https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT), and
  * Info-ZIP's extra fields (its proginfo/extrafld.txt) for the ones it names.
  */
 
 const UNPACKED = new Set([0, 8, 10, 14]);
+/** How many AES keys are made for one archive: each takes thousands of hashes. */
+const MAX_KEYS = 5000;
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 /** One file, as the directory and its own header say. */
@@ -75,6 +79,9 @@ interface Item {
     attributes: number;
     /** WinZip's AES, when it's encrypted with that: 1 to 3 for 128, 192 and 256 bits. */
     aes: number;
+    /** With AES: its version (2 for AE-2, which leaves the CRC out), and how the file was packed before (`method` is then 99). */
+    vendorVersion: number;
+    packedAs: number;
     /** Its sizes are in a descriptor after its data, and there's no directory to say them: it can't be taken out. */
     unknown?: boolean;
     /** Where its data is and ends (with a descriptor, past that), once its own header is read. */
@@ -130,6 +137,8 @@ const parser: FormatParser = {
                     comment: '',
                     attributes: 0,
                     aes: 0,
+                    vendorVersion: 0,
+                    packedAs: 0,
                 };
                 items.push(item);
                 // With a descriptor, the header doesn't know the size: the walk can't go on past it.
@@ -234,6 +243,8 @@ const parser: FormatParser = {
                     comment: name(p + 46 + n + extraLength, commentLength, !!(flags & 0x800)),
                     attributes: b.u32(p + 38),
                     aes: 0,
+                    vendorVersion: 0,
+                    packedAs: 0,
                 };
                 takeExtras(p + 46 + n, extraLength, item, p + 46);
                 items.push(item);
@@ -285,7 +296,11 @@ const parser: FormatParser = {
                         }
                 } else if (id === 0x7075 && size >= 5 && data[v] === 1 && b.u32(v + 1) === crc32(data.subarray(nameAt, at))) {
                     item.name = new TextDecoder().decode(data.subarray(v + 5, v + size));
-                } else if (id === 0x9901 && size >= 7 && STRENGTHS[data[v + 4]]) item.aes = data[v + 4];
+                } else if (id === 0x9901 && size >= 7 && STRENGTHS[data[v + 4]]) {
+                    item.aes = data[v + 4];
+                    item.vendorVersion = b.u16(v);
+                    item.packedAs = b.u16(v + 5);
+                }
                 p = v + size;
             }
         }
@@ -293,7 +308,8 @@ const parser: FormatParser = {
         // Something before the archive only explains a directory that isn't where the end record says if the files'
         // headers are then where it puts them. If they're where the offsets say as they are, the end record is wrong.
         const signature = (at: number) => (at >= 0 && at + 4 <= data.length ? b.u32(at) : -1);
-        if (base && items.length && signature(base + items[0].local) !== LOCAL && signature(items[0].local) === LOCAL) {
+        const headers = (from: number) => items.reduce((n, x) => n + (signature(from + x.local) === LOCAL ? 1 : 0), 0);
+        if (base && headers(0) > headers(base)) {
             warnings.push(`Its end record says the directory is at ${(directoryAt - base).toLocaleString('en-US')}, but it’s at ${directoryAt.toLocaleString('en-US')}.`);
             base = 0;
         }
@@ -303,8 +319,40 @@ const parser: FormatParser = {
         const rows: TableRow[] = [];
         const steps = stepBudget();
         const fileFields = new Listed(null, undefined, { fields: 20_000, files: 3_000, steps });
-        const locked = new Set<string>();
+        // The encrypted files: with the password, each is tried; one it doesn't open may have another.
+        const passwords = context.password ? passwordBytes(context.password) : [];
+        const ciphers = new Set<string>();
+        const ciphertext = new Budget('Its files, decrypted,');
+        const changed: string[] = [];
         let encrypted = 0;
+        let lockedFiles = 0;
+        let opened = 0;
+        let refused = 0;
+        let derived = 0;
+        let unmade = 0;
+        /** A file's packed data, decrypted; null when the password isn't its. */
+        const decrypt = (item: Item, method: number, packed: Uint8Array, time: number): { data: Uint8Array; intact: boolean } | null => {
+            for (const password of passwords) {
+                if (item.aes) {
+                    derived++;
+                    const open = openZipAes(packed, password, item.aes);
+                    if (open) return open;
+                    continue;
+                }
+                const open = openZipCrypto(packed, password, item.flags & 8 ? [time >>> 8, item.crc >>> 24] : [item.crc >>> 24]);
+                if (!open) continue;
+                // One wrong password in 256 gets this far: only what it unpacks to tells.
+                try {
+                    const limit = Math.min(item.size, MAX_BYTES);
+                    if (crc32(open.length || item.size ? unpack(method, item.size, open, limit) : open) === item.crc) return { data: open, intact: true };
+                } catch {
+                    // Not what was encrypted.
+                }
+            }
+            return null;
+        };
+        const climbing: string[] = [];
+        const rooted: string[] = [];
         const budget = new Budget('Its files, unpacked');
         let overBudget = false;
         const disagree: string[] = [];
@@ -313,8 +361,9 @@ const parser: FormatParser = {
         for (const item of items) {
             const at = base + item.local;
             let note = '';
-            if (at + 30 > data.length || b.u32(at) !== LOCAL) {
-                warnings.push(`${item.name}’s header isn’t where the directory says (${at.toLocaleString('en-US')}): it can’t be taken out.`);
+            // Before the start: its front is cut off, or the end record gives the wrong place for the directory.
+            if (at < 0 || at + 30 > data.length || b.u32(at) !== LOCAL) {
+                warnings.push(`${item.name}’s header isn’t where the directory says (${(at < 0 ? item.local : at).toLocaleString('en-US')}): it can’t be taken out.`);
                 rows.push(row(item, 'its header isn’t there'));
                 continue;
             }
@@ -388,9 +437,12 @@ const parser: FormatParser = {
 
             // What a careless extractor would do with the name.
             const path = item.name.replace(/\\/g, '/');
-            if (/^\/|^[A-Za-z]:|(^|\/)\.\.(\/|$)/.test(path)) {
+            if (/^[A-Za-z]:|(^|\/)\.\.(\/|$)/.test(path)) {
                 note = 'its name climbs out of the folder it’s extracted to';
-                warnings.push(`${item.name}: its name climbs out of the folder it’s extracted to: a program extracting it without care would write outside that folder.`);
+                climbing.push(item.name);
+            } else if (path.startsWith('/')) {
+                note = 'its name starts at the top of the disk';
+                rooted.push(item.name);
             }
             seen.set(path.toLowerCase(), (seen.get(path.toLowerCase()) ?? 0) + 1);
             const folder = path.endsWith('/') && !item.size;
@@ -401,32 +453,55 @@ const parser: FormatParser = {
             if (item.flags & 1) {
                 encrypted++;
                 const cipher = item.aes ? STRENGTHS[item.aes] : item.flags & 0x40 ? 'PKWARE’s strong encryption' : 'PKWARE’s old cipher, which is weak';
-                locked.add(cipher);
-                rows.push(row(item, `encrypted (${cipher}): not taken out`));
-                continue;
+                ciphers.add(cipher);
+                const openable = !item.unknown && (!!item.aes || !(item.flags & 0x40)) && UNPACKED.has(item.aes ? item.packedAs : item.method);
+                if (!openable || !passwords.length) {
+                    if (openable) lockedFiles++;
+                    rows.push(row(item, `encrypted (${cipher}): not taken out`));
+                    continue;
+                }
             }
             if (item.unknown) {
                 rows.push(row(item, 'its sizes are after its data, and with no directory, where that ends can’t be told'));
                 continue;
             }
-            if (!UNPACKED.has(item.method)) {
+            const method = item.aes ? item.packedAs : item.method;
+            if (!UNPACKED.has(method)) {
                 counts.skipped++;
-                rows.push(row(item, `${methodName(item.method)} isn’t unpacked here`));
+                rows.push(row(item, `${methodName(method)} isn’t unpacked here`));
+                continue;
+            }
+            if (item.aes && derived >= MAX_KEYS) {
+                unmade++;
+                rows.push(row(item, 'encrypted: past how many the app opens in one archive'));
                 continue;
             }
             if (overBudget) {
                 rows.push(row(item, 'past what the app unpacks for one file'));
                 continue;
             }
-            const packed = data.subarray(dataAt, Math.min(dataAt + item.packed, data.length));
+            let packed = data.subarray(dataAt, Math.min(dataAt + item.packed, data.length));
+            const sealed = (item.flags & 1) !== 0;
             let out: Uint8Array;
             try {
                 budget.take(item.size);
+                if (sealed) {
+                    ciphertext.take(packed.length);
+                    const open = decrypt(item, method, packed, b.u16(at + 10));
+                    if (!open) {
+                        refused++;
+                        rows.push(row(item, 'encrypted, and the password given doesn’t open it: it has another, or is damaged'));
+                        continue;
+                    }
+                    opened++;
+                    if (!open.intact) changed.push(item.name);
+                    packed = open.data;
+                }
                 const limit = Math.min(item.size, MAX_BYTES);
                 // Nothing at all, though Deflate has an end even for nothing: how some programs write folders.
-                out = item.packed === 0 && item.size === 0 ? new Uint8Array(0) : unpack(item, packed, limit);
+                out = packed.length === 0 && item.size === 0 ? new Uint8Array(0) : unpack(method, item.size, packed, limit);
             } catch (e) {
-                if (e instanceof TooBig && e.message.includes('Its files, unpacked')) {
+                if (e instanceof TooBig && /^Its files, (unpacked|decrypted)/.test(e.message)) {
                     overBudget = true;
                     warnings.push(
                         `Its files would unpack to more than the app allows for one file: ${item.name} and those after it aren’t taken out. Sizes like that mean a damaged archive, or one made to exhaust memory (a zip bomb).`
@@ -447,9 +522,14 @@ const parser: FormatParser = {
                 counts.failed++;
                 warnings.push(`${item.name} unpacks to ${bytesLabel(out.length)}, not the ${bytesLabel(item.size)} it says.`);
             }
-            const right = crc32(out) === item.crc;
-            if (!right) counts.crc++;
-            whole.value += right ? ', matches its CRC' : ', doesn’t match its CRC';
+            // AE-2 leaves the CRC at 0: its authentication code is what checks it.
+            if (item.aes && item.vendorVersion === 2 && !item.crc) whole.value += ', decrypted';
+            else {
+                const right = crc32(out) === item.crc;
+                if (!right) counts.crc++;
+                whole.value += `${sealed ? ', decrypted' : ''}${right ? ', matches its CRC' : ', doesn’t match its CRC'}`;
+            }
+            if (sealed) note ||= 'decrypted with the password';
             // Unix's links are files holding what they lead to. One leading out, then a file put "inside" it, writes there.
             if (isLink(item.host, item.attributes) && out.length < 4096) {
                 const target = new TextDecoder().decode(out);
@@ -459,6 +539,24 @@ const parser: FormatParser = {
             entries.push({ name: path.replace(/^\/+/, ''), label: path, offset: at, size: out.length, data: out, meta: { Date: item.date } });
             rows.push(row(item, note));
         }
+        const some = (names: string[]) => `${names.slice(0, 3).join(', ')}${names.length > 3 ? `, and ${(names.length - 3).toLocaleString('en-US')} more` : ''}`;
+        if (climbing.length === 1) warnings.push(`${climbing[0]}: its name climbs out of the folder it’s extracted to: a program extracting it without care would write outside that folder.`);
+        else if (climbing.length)
+            warnings.push(
+                `${plural(climbing.length, 'name')} climb out of the folder they’re extracted to: a program extracting them without care would write outside that folder (${some(climbing)}).`
+            );
+        if (rooted.length)
+            warnings.push(
+                `${plural(rooted.length, 'name')} ${rooted.length === 1 ? 'starts' : 'start'} with “/”, the top of the disk, though names in a ZIP shouldn’t. Most programs drop it; one that doesn’t would write there, not in the folder picked (${some(rooted)}).`
+            );
+        if (unmade)
+            warnings.push(
+                `${plural(unmade, 'encrypted file')} ${unmade === 1 ? 'isn’t' : 'aren’t'} opened: each takes thousands of steps to decrypt, and the app stops after ${MAX_KEYS.toLocaleString('en-US')} in one archive.`
+            );
+        if (changed.length)
+            warnings.push(
+                `${plural(changed.length, 'file')} ${changed.length === 1 ? 'doesn’t' : 'don’t'} match ${changed.length === 1 ? 'its' : 'their'} authentication code: damaged, or changed after being encrypted (${some(changed)}).`
+            );
         if (disagree.length)
             warnings.push(
                 `${plural(disagree.length, 'file')}${disagree.length === 1 ? '’s' : '’'} own headers disagree with the directory, so programs that read one or the other see different files: ${disagree.slice(0, 3).join('; ')}${disagree.length > 3 ? `; and ${disagree.length - 3} more` : ''}.`
@@ -496,9 +594,10 @@ const parser: FormatParser = {
             });
             block.certificates.forEach((c, i) => entries.push({ name: null, label: `Signer’s certificate ${i + 1}`, offset: c.at, size: c.data.length, data: c.data, format: 'x509' }));
         }
-        const filesEnd = endAt < 0 ? (spans.at(-1)?.end ?? data.length) : (block?.at ?? directoryAt);
+        // The end record can put the directory anywhere, past the end of the file too.
+        const filesEnd = Math.min(data.length, endAt < 0 ? (spans.at(-1)?.end ?? data.length) : (block?.at ?? directoryAt));
         const hidden: string[] = [];
-        let covered = base;
+        let covered = Math.max(0, base);
         let shown = 0;
         const claimed = new Set(spans.map((x) => base + x.local));
         for (const s of [...spans, null]) {
@@ -545,7 +644,7 @@ const parser: FormatParser = {
         if (!sniffZip(data) && !items.length) throw new Error('This isn’t a ZIP archive: it has what looks like an end record, but no files where it says.');
         fields.push(...fileFields.fields);
         // Bytes before its first file (or its directory, when it has no files): a self-extractor's program, or worse.
-        const first = Math.min(spans.length ? base + spans[0].local : Infinity, endAt >= 0 ? directoryAt : Infinity);
+        const first = Math.min(spans.length ? base + spans[0].local : Infinity, endAt >= 0 && directoryAt < data.length ? directoryAt : Infinity);
         if (Number.isFinite(first) && first > 0)
             fields.push(
                 field(
@@ -572,6 +671,11 @@ const parser: FormatParser = {
                 : items[0]?.name === 'mimetype'
                   ? `OpenDocument or EPUB (${new TextDecoder().decode(entries.find((e) => e.name === 'mimetype')?.data.subarray(0, 80) ?? new Uint8Array(0)) || 'its type unread'})`
                   : '';
+        // oneSafe, a password manager by Lunabee, backs up to a ZIP, its names starting with "/": "keys.plist", a folder
+        // for each category ("c_…") and, in it, each item ("i_…"). Worked out from the names in one such backup: what its
+        // files hold wasn't seen.
+        const oneSafe = has('keys.plist') && items.some((x) => x.name.startsWith('/contextKeys/')) && items.some((x) => /^\/RootUserDocument\/c_[^/]+\//.test(x.name));
+        const count = (pattern: RegExp) => items.filter((x) => pattern.test(x.name)).length;
         // A sprite's frames (the Remastered Collection's TGAs and their placements): played as the animation they are.
         const sequence = spriteSequence(entries);
         if (sequence) warnings.push(...sequence.warnings);
@@ -600,9 +704,18 @@ const parser: FormatParser = {
         }
         const views = [...(office?.items ?? []), ...(sequence ? [{ title: 'Animation', preview: sequence.preview }] : [])];
         return {
-            title: office?.title ?? 'ZIP archive',
+            title: office?.title ?? (oneSafe ? 'oneSafe backup' : 'ZIP archive'),
             summary: [
                 ...(office?.summary ?? []),
+                ...(oneSafe
+                    ? ([
+                          ['Kind', 'Backup of oneSafe, a password manager, as a ZIP archive'],
+                          [
+                              'Holds',
+                              `${plural(count(/^\/RootUserDocument\/(c_[^/]+\/)+i_[^/]+\/item-info\.plist$/), 'item')} in ${plural(count(/^\/RootUserDocument\/(c_[^/]+\/)+category-info\.plist$/), 'category', 'categories')}`,
+                          ],
+                      ] as [string, string][])
+                    : []),
                 ...(kind ? [['Kind', kind] as [string, string]] : []),
                 ['Files', `${items.filter((x) => !x.name.endsWith('/')).length.toLocaleString('en-US')}, ${bytesLabel(items.reduce((n, x) => n + x.size, 0))} unpacked`],
                 ['Compression', methods.join(', ') || 'none'],
@@ -610,7 +723,7 @@ const parser: FormatParser = {
                 ...(counts.skipped
                     ? [['Not unpacked', `${plural(counts.skipped, 'file')}, in ${methods.filter((m) => !unpacked.includes(m) && m !== methodName(99)).join(' and ')}`] as [string, string]]
                     : []),
-                ...(encrypted ? [['Encrypted', `${plural(encrypted, 'file')}, with ${[...locked].join(' and ')}`] as [string, string]] : []),
+                ...(encrypted ? [['Encrypted', `${plural(encrypted, 'file')}, with ${[...ciphers].join('; ')}`] as [string, string]] : []),
                 ...(block?.schemes.length ? [['Signed', `as an Android app, signature version ${block.schemes.join(', ')}`] as [string, string]] : []),
                 ...(base > 0 ? [['Before it', `${bytesLabel(base)}: ${stem} is a self-extracting archive, or has something in front`] as [string, string]] : []),
                 ...(comment ? [['Comment', comment] as [string, string]] : []),
@@ -622,6 +735,16 @@ const parser: FormatParser = {
             ...(office?.alerts.length ? { alerts: office.alerts } : {}),
             end: Math.max(end, directoryEnd),
             warnings,
+            ...(lockedFiles || refused
+                ? {
+                      locked: {
+                          why: opened
+                              ? `That password opened ${plural(opened, 'file')}, but not ${refused.toLocaleString('en-US')} more, which may have another.`
+                              : `${lockedFiles === 1 ? 'A file in it is' : 'Its files are'} encrypted. With the password, ${lockedFiles === 1 ? 'it’s' : 'they’re'} decrypted here, in your browser, and can be opened.`,
+                          ...(refused && !opened ? { wrong: true } : {}),
+                      },
+                  }
+                : {}),
         };
     },
 };
@@ -632,14 +755,14 @@ const GAPS: Record<string, string> = {
 };
 const explained = (f: Field): Field => (!f.note && GAPS[f.name] ? { ...f, note: GAPS[f.name] } : f);
 
-function unpack(item: Item, packed: Uint8Array, limit: number): Uint8Array {
-    if (item.method === 0) return packed;
-    if (item.method === 8) return inflate(packed, item.size, limit, { raw: true });
-    if (item.method === 10) return explode(packed, item.size, limit).data;
+function unpack(method: number, unpacked: number, packed: Uint8Array, limit: number): Uint8Array {
+    if (method === 0) return packed;
+    if (method === 8) return inflate(packed, unpacked, limit, { raw: true });
+    if (method === 10) return explode(packed, unpacked, limit).data;
     // LZMA: the version of its SDK, its properties' size (5) and the properties, before the data.
     const size = packed.length >= 9 ? packed[2] | (packed[3] << 8) : 0;
     if (size !== 5) throw new Error(`its LZMA properties are said to be ${bytesLabel(size)}: they’re 5.`);
-    return unlzma(lzmaProperties(packed.subarray(4, 9)), packed.subarray(9), item.size, limit).data;
+    return unlzma(lzmaProperties(packed.subarray(4, 9)), packed.subarray(9), unpacked, limit).data;
 }
 
 /** Whether a link at `path` leads out of the folder the archive is extracted to. */

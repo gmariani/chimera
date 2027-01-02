@@ -408,9 +408,9 @@ export const SCORECARDS: Record<string, Scorecard> = {
     zip: {
         depth: 'solid',
         checked: 'reference',
-        reads: 'stored, Deflate, DCL implode and LZMA; ZIP64; every header compared with the directory; extra fields; Android’s signing block',
-        missing: 'other methods (bzip2, Deflate64, xz) and decryption; signatures aren’t checked',
-        against: 'zipdetails, field by field; Python’s zipfile, and the installers’ ZIPs',
+        reads: 'stored, Deflate, DCL implode and LZMA; ZIP64; every header compared with the directory; extra fields; files encrypted with PKWARE’s old cipher or WinZip’s AES, opened with the password; Android’s signing block',
+        missing: 'other methods (bzip2, Deflate64, xz) and PKWARE’s strong encryption; signatures aren’t checked',
+        against: 'zipdetails, field by field; Python’s zipfile, and the installers’ ZIPs; encrypted ones made by 7-Zip and Info-ZIP',
     },
     'sprite-meta': {
         depth: 'thorough',

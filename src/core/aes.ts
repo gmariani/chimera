@@ -1,5 +1,5 @@
 /**
- * AES (FIPS 197) with 128- and 256-bit keys, in CBC mode (NIST SP 800-38A), synchronous, unlike the browser's
+ * AES (FIPS 197) with 128-, 192- and 256-bit keys, in CBC mode (NIST SP 800-38A), ECB and counter mode, synchronous, unlike the browser's
  * crypto.subtle, so a parser can use it. PDF encrypts with AES-128 (security handler revision 4) and AES-256
  * (revisions 5 and 6); revision 6's password hash also encrypts with AES-128.
  *
@@ -137,6 +137,20 @@ export function aesCbcEncrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array)
     for (let at = 0; at < data.length; at += 16) {
         for (let j = 0; j < 16; j++) x[j] = data[at + j] ^ (at ? out[at - 16 + j] : iv[j]);
         block(encrypt, rounds, TE, SBOX, false, x, 0, out, at);
+    }
+    return out;
+}
+
+/** Encrypts or decrypts (it's the same) in counter mode, as WinZip does: the counter starts at 1, its lowest byte first. */
+export function aesCtrLittleEndian(key: Uint8Array, data: Uint8Array): Uint8Array {
+    const { rounds, encrypt } = schedule(key);
+    const out = new Uint8Array(data.length);
+    const counter = new Uint8Array(16);
+    const pad = new Uint8Array(16);
+    for (let at = 0; at < data.length; at += 16) {
+        for (let j = 0; j < 16 && (counter[j] = (counter[j] + 1) & 0xff) === 0; j++);
+        block(encrypt, rounds, TE, SBOX, false, counter, 0, pad, 0);
+        for (let j = 0; j < 16 && at + j < data.length; j++) out[at + j] = data[at + j] ^ pad[j];
     }
     return out;
 }

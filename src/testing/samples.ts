@@ -21,6 +21,7 @@ import { MIS } from '../formats/dune2000/mission-sniff.ts';
 import { AT, BUILDING_SIZE, TEMPLATES_SIZE, UNIT_SIZE } from '../formats/dune2000/templates-layout.ts';
 import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
+import { lockZipAes, lockZipCrypto } from '../formats/zip-crypt.test-util.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { vorbisSetupPacket } from '../formats/ogg/setup.test-util.ts';
 import * as biff from '../formats/cfb/excel.test-util.ts';
@@ -3126,6 +3127,10 @@ export interface ZipFile {
     directoryExtra?: number[];
     /** Its Unix mode: made on Unix, then. */
     mode?: number;
+    /** Encrypted with this password: with PKWARE's old cipher, or WinZip's AES of this strength (AE-2, so with no CRC; `ae1`, with one). */
+    password?: string;
+    aes?: 1 | 2 | 3;
+    ae1?: boolean;
 }
 
 /** A ZIP extra field: its ID, its size and its data. */
@@ -3142,15 +3147,19 @@ export function zipArchive(files: ZipFile[], { comment = '', prefix = [], zip64 
     const local: number[] = [];
     const central: number[] = [];
     for (const f of files) {
-        const method = f.method ?? 0;
-        const packed = method === 8 ? fixedDeflate(Array.from(f.data)) : method === 10 ? Array.from(implode(f.data)) : Array.from(f.data);
-        const crc = crc32(f.data);
+        const real = f.method ?? 0;
+        const plain = real === 8 ? fixedDeflate(Array.from(f.data)) : real === 10 ? Array.from(implode(f.data)) : Array.from(f.data);
+        const aes = f.password !== undefined && f.aes ? f.aes : 0;
+        const method = aes ? 99 : real;
+        const crc = aes && !f.ae1 ? 0 : crc32(f.data);
+        const packed = aes ? lockZipAes(plain, f.password!, aes as 1 | 2 | 3) : f.password !== undefined ? lockZipCrypto(plain, f.password, f.descriptor ? time >>> 8 : crc >>> 24) : plain;
+        const locked = aes ? zipExtra(0x9901, ...u16(f.ae1 ? 1 : 2), ...text('AE'), aes, ...u16(real)) : [];
         const name = f.utf8 ? Array.from(new TextEncoder().encode(f.name)) : text(f.name);
-        const flags = (f.descriptor ? 8 : 0) | (f.utf8 ? 0x800 : 0);
+        const flags = (f.password !== undefined ? 1 : 0) | (f.descriptor ? 8 : 0) | (f.utf8 ? 0x800 : 0);
         const at = local.length;
         const sizes = f.descriptor ? [...u32(0), ...u32(0), ...u32(0)] : [...u32(crc), ...u32(packed.length), ...u32(f.data.length)];
-        // ZIP64 needs version 4.5 to read it; the rest, 2.0.
-        const needed = zip64 ? 45 : 20;
+        // ZIP64 needs version 4.5 to read it, AES 5.1; the rest, 2.0.
+        const needed = aes ? 51 : zip64 ? 45 : 20;
         local.push(
             ...text('PK\x03\x04'),
             ...u16(needed),
@@ -3160,13 +3169,14 @@ export function zipArchive(files: ZipFile[], { comment = '', prefix = [], zip64 
             ...u16(date),
             ...sizes,
             ...u16(name.length),
-            ...u16(f.extra?.length ?? 0),
+            ...u16((f.extra?.length ?? 0) + locked.length),
             ...name,
-            ...(f.extra ?? [])
+            ...(f.extra ?? []),
+            ...locked
         );
         for (const b of packed) local.push(b);
         if (f.descriptor) local.push(...text('PK\x07\x08'), ...u32(crc), ...u32(packed.length), ...u32(f.data.length));
-        const extra = [...(zip64 ? [...u16(1), ...u16(8), ...u32(at), ...u32(0)] : []), ...(f.directoryExtra ?? [])];
+        const extra = [...(zip64 ? [...u16(1), ...u16(8), ...u32(at), ...u32(0)] : []), ...(f.directoryExtra ?? []), ...locked];
         central.push(
             ...text('PK\x01\x02'),
             // Made on MS-DOS, or for ZIP64 on Unix, as Python makes them: Info-ZIP's UnZip 6.0 takes a UTF-8 name from
@@ -3230,6 +3240,18 @@ export function zipSample(options: { comment?: string; prefix?: number[]; zip64?
         ],
         options
     );
+}
+
+/** The sample ZIP of encrypted files, all with the password “chimera”: PKWARE's old cipher, and WinZip's AES. */
+export function zipLockedSample(): Uint8Array {
+    const line = Uint8Array.from(text('You found the password. '));
+    return zipArchive([
+        { name: 'readme.txt', data: Uint8Array.from(text('This file isn’t encrypted. The others are, with the password “chimera”.\n'.replace('’', "'").replace(/[“”]/g, '"'))) },
+        { name: 'old-cipher.txt', data: line, password: 'chimera', method: 8 },
+        { name: 'old-cipher-later.txt', data: line, password: 'chimera', descriptor: true },
+        { name: 'aes-128.txt', data: line, password: 'chimera', aes: 1, ae1: true },
+        { name: 'aes-256.txt', data: Uint8Array.from([...line, ...line, ...line]), password: 'chimera', aes: 3, method: 8 },
+    ]);
 }
 
 const OOXML = 'http://schemas.openxmlformats.org';
@@ -7979,6 +8001,12 @@ export function samples(): Sample[] {
             format: 'zip',
             about: 'ZIP archive with extra fields: Unix times and owners, Windows times, a name in UTF-8, Android’s alignment; and a symbolic link',
             data: zipExtrasSample(),
+        },
+        {
+            name: 'archive-locked.zip',
+            format: 'zip',
+            about: 'ZIP archive of files encrypted with a password, “chimera”: with PKWARE’s old cipher, and with WinZip’s AES, 128- and 256-bit',
+            data: zipLockedSample(),
         },
         {
             name: 'document.docx',

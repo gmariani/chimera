@@ -528,6 +528,7 @@ export const FORMATS: FormatDescriptor[] = [
             'appx',
             'msix',
             'kmz',
+            'osbx',
             '3mf',
             'pk3',
             'pk4',

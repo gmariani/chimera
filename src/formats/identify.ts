@@ -193,6 +193,7 @@ export function signature(data: Uint8Array): Signature | null {
                 'appx',
                 'msix',
                 'kmz',
+                'osbx',
                 '3mf',
                 'pk3',
                 'pk4',

@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Parsed } from '../core/types';
 import { gameDir } from '../testing/game-data';
-import { zipArchive, zipSample, type ZipFile } from '../testing/samples';
+import { zipArchive, zipLockedSample, zipSample, type ZipFile } from '../testing/samples';
 import { detect } from './index';
 import { inspect } from './inspect';
 import zip from './zip';
+import { pbkdf2 } from './zip-crypt';
 
-const parse = (data: Uint8Array) => zip.parse(data, { name: 'archive.zip', names: [] }) as Parsed;
+const parse = (data: Uint8Array, password?: string) => zip.parse(data, { name: 'archive.zip', names: [], password }) as Parsed;
 const enc = new TextEncoder();
 const text = (s: string) => enc.encode(s);
 const line = 'ZIP keeps each file whole, and lists them again at its end. ';
@@ -94,7 +95,7 @@ describe('ZIP archives', () => {
         expect(warningsOf((v) => v.setUint32(end + 16, 9, true))).toEqual([`Its end record says the directory is at 9, but it’s at ${find(data, CENTRAL).toLocaleString('en-US')}.`]);
         // The end record's offset wrong, and the first file's header offset past the file: said, not thrown on.
         expect(warningsOf((v, d) => (v.setUint32(end + 16, 9, true), v.setUint32(find(d, CENTRAL) + 42, 0x7fffffff, true)))).toContain(
-            `readme.txt’s header isn’t where the directory says (${(0x7fffffff + find(data, CENTRAL) - 9).toLocaleString('en-US')}): it can’t be taken out.`
+            `readme.txt’s header isn’t where the directory says (${(0x7fffffff).toLocaleString('en-US')}): it can’t be taken out.`
         );
         expect(warningsOf((v) => (v.setUint32(end + 16, 9, true), v.setUint32(end + 12, 3, true)))).toEqual([
             'Its end record says the directory is at 9, but it isn’t there: its files can’t be found.',
@@ -166,6 +167,91 @@ describe('ZIP archives', () => {
         expect(files(cut)).toEqual(Object.fromEntries(Object.entries(SAMPLE).filter(([k]) => k !== 'later.txt')));
         const mid = parse(data.subarray(0, find(data, LOCAL) + 45));
         expect(mid.warnings).toContain('readme.txt’s data runs past the end of the file: it’s been cut short.');
+    });
+
+    it('gathers names that lead out into one warning of each kind', () => {
+        const named = (...names: string[]) => parse(zipArchive(names.map((name) => ({ name, data: text('x') })))).warnings;
+        expect(named('/etc/a')).toEqual([
+            '1 name starts with “/”, the top of the disk, though names in a ZIP shouldn’t. Most programs drop it; one that doesn’t would write there, not in the folder picked (/etc/a).',
+        ]);
+        expect(named('/a', '/b', '/c', '/d', '../e', 'C:/f', '/../g')).toEqual([
+            '3 names climb out of the folder they’re extracted to: a program extracting them without care would write outside that folder (../e, C:/f, /../g).',
+            '4 names start with “/”, the top of the disk, though names in a ZIP shouldn’t. Most programs drop it; one that doesn’t would write there, not in the folder picked (/a, /b, /c, and 1 more).',
+        ]);
+    });
+
+    it('opens encrypted files with the password: the old cipher, and WinZip’s AES', async () => {
+        const data = zipLockedSample();
+        const without = parse(data);
+        expect([Object.keys(files(without)), without.warnings]).toEqual([['readme.txt'], []]);
+        expect(without.locked).toEqual({ why: 'Its files are encrypted. With the password, they’re decrypted here, in your browser, and can be opened.' });
+        const wrong = parse(data, 'Chimera');
+        expect([Object.keys(files(wrong)), wrong.locked?.wrong, wrong.warnings]).toEqual([['readme.txt'], true, []]);
+        const inspected = await inspect(data, { name: 'archive.zip', names: [], password: 'chimera' });
+        expect([inspected.checks, inspected.parsed.warnings, inspected.parsed.locked]).toEqual([[], [], undefined]);
+        const found = 'You found the password. ';
+        expect(files(inspected.parsed)).toMatchObject({ 'old-cipher.txt': found, 'old-cipher-later.txt': found, 'aes-128.txt': found, 'aes-256.txt': found.repeat(3) });
+        expect(Object.fromEntries(inspected.parsed.summary).Encrypted).toBe('4 files, with PKWARE’s old cipher, which is weak; AES-128; AES-256');
+    });
+
+    it('tells a wrong password by what it unpacks to, when the old cipher’s check lets it through', () => {
+        // One in 256 gets past the check: about 8 of these.
+        const data = zipArchive([{ name: 'a.txt', data: text('First.\n'), password: 'right', method: 8 }]);
+        for (let i = 0; i < 2000; i++) {
+            const r = parse(data, `wrong ${i}`);
+            expect([r.locked?.wrong, r.entries!.length, r.warnings]).toEqual([true, 0, []]);
+        }
+    });
+
+    it('says when files have another password, or were changed after being encrypted', () => {
+        const data = zipArchive([
+            { name: 'a.txt', data: text('First.\n'), password: 'one' },
+            { name: 'b.txt', data: text('Second.\n'), password: 'two', aes: 2 },
+        ]);
+        expect(parse(data, 'one').locked).toEqual({ why: 'That password opened 1 file, but not 1 more, which may have another.' });
+        expect(files(parse(data, 'two'))).toEqual({ 'b.txt': 'Second.\n' });
+        // The data's first byte, after the salt (12) and the two bytes.
+        const at = find(data, LOCAL, 1);
+        const v = new DataView(data.buffer);
+        data[at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true) + 14] ^= 1;
+        expect(parse(data, 'two').warnings).toEqual(['1 file doesn’t match its authentication code: damaged, or changed after being encrypted (b.txt).']);
+    });
+
+    it('makes keys as RFC 6070’s examples do', () => {
+        const key = (password: string, salt: string, rounds: number, length: number, first?: number) => Buffer.from(pbkdf2(text(password), text(salt), rounds, length, first)).toString('hex');
+        expect(key('password', 'salt', 1, 20)).toBe('0c60c80f961f0e71f3a9b524af6012062fe037a6');
+        expect(key('password', 'salt', 4096, 20)).toBe('4b007901b765489abead49d926f721d065a429c1');
+        const long = ['passwordPASSWORDpassword', 'saltSALTsaltSALTsaltSALTsaltSALTsalt', 4096] as const;
+        expect(key(...long, 25)).toBe('3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038');
+        expect(key(...long, 25, 2)).toBe('4cf2f07038');
+    });
+
+    it('knows a oneSafe backup by its names', () => {
+        const item = '/RootUserDocument/c_Work/i_1/';
+        const names = ['keys.plist', '/contextKeys/1.plist', '/RootUserDocument/c_Work/category-info.plist', `${item}item-info.plist`, `${item}icon`];
+        const r = parse(zipArchive(names.map((name) => ({ name, data: text('x'), password: 'p' }))));
+        expect([r.title, Object.fromEntries(r.summary).Holds, r.warnings.length]).toEqual(['oneSafe backup', '1 item in 1 category', 1]);
+        expect(parse(zipArchive([{ name: 'keys.plist', data: text('x') }])).title).toBe('ZIP archive');
+    });
+
+    it('looks no further than the file for files the directory doesn’t list, wherever its end record says that is', () => {
+        const data = zipArchive(two);
+        new DataView(data.buffer).setUint32(find(data, END) + 16, 0xfffffff0, true);
+        new DataView(data.buffer).setUint32(find(data, END) + 12, 3, true);
+        const started = performance.now();
+        expect(parse(data).warnings).toEqual([
+            'Its end record says the directory is at 4,294,967,280, but it isn’t there: its files can’t be found.',
+            '2 files are in it that the directory doesn’t list, which programs going by the directory never show: "a.txt", "b.txt".',
+        ]);
+        // It took most of a minute when it looked that far.
+        expect(performance.now() - started).toBeLessThan(2000);
+    });
+
+    it('reads what’s left of one with its front cut off', () => {
+        const data = zipArchive(two);
+        const r = parse(data.subarray(find(data, LOCAL, 1)));
+        expect(files(r)).toEqual({ 'b.txt': 'Second.\n' });
+        expect(r.warnings).toEqual(['a.txt’s header isn’t where the directory says (0): it can’t be taken out.']);
     });
 
     it('refuses what isn’t one', () => {
