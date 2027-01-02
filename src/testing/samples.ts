@@ -21,6 +21,7 @@ import { MIS } from '../formats/dune2000/mission-sniff.ts';
 import { AT, BUILDING_SIZE, TEMPLATES_SIZE, UNIT_SIZE } from '../formats/dune2000/templates-layout.ts';
 import { md5 } from '../core/md5.ts';
 import { aesCbcEncrypt } from '../core/aes.ts';
+import { lockNote } from '../formats/locknote.test-util.ts';
 import { lockZipAes, lockZipCrypto } from '../formats/zip-crypt.test-util.ts';
 import { dds, encodeBlocks, halve } from '../formats/dds.test-util.ts';
 import { vorbisSetupPacket } from '../formats/ogg/setup.test-util.ts';
@@ -1453,10 +1454,17 @@ function unwindParts(arm64: boolean, handler: number): { code: Uint8Array; pdata
  * group, and version information. 32-bit, or 64-bit with `wide`. With `rich`, a Rich header (as Microsoft's linker
  * leaves) between the DOS stub and the PE header, with one tool's record and its checksum. With `typeLibrary`, a type
  * library (a TYPELIB resource, named, as OLE's are; only the start of one, "MSFT") in place of the version information.
+ * With `payload`, a resource of type PAYLOAD named CONTENT holding it there instead, as LockNote keeps its note.
  * A 64-bit one also has functions that use the stack, and .pdata with how to undo what they do (see unwindParts); with
  * `arm64`, for that processor.
  */
-export function windowsProgram({ wide = false, rich = false, typeLibrary = false, arm64 = false }: { wide?: boolean; rich?: boolean; typeLibrary?: boolean; arm64?: boolean } = {}): Uint8Array {
+export function windowsProgram({
+    wide = false,
+    rich = false,
+    typeLibrary = false,
+    arm64 = false,
+    payload,
+}: { wide?: boolean; rich?: boolean; typeLibrary?: boolean; arm64?: boolean; payload?: number[] } = {}): Uint8Array {
     const FA = 0x200;
     const SA = 0x1000;
     const up = (n: number, to: number) => Math.ceil(n / to) * to;
@@ -1548,14 +1556,15 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
     const RS = 0x3000;
     const icon = iconDib();
     const group = [...u16(0), ...u16(1), ...u16(1), 16, 16, 16, 0, ...u16(1), ...u16(4), ...u32(icon.length), ...u16(1)];
-    const version = typeLibrary ? [...text('MSFT'), ...u16(2), ...u16(1), ...new Array(56).fill(0)] : versionResource();
+    const named = payload ? 'PAYLOAD' : typeLibrary ? 'TYPELIB' : '';
+    const version = payload ?? (typeLibrary ? [...text('MSFT'), ...u16(2), ...u16(1), ...new Array(56).fill(0)] : versionResource());
     const leaves = 184;
     const iconAt = leaves + 48;
     const groupAt = up(iconAt + icon.length, 4);
     const versionAt = up(groupAt + group.length, 4);
     // A named type's name: its length, then UTF-16.
     const typeName = up(versionAt + version.length, 2);
-    const rsrc = new Uint8Array(typeLibrary ? typeName + 2 + 14 : versionAt + version.length);
+    const rsrc = new Uint8Array(named ? typeName + 16 + (payload ? 16 : 0) : versionAt + version.length);
     const sv = new DataView(rsrc.buffer);
     const directory = (off: number, id: number, target: number) => {
         sv.setUint16(off + 14, 1, true);
@@ -1563,14 +1572,15 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
         sv.setUint32(off + 20, target, true);
     };
     // Named types come before numbered ones.
-    sv.setUint16(12, typeLibrary ? 1 : 0, true);
-    sv.setUint16(14, typeLibrary ? 2 : 3, true);
-    const order = typeLibrary ? [2, 0, 1] : [0, 1, 2];
+    sv.setUint16(12, named ? 1 : 0, true);
+    sv.setUint16(14, named ? 2 : 3, true);
+    const order = named ? [2, 0, 1] : [0, 1, 2];
     order.forEach((i, slot) => {
-        sv.setUint32(16 + slot * 8, i === 2 && typeLibrary ? 0x80000000 | typeName : [3, 14, 16][i], true);
+        sv.setUint32(16 + slot * 8, i === 2 && named ? 0x80000000 | typeName : [3, 14, 16][i], true);
         sv.setUint32(20 + slot * 8, 0x80000000 | (40 + i * 24), true);
     });
-    if (typeLibrary) rsrc.set([...u16(7), ...[...'TYPELIB'].flatMap((c) => u16(c.charCodeAt(0)))], typeName);
+    const wideName = (name: string) => [...u16(name.length), ...[...name].flatMap((c) => u16(c.charCodeAt(0)))];
+    if (named) rsrc.set(wideName(named), typeName);
     [0, 1, 2].forEach((i) => {
         directory(40 + i * 24, 1, 0x80000000 | (112 + i * 24));
         directory(112 + i * 24, 0x409, leaves + i * 16);
@@ -1582,6 +1592,12 @@ export function windowsProgram({ wide = false, rich = false, typeLibrary = false
         sv.setUint32(leaves + i * 16, RS + where, true);
         sv.setUint32(leaves + i * 16 + 4, size, true);
     });
+    if (payload) {
+        rsrc.set(wideName('CONTENT'), typeName + 16);
+        sv.setUint16(40 + 2 * 24 + 12, 1, true);
+        sv.setUint16(40 + 2 * 24 + 14, 0, true);
+        sv.setUint32(40 + 2 * 24 + 16, 0x80000000 | (typeName + 16), true);
+    }
     rsrc.set(icon, iconAt);
     rsrc.set(group, groupAt);
     rsrc.set(version, versionAt);
@@ -8159,6 +8175,12 @@ export function samples(): Sample[] {
             data: windowsProgram(),
         },
         { name: 'program-pe64.exe', format: 'pe', about: 'The same program, 64-bit (PE32+), with a Rich header as Microsoft’s linker leaves', data: windowsProgram({ wide: true, rich: true }) },
+        {
+            name: 'program-locknote.exe',
+            format: 'pe',
+            about: 'Windows program with a note kept in it as Steganos LockNote 2 keeps one, encrypted with a password, “chimera” (it isn’t LockNote, and does nothing)',
+            data: windowsProgram({ payload: lockNote('You found the password.\r\nThis note is kept inside a program.\r\n', 'chimera') }),
+        },
         { name: 'program-arm64.exe', format: 'pe', about: 'The same program for ARM64, with unwind information both packed and in full', data: windowsProgram({ wide: true, arm64: true }) },
         { name: 'resources.res', format: 'res', about: 'Resource file (.res) as a resource compiler writes one: an icon, a string, and a dialog that shows the icon', data: resourceFile() },
         {

@@ -201,12 +201,15 @@ describe('Windows programs (PE)', () => {
         });
         expect(signatures).toEqual(['The signatures don’t start on an 8-byte boundary, as the spec has them.', 'The signatures are said to be 16 bytes at 3,076, past the end of the file.']);
         // A signature whose length is less than its own 8-byte header.
-        expect(
-            warningsOf((v, d) => {
-                v.setUint32(DIRS + 4 * 8, d.length - 16, true);
+        const sample = windowsProgram();
+        const after = changed(
+            (v) => {
+                v.setUint32(DIRS + 4 * 8, sample.length, true);
                 v.setUint32(DIRS + 4 * 8 + 4, 16, true);
-            })
-        ).toContain('Signature 1 says it’s 0 bytes, too short for its own header.');
+            },
+            Uint8Array.from([...sample, ...new Array(16).fill(0)])
+        );
+        expect(parse(after).warnings).toContain('Signature 1 says it’s 0 bytes, too short for its own header.');
     });
 
     it('takes no address worked out from the file on trust', () => {

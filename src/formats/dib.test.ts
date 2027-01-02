@@ -81,7 +81,10 @@ describe('run-length compressed bitmaps (RLE8, RLE4)', () => {
         const warnings = (bits: 4 | 8, stream: number[], width: number, height: number, imageSize?: number) => parse(rleBitmap(bits, stream, width, height, imageSize)).warnings;
         expect(warnings(8, [2, 1, 0, 1], 2, 1, 0)).toEqual(['It doesn’t say how many bytes its compressed pixels take (its image size is 0), as a compressed bitmap must.']);
         expect(warnings(8, [2, 1, 0, 1], 2, 1, 40)).toEqual(['It says its compressed pixels take 40 bytes, but only 4 bytes are there.']);
-        expect(warnings(8, [2, 1, 0, 1, 0, 0], 2, 1)).toEqual(['Its compressed pixels end 4 bytes in, 2 bytes short of the 6 bytes its image size gives them.']);
+        expect(warnings(8, [2, 1, 0, 1, 0, 0, 0], 2, 1)).toEqual(['Its compressed pixels end 4 bytes in, 3 bytes short of the 7 bytes its image size gives them.']);
+        expect(warnings(8, [2, 1, 0, 1, 0, 9], 2, 1)).toEqual(['Its compressed pixels end 4 bytes in, 2 bytes short of the 6 bytes its image size gives them.']);
+        // Two zeros at the end, as real files have.
+        expect(warnings(8, [2, 1, 0, 1, 0, 0], 2, 1)).toEqual([]);
         expect(warnings(8, [2, 1, 0, 0, 2, 1], 2, 3)).toEqual(['Its compressed pixels run out without the marker that ends the picture, at row 2 of 3 from the bottom.']);
         expect(warnings(8, [2, 1, 0, 5, 1, 2], 4, 2)).toEqual([
             'Its compressed pixels end partway through a run of 5 colors.',

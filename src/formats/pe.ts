@@ -3,6 +3,7 @@ import { minOf } from '../core/math';
 import type { Field, FormatParser, Preview, TableRow } from '../core/types';
 import { entropy, signature } from './identify';
 import { peOffset } from './pe-sniff';
+import { lockNoteSetting, readLockNote, type LockNote } from './locknote';
 import { viewResources } from './win-resource-view';
 import { languageName, namesForResources, resourceCounts, RESOURCE_TYPES } from './win-resources';
 import { readSignature, signedBy } from './pkcs7';
@@ -763,6 +764,19 @@ const parser: FormatParser = {
         const stem = (context.name ?? 'program').replace(/\.[^.]*$/, '');
         const view = viewResources(data, resources, { stem, owner: 'program', repeat, warn: (t: string) => warnings.push(t) });
         const { items, entries, version, undrawn, nameOf: resName } = view;
+        // LockNote's program, with the note it was saved with (see locknote.ts).
+        let note: LockNote | null = null;
+        for (const r of resources) {
+            note = readLockNote(data, r, context.password);
+            if (!note) continue;
+            view.inside.set(r, note);
+            break;
+        }
+        for (const r of note ? resources : []) {
+            const setting = lockNoteSetting(data, r);
+            if (setting) view.inside.set(r, setting);
+        }
+        if (note?.entry) entries.unshift(note.entry);
         for (const r of resources) {
             const known = view.inside.get(r);
             part(
@@ -1042,7 +1056,18 @@ const parser: FormatParser = {
         // The signatures, which aren't loaded: by file offset, each a length, a revision and a type, on 8-byte boundaries.
         const sig = dirs[4] && dirs[4].rva && dirs[4].size ? dirs[4] : null;
         let signed = '';
-        if (sig) {
+        // A program whose resources were changed after it was signed (by Windows's UpdateResource) still says where its
+        // signature was, but that's now past its end, or in the middle of what was written there.
+        const overwritten = sig && sections.find((s) => s.fileAt !== null && sig.rva >= s.fileAt && sig.rva < s.fileAt + s.fileLength);
+        const signatureThere = (at: number) => b.u32(at) >= 8 && at + b.u32(at) <= data.length && [0x100, 0x200].includes(b.u16(at + 4)) && [1, 2].includes(b.u16(at + 6));
+        const lost = sig && ((overwritten && !signatureThere(sig.rva)) || (note && sig.rva + 8 > data.length));
+        if (lost) {
+            if (note) signed = 'No longer: saving a note in it took Steganos’s signature off, as always, so Windows can’t tell whether the program was changed';
+            else
+                warnings.push(
+                    `It was signed, but changed since: where its signature should be (${sig.rva.toLocaleString('en-US')}) is now part of ${overwritten!.name || 'a section'}. So nothing vouches for the program, or for who made it.`
+                );
+        } else if (sig) {
             if (sig.rva % 8) warnings.push('The signatures don’t start on an 8-byte boundary, as the spec has them.');
             if (sig.rva + sig.size > data.length) warnings.push(`The signatures are said to be ${bytesLabel(sig.size)} at ${sig.rva.toLocaleString('en-US')}, past the end of the file.`);
             const end = Math.min(data.length, sig.rva + sig.size);
@@ -1381,6 +1406,7 @@ const parser: FormatParser = {
         return {
             title: `${kind} (${dll ? 'DLL' : 'PE'}, ${bitsLabel})`,
             summary: [
+                ...(note ? [note.summary] : []),
                 ...said('FileDescription', 'Description'),
                 ...said('CompanyName', 'Company'),
                 ...said('ProductName', 'Product'),
@@ -1408,7 +1434,7 @@ const parser: FormatParser = {
                 ['Resources', resourceCounts(resources)],
                 ...(undrawn ? [['Not drawn', `${plural(undrawn, 'bitmap')}, compressed in a way not drawn here (under Contents)`] as [string, string]] : []),
                 ...(pdb ? [['Debug info', pdb] as [string, string]] : []),
-                ...(signed ? [['Signed', `${signed}, not checked here`] as [string, string]] : []),
+                ...(signed ? [['Signed', lost ? signed : `${signed}, not checked here`] as [string, string]] : []),
                 ...(stray ? [['Not pointed to', `${bytesLabel(stray)} between the parts aren’t padding, and nothing in the program points to them (under Contents)`] as [string, string]] : []),
             ],
             fields: filled,
@@ -1427,10 +1453,11 @@ const parser: FormatParser = {
                           rows,
                       }
                     : null;
-                const all = [...(table ? [{ title: 'Imports and exports', preview: table }] : []), ...items];
+                const all = [...(note?.shown ? [note.shown] : []), ...(table ? [{ title: 'Imports and exports', preview: table }] : []), ...items];
                 return all.length ? (all.length === 1 ? all[0].preview : { kind: 'stack', items: all }) : undefined;
             })(),
             alsoNamed: namesForResources(resources),
+            ...(note?.locked ? { locked: note.locked } : {}),
             warnings: [...warnings, ...[...repeated.values()].map((r) => (r.more ? `${r.text} There ${r.more === 1 ? 'is 1 more' : `are ${r.more.toLocaleString('en-US')} more`} like it.` : r.text))],
         };
     },

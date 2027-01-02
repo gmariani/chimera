@@ -403,7 +403,9 @@ export function decodeDib(data: Uint8Array, at: number, length: number, masked: 
         if (!said) problems.push('It doesn’t say how many bytes its compressed pixels take (its image size is 0), as a compressed bitmap must.');
         else if (said > there) problems.push(`It says its compressed pixels take ${bytesLabel(said)}, but only ${bytesLabel(there)} are there.`);
         problems.push(...r.problems);
-        if (said && r.used < Math.min(said, there))
+        // Real files can have two zeros after the marker that ends the picture, and count them (LockNote 2's pictures, which look to be Photoshop's: 72 dots per inch).
+        const rest = data.subarray(at + pixelsAt + r.used, at + pixelsAt + Math.min(said, there));
+        if (rest.length > 2 || rest.some((v) => v !== 0))
             problems.push(`Its compressed pixels end ${bytesLabel(r.used)} in, ${bytesLabel(Math.min(said, there) - r.used)} short of the ${bytesLabel(said)} its image size gives them.`);
         let skipped = 0;
         for (let y = 0; y < height; y++)
